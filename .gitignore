@@ -1,0 +1,46 @@
+# Secrets - never commit real env files, only the .example templates
+.env
+.env.*
+!.env.example
+!*/.env.example
+
+# Non-code business/reference content (not pushed per project decision)
+/Content/
+/ImageData/
+/Architecture&Source/
+/Topics.csv
+*.session.sql
+
+# Bundled local Postgres/pgAdmin install - not project code, can contain real DB data
+backend/pg/
+
+# Runtime-generated data (uploads, generated images, exports, logs, backups)
+backend/data/
+backend/exports/
+backend/research_agent_output/
+backend/test_results/
+backend/_backups/
+backend/*.log
+*.log
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+.venv/
+venv/
+
+# Node / frontend build output
+node_modules/
+dist/
+frontend/dist/
+
+# Editor/OS cruft - .vscode/settings.json has local DB connection details
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local Claude Code settings (may contain machine-specific permissions)
+.claude/settings.local.json

@@ -1,0 +1,391 @@
+"""SQLAlchemy models for the 16 tables in the architecture doc's data model.
+
+Only a subset is actively used by the Research Agent today (Industry, Source,
+SourceItem, ResearchRun, Topic, Job, AuditLog). The rest (User, Platform,
+Post*, Asset, Notification) are defined now as the schema foundation so later
+agents (Content, Visual, Edit, Packager, Publisher) can be wired in without a
+schema migration fire-drill, per the architecture's own build order ("Build
+the main path first... PostgreSQL tables... foundation").
+"""
+from __future__ import annotations
+
+import datetime as dt
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    role: Mapped[str] = mapped_column(String(50), default="member")
+    # Nullable: a future Entra ID sign-in user won't have one of these at all.
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Industry(Base):
+    __tablename__ = "industries"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), unique=True, index=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Platform(Base):
+    __tablename__ = "platforms"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(50), unique=True, index=True)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    tone_rules: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
+class PlatformAccount(Base):
+    __tablename__ = "platform_accounts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    platform_id: Mapped[int] = mapped_column(ForeignKey("platforms.id"))
+    account_name: Mapped[str] = mapped_column(String(200))
+    # Pointer to the secret name in Key Vault - never the token itself.
+    secret_ref: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    connected_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    connected_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Source(Base):
+    """`url` is the universal "where to find it" field for every source type:
+    an external URL for blog/video, or an internal storage path for an
+    uploaded file - one shared shape regardless of source_type, rather than
+    different columns per type."""
+
+    __tablename__ = "sources"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source_type: Mapped[str] = mapped_column(String(20))  # blog | ebook | video | upload
+    category: Mapped[str] = mapped_column(String(200))
+    url: Mapped[str] = mapped_column(String(1000))
+    industry_id: Mapped[int] = mapped_column(ForeignKey("industries.id"))
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    auto_fetchable: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Only meaningful for source_type="upload": the real filename to show a
+    # future frontend (url/storage path is an internal generated name), and
+    # the extension so the file reader knows how to parse it without
+    # re-deriving it every time.
+    original_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    file_extension: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (UniqueConstraint("industry_id", "url", name="uq_source_industry_url"),)
+
+
+class SourceItem(Base):
+    """A fetch log: every item we've pulled from a source, so repeats are tracked."""
+
+    __tablename__ = "source_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("sources.id"))
+    url: Mapped[str] = mapped_column(String(1000), unique=True, index=True)
+    title: Mapped[str] = mapped_column(Text)
+    published_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    fetched_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class VideoTranscript(Base):
+    """Permanent cache of a YouTube video's subtitle track, keyed by video URL,
+    so the same video is never re-fetched. `has_transcript=False` is written
+    only when YouTube confirms there's no caption track at all; a fetch that
+    merely failed this run (timeout, blocked, etc.) writes no row, so it's
+    retried next time instead of being wrongly recorded as permanent."""
+
+    __tablename__ = "video_transcripts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    video_url: Mapped[str] = mapped_column(String(500), unique=True, index=True)
+    video_id: Mapped[str] = mapped_column(String(20))
+    has_transcript: Mapped[bool] = mapped_column(Boolean)
+    transcript_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    transcript_language: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    fetched_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ResearchRun(Base):
+    __tablename__ = "research_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    industry_id: Mapped[int] = mapped_column(ForeignKey("industries.id"))
+    ist_date: Mapped[dt.date] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(20))  # ok | partial | failed | in_progress
+    candidate_count: Mapped[int] = mapped_column(Integer, default=0)
+    warnings: Mapped[list] = mapped_column(JSON, default=list)
+    skipped_sources: Mapped[list] = mapped_column(JSON, default=list)
+    used_web_search: Mapped[bool] = mapped_column(Boolean, default=False)
+    # How many topics the caller asked for (user-selectable, e.g. 5/10/15) -
+    # a cache hit only reuses a prior run that asked for this same count.
+    topics_per_run: Mapped[int] = mapped_column(Integer, default=10)
+    triggered_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    started_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    topics: Mapped[list["Topic"]] = relationship(back_populates="research_run")
+
+    # Append-only: a day can have several runs (manual refreshes), each kept
+    # as its own row. "Today's cached topics" means the latest row for a
+    # given industry/date, not the only one - see cache.load_cached_run.
+
+
+class Topic(Base):
+    __tablename__ = "topics"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    research_run_id: Mapped[int | None] = mapped_column(ForeignKey("research_runs.id"), nullable=True)
+    industry_id: Mapped[int] = mapped_column(ForeignKey("industries.id"))
+    rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    topic_name: Mapped[str] = mapped_column(String(300))
+    caption: Mapped[str] = mapped_column(Text)
+    short_brief: Mapped[str] = mapped_column(Text)
+    source_type: Mapped[str] = mapped_column(String(20))
+    source_link: Mapped[str] = mapped_column(String(1000))
+    score: Mapped[int] = mapped_column(Integer)
+    is_own_topic: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    # Free-text attribution for an own-topic submitted before real sign-in
+    # exists; once auth is added, created_by_id becomes the source of truth.
+    author_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    research_run: Mapped[ResearchRun | None] = relationship(back_populates="topics")
+
+
+class Post(Base):
+    __tablename__ = "posts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    industry_id: Mapped[int] = mapped_column(ForeignKey("industries.id"))
+    topic_id: Mapped[int | None] = mapped_column(ForeignKey("topics.id"), nullable=True)
+    status: Mapped[str] = mapped_column(String(30), default="Drafting")
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class PostPlatform(Base):
+    __tablename__ = "post_platforms"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    post_id: Mapped[int] = mapped_column(ForeignKey("posts.id"))
+    platform_id: Mapped[int] = mapped_column(ForeignKey("platforms.id"))
+    status: Mapped[str] = mapped_column(String(30), default="Drafting")
+    platform_post_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+    __table_args__ = (UniqueConstraint("post_id", "platform_id", name="uq_post_platform"),)
+
+
+class PostVersion(Base):
+    __tablename__ = "post_versions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    post_id: Mapped[int] = mapped_column(ForeignKey("posts.id"))
+    platform_id: Mapped[int] = mapped_column(ForeignKey("platforms.id"))
+    version_number: Mapped[int] = mapped_column(Integer)
+    caption: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hashtags: Mapped[list] = mapped_column(JSON, default=list)
+    # Which structural hook this version was written with (question,
+    # bold_claim, problem_solution, ...) - fixed by code per version slot, not
+    # left for the model to choose freely, so versions are reliably distinct
+    # and the UI can show what actually differs instead of making a reviewer
+    # read all three captions to find out.
+    angle: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    # Verbatim snippets the model claims support this version's facts, and
+    # whichever of those the code could NOT verify against the source text -
+    # never dropped or auto-fixed, just surfaced so a human reviews them.
+    facts_used: Mapped[list] = mapped_column(JSON, default=list)
+    unsupported_snippets: Mapped[list] = mapped_column(JSON, default=list)
+    grounding_warning: Mapped[bool] = mapped_column(Boolean, default=False)
+    validation_warnings: Mapped[list] = mapped_column(JSON, default=list)
+    image_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    post_description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    image_brief: Mapped[str | None] = mapped_column(Text, nullable=True)
+    image_link: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    # The clean AI-painted background behind image_link, with no text/logo/
+    # asset baked in - None for any version predating the layers feature, or
+    # whose image_link came from the AI-brush (inpaint) tool instead, which
+    # necessarily re-flattens everything. Non-null here + a non-empty
+    # image_layers below is what the frontend uses to decide whether the
+    # canvas's Layers tab is available for a given version.
+    background_image_link: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    # Ordered list of layer dicts drawn on top of background_image_link to
+    # produce image_link - array order IS z-order (index 0 at the back).
+    # Each: {"id", "type": "text"|"logo"|"asset", "x", "y", "width",
+    # "height" (all fractions 0-1 of the image), "text", "asset_link"}. See
+    # visual_agent.compositor.render_layers, the only thing that reads this.
+    image_layers: Mapped[list] = mapped_column(JSON, default=list)
+    # Which graphic shape this version was written for (headline_boxes,
+    # carousel, one_pager, event_or_webinar - see content_agent.llm_client.
+    # LAYOUTS) and the structured text for that shape (headline/boxes/
+    # slides/sections/etc.) - image_text above stays as a short legacy
+    # summary so older callers keep working.
+    layout: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    graphic: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Facts the model had to mark "TBC" (a missing date, venue, speaker...)
+    # because the source material didn't give them - never guessed.
+    missing_info: Mapped[list] = mapped_column(JSON, default=list)
+    # What the image should CONTAIN, informationally (eye-catcher badge
+    # text, the main visual to depict, what to avoid) - read by the Image
+    # Prompt agent instead of it guessing on its own. See
+    # content_agent.llm_client's visual_direction docs.
+    visual_direction: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Whether/how the source link got read to fill out this version - see
+    # content_agent.llm_client.resolve_source_page.
+    source_page_used: Mapped[bool] = mapped_column(Boolean, default=False)
+    source_status: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    is_chosen: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_approved: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("post_id", "platform_id", "version_number", name="uq_post_version"),
+    )
+
+
+class Asset(Base):
+    """A brand asset the Visual Agent may draw on when building an image -
+    a logo, a partner badge, an icon, a font, anything. Whatever file is
+    uploaded here is stored and served byte-for-byte: no code path may ever
+    send an asset's file content to an image-generating or image-editing
+    model call. The only place an asset's actual pixels may end up in a
+    generated image is a pure Pillow paste (see visual_agent/compositor.py),
+    which cannot redraw, recolor or otherwise alter a single one of them -
+    the model only ever sees the asset's name/description as plain text, to
+    decide whether and where to reserve space for it."""
+
+    __tablename__ = "assets"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    # Free-text, curated by the UI (logo | badge | icon | background | font |
+    # voice_guide | other) but not DB-constrained, so a new kind of asset
+    # never needs a migration.
+    asset_type: Mapped[str] = mapped_column(String(30))
+    # Guidance for when/how this asset should be used (e.g. "Microsoft
+    # Solutions Partner silver badge - only for partner-related posts") -
+    # required: without it, the Visual Agent has no way to decide whether an
+    # asset applies to a given post. Shown to the Image Prompt agent as
+    # context, never the file itself.
+    description: Mapped[str] = mapped_column(Text)
+    file_link: Mapped[str] = mapped_column(String(1000))
+    original_filename: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    file_extension: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    uploaded_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SelectedContent(Base):
+    """A durable, queryable snapshot of each version the user has chosen for
+    a post/platform - decoupled from the mutable Post/PostVersion rows so
+    "what did we actually approve" stays answerable even if those rows
+    change later (e.g. a new version gets regenerated).
+
+    A post can have MORE THAN ONE chosen version at once (e.g. 2 of its 4
+    versions both approved) - one row per post+platform+version, so each
+    gets its own row rather than one replacing another. Un-choosing a
+    version removes its row."""
+
+    __tablename__ = "selected_content"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    post_id: Mapped[int] = mapped_column(ForeignKey("posts.id"))
+    topic_id: Mapped[int | None] = mapped_column(ForeignKey("topics.id"), nullable=True)
+    platform_id: Mapped[int] = mapped_column(ForeignKey("platforms.id"))
+    version_number: Mapped[int] = mapped_column(Integer)
+    caption: Mapped[str] = mapped_column(Text)
+    hashtags: Mapped[list] = mapped_column(JSON, default=list)
+    image_text: Mapped[str] = mapped_column(Text)
+    image_brief: Mapped[str | None] = mapped_column(Text, nullable=True)
+    image_link: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    chosen_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    chosen_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint(
+            "post_id", "platform_id", "version_number", name="uq_selected_content_post_platform_version"
+        ),
+    )
+
+
+class Job(Base):
+    __tablename__ = "jobs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_type: Mapped[str] = mapped_column(String(30))  # research | content | image_prompt | visual | edit | enhance | publish
+    post_id: Mapped[int | None] = mapped_column(ForeignKey("posts.id"), nullable=True)
+    version_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    industry_id: Mapped[int | None] = mapped_column(ForeignKey("industries.id"), nullable=True)
+    run_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    status: Mapped[str] = mapped_column(String(20), default="queued")  # queued | running | succeeded | failed
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class PostAttempt(Base):
+    __tablename__ = "post_attempts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    post_platform_id: Mapped[int] = mapped_column(ForeignKey("post_platforms.id"))
+    state: Mapped[str] = mapped_column(String(20))  # Sending | Posted | Rejected | Unknown
+    response_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    platform_post_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    attempted_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    # Real-world addressing until auth/users exist: user_id becomes the
+    # source of truth once sign-in is wired up.
+    recipient_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    type: Mapped[str] = mapped_column(String(50))
+    message: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    sent_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    action: Mapped[str] = mapped_column(String(100))
+    entity_type: Mapped[str] = mapped_column(String(50))
+    entity_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    details: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

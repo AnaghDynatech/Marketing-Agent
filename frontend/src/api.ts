@@ -1,0 +1,657 @@
+// Thin wrapper around the backend's FastAPI endpoints - one place that knows
+// the base URL, auth header, and response shapes, so pages/components don't
+// have to.
+
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(
+  path: string,
+  options: RequestInit = {},
+  token?: string | null,
+): Promise<T> {
+  const headers: Record<string, string> = {
+    ...(options.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
+    ...(options.headers as Record<string, string> | undefined),
+  };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  const res = await fetch(`${API_BASE_URL}${path}`, { ...options, headers });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = await res.json();
+      detail = body.detail ? JSON.stringify(body.detail) : detail;
+    } catch {
+      // response wasn't JSON - fall back to statusText
+    }
+    throw new ApiError(res.status, detail);
+  }
+  if (res.status === 204) return undefined as T;
+  return res.json() as Promise<T>;
+}
+
+// ---------------------------------------------------------------------------
+// Types - mirror the backend's dataclasses/response shapes
+// ---------------------------------------------------------------------------
+
+export interface User {
+  id: number;
+  email: string;
+  name: string;
+  role: string;
+}
+
+export interface LoginResponse {
+  token: string;
+  user: User;
+}
+
+export interface Topic {
+  rank: number | null;
+  topic_name: string;
+  caption: string;
+  short_brief: string;
+  source_type: string;
+  source_link: string;
+  score: number;
+  industry: string;
+  is_own_topic: boolean;
+  author_name: string | null;
+}
+
+export interface SkippedSource {
+  url: string;
+  category: string;
+  source_type: string;
+  reason: string;
+}
+
+export interface ResearchRunResult {
+  industry: string;
+  ist_date: string;
+  status: "ok" | "partial" | "failed" | "in_progress";
+  topics: Topic[];
+  candidate_count: number;
+  skipped_sources: SkippedSource[];
+  warnings: string[];
+  from_cache: boolean;
+  used_web_search: boolean;
+  topics_per_run: number;
+  generated_at_utc: string;
+}
+
+export interface TopicListItem {
+  id: number;
+  research_run_id: number | null;
+  industry: string;
+  ist_date: string | null;
+  rank: number | null;
+  topic_name: string;
+  caption: string;
+  short_brief: string;
+  source_type: string;
+  source_link: string;
+  score: number;
+  is_own_topic: boolean;
+  author_name: string | null;
+  created_at: string | null;
+}
+
+export interface TopicListResponse {
+  total: number;
+  items: TopicListItem[];
+}
+
+export interface TopicListFilters {
+  industry?: string;
+  source_type?: string;
+  is_own_topic?: boolean;
+  min_score?: number;
+  date_from?: string;
+  date_to?: string;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface OwnTopic {
+  id: number;
+  topic_name: string;
+  caption: string;
+  short_brief: string;
+  source_type: string;
+  source_link: string;
+  is_own_topic: boolean;
+  author_name: string | null;
+  created_at: string | null;
+}
+
+export interface Source {
+  id: number;
+  source_type: string;
+  category: string;
+  url: string;
+  note: string | null;
+  auto_fetchable: boolean;
+  original_filename: string | null;
+  file_extension: string | null;
+  created_at: string | null;
+}
+
+export interface GraphicBox {
+  title: string;
+  detail: string;
+}
+
+export interface GraphicSlide {
+  title: string;
+  body: string;
+}
+
+export interface GraphicSection {
+  title: string;
+  body: string;
+  bullets: string[];
+}
+
+export interface Graphic {
+  headline?: string;
+  subheadline?: string;
+  boxes?: GraphicBox[];
+  bottom_line?: string;
+  slides?: GraphicSlide[];
+  sections?: GraphicSection[];
+  details?: string[];
+  cta_line?: string;
+  contact?: string;
+}
+
+export interface VisualDirection {
+  eye_catcher_needed: boolean;
+  eye_catcher_text: string;
+  primary_visual: string;
+  avoid: string[];
+}
+
+export interface ContentVersion {
+  version_number: number;
+  caption: string;
+  hashtags: string[];
+  image_text: string;
+  post_description: string;
+  facts_used: string[];
+  unsupported_snippets: string[];
+  grounding_warning: boolean;
+  validation_warnings: string[];
+  image_brief: string | null;
+  image_url: string | null;
+  // Non-null only for images generated after the layers feature shipped,
+  // and not produced by the AI-brush (inpaint) tool, which re-flattens
+  // everything - this is what gates the canvas's Layers tab.
+  background_image_link: string | null;
+  image_layers: ImageLayer[];
+  is_chosen: boolean;
+  is_approved: boolean;
+  layout: string | null;
+  graphic: Graphic;
+  missing_info: string[];
+  visual_direction: VisualDirection;
+  source_page_used: boolean;
+  source_status: string | null;
+}
+
+export interface ImageLayer {
+  id: string;
+  type: "text" | "logo" | "asset";
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  text?: string | null;
+  asset_link?: string | null;
+}
+
+export interface ContentConfig {
+  fold_desktop_chars: number;
+  fold_mobile_chars: number;
+  max_caption_chars: number;
+  min_versions_per_post: number;
+  max_versions_per_post: number;
+  layouts: string[];
+  layout_labels: Record<string, string>;
+}
+
+export interface ContentPostSummary {
+  id: number;
+  topic_id: number | null;
+  topic_name: string | null;
+  status: string;
+  created_at: string | null;
+  platforms: { platform: string; status: string }[];
+}
+
+export interface ContentPostDetail {
+  id: number;
+  topic_id: number | null;
+  topic_name: string | null;
+  topic_caption: string | null;
+  status: string;
+  created_at: string | null;
+  platforms: { platform: string; status: string; versions: ContentVersion[] }[];
+}
+
+export interface SelectedContentItem {
+  id: number;
+  post_id: number;
+  topic_id: number | null;
+  topic_name: string | null;
+  platform: string | null;
+  version_number: number;
+  caption: string;
+  hashtags: string[];
+  image_text: string;
+  image_brief: string | null;
+  image_url: string | null;
+  chosen_by: string | null;
+  chosen_at: string | null;
+}
+
+export interface GenerateContentResultItem {
+  topic_id: number;
+  ok: boolean;
+  post_id?: number;
+  platform?: string;
+  versions?: ContentVersion[];
+  error?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Calls
+// ---------------------------------------------------------------------------
+
+export function login(email: string, password: string): Promise<LoginResponse> {
+  return request<LoginResponse>("/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+}
+
+export function getCurrentUser(token: string): Promise<User> {
+  return request<User>("/auth/me", {}, token);
+}
+
+export function triggerResearch(
+  token: string,
+  industry: string,
+  topicsPerRun: number,
+  refresh: boolean,
+): Promise<ResearchRunResult> {
+  const params = new URLSearchParams({
+    industry,
+    refresh: String(refresh),
+    topics_per_run: String(topicsPerRun),
+  });
+  return request<ResearchRunResult>(`/research/run?${params}`, { method: "POST" }, token);
+}
+
+export function getTodaysTopics(industry: string, topicsPerRun?: number): Promise<ResearchRunResult> {
+  const params = new URLSearchParams({ industry });
+  if (topicsPerRun) params.set("topics_per_run", String(topicsPerRun));
+  return request<ResearchRunResult>(`/research/topics?${params}`);
+}
+
+export function submitOwnTopic(
+  token: string,
+  industry: string,
+  topicName: string,
+  caption: string,
+  shortBrief: string,
+  sourceLink?: string,
+): Promise<Topic> {
+  return request<Topic>(
+    "/topics/own",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        industry,
+        topic_name: topicName,
+        caption,
+        short_brief: shortBrief,
+        source_link: sourceLink || undefined,
+      }),
+    },
+    token,
+  );
+}
+
+export function listTopics(filters: TopicListFilters): Promise<TopicListResponse> {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== null && value !== "") {
+      params.set(key, String(value));
+    }
+  }
+  return request<TopicListResponse>(`/topics?${params}`);
+}
+
+export function listOwnTopics(industry: string): Promise<OwnTopic[]> {
+  return request<OwnTopic[]>(`/topics/own?${new URLSearchParams({ industry })}`);
+}
+
+export function listSources(industry: string): Promise<Source[]> {
+  return request<Source[]>(`/sources?${new URLSearchParams({ industry })}`);
+}
+
+export function generateContent(
+  token: string,
+  topicIds: number[],
+  platform: string = "LinkedIn",
+  versionCount?: number,
+  layout: string = "auto",
+): Promise<{ results: GenerateContentResultItem[] }> {
+  return request<{ results: GenerateContentResultItem[] }>(
+    "/content/generate",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        topic_ids: topicIds,
+        platform,
+        version_count: versionCount,
+        layout,
+      }),
+    },
+    token,
+  );
+}
+
+export function listContentPosts(filters: {
+  topic_id?: number;
+  industry?: string;
+}): Promise<ContentPostSummary[]> {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== null && value !== "") {
+      params.set(key, String(value));
+    }
+  }
+  return request<ContentPostSummary[]>(`/content/posts?${params}`);
+}
+
+export function getContentPost(postId: number): Promise<ContentPostDetail> {
+  return request<ContentPostDetail>(`/content/posts/${postId}`);
+}
+
+export function chooseVersion(
+  token: string,
+  postId: number,
+  platform: string,
+  versionNumber: number,
+): Promise<ContentPostDetail> {
+  return request<ContentPostDetail>(
+    `/content/posts/${postId}/choose-version`,
+    {
+      method: "POST",
+      body: JSON.stringify({ platform, version_number: versionNumber }),
+    },
+    token,
+  );
+}
+
+export function getContentConfig(): Promise<ContentConfig> {
+  return request<ContentConfig>("/content/config");
+}
+
+export function regenerateVersion(
+  token: string,
+  postId: number,
+  platform: string,
+  versionNumber: number,
+): Promise<ContentPostDetail> {
+  return request<ContentPostDetail>(
+    `/content/posts/${postId}/regenerate-version`,
+    {
+      method: "POST",
+      body: JSON.stringify({ platform, version_number: versionNumber }),
+    },
+    token,
+  );
+}
+
+export function deleteContentPost(token: string, postId: number): Promise<void> {
+  return request<void>(`/content/posts/${postId}`, { method: "DELETE" }, token);
+}
+
+export interface ManualEditFields {
+  caption?: string;
+  hashtags?: string[];
+  image_text?: string;
+  post_description?: string;
+}
+
+// What the canvas handed back, either tool: `backgroundImageLink`/`layers`
+// are set only when it came from the Layers tool (same background, new
+// positions) - that's what keeps the resulting version layer-editable. Left
+// unset (the AI-brush case), the backend clears layer data on that version
+// instead, since that tool necessarily flattens the picture.
+export interface StagedImage {
+  imageLink: string;
+  backgroundImageLink?: string | null;
+  layers?: ImageLayer[] | null;
+}
+
+export function editVersionManual(
+  token: string,
+  postId: number,
+  platform: string,
+  versionNumber: number,
+  fields: ManualEditFields,
+  regenerateImage: boolean = false,
+  staged: StagedImage | null = null,
+): Promise<ContentPostDetail> {
+  return request<ContentPostDetail>(
+    `/content/posts/${postId}/edit-version-manual`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        platform,
+        version_number: versionNumber,
+        ...fields,
+        regenerate_image: regenerateImage,
+        staged_image_link: staged?.imageLink ?? null,
+        staged_background_image_link: staged?.backgroundImageLink ?? null,
+        staged_layers: staged?.layers ?? null,
+      }),
+    },
+    token,
+  );
+}
+
+export function editVersionAI(
+  token: string,
+  postId: number,
+  platform: string,
+  versionNumber: number,
+  changeRequest: string,
+  regenerateImage: boolean = false,
+  staged: StagedImage | null = null,
+): Promise<ContentPostDetail> {
+  return request<ContentPostDetail>(
+    `/content/posts/${postId}/edit-version-ai`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        platform,
+        version_number: versionNumber,
+        change_request: changeRequest,
+        regenerate_image: regenerateImage,
+        staged_image_link: staged?.imageLink ?? null,
+        staged_background_image_link: staged?.backgroundImageLink ?? null,
+        staged_layers: staged?.layers ?? null,
+      }),
+    },
+    token,
+  );
+}
+
+export interface InpaintVariation {
+  image_link: string;
+  image_url: string;
+}
+
+export interface InpaintImageResult {
+  mode: "fill" | "sticker";
+  variations: InpaintVariation[];
+}
+
+export function inpaintImage(
+  token: string,
+  postId: number,
+  imageLink: string,
+  prompt: string,
+  maskDataUrl: string,
+  mode: "fill" | "sticker" = "fill",
+  n?: number,
+  imageBrief?: string | null,
+): Promise<InpaintImageResult> {
+  return request<InpaintImageResult>(
+    `/content/posts/${postId}/inpaint-image`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        image_link: imageLink,
+        prompt,
+        mask_data_url: maskDataUrl,
+        mode,
+        n: n ?? null,
+        image_brief: imageBrief ?? null,
+      }),
+    },
+    token,
+  );
+}
+
+export interface RenderLayersResult {
+  image_link: string;
+  image_url: string;
+}
+
+export function renderLayers(
+  token: string,
+  postId: number,
+  backgroundImageLink: string,
+  layers: ImageLayer[],
+): Promise<RenderLayersResult> {
+  return request<RenderLayersResult>(
+    `/content/posts/${postId}/render-layers`,
+    {
+      method: "POST",
+      body: JSON.stringify({ background_image_link: backgroundImageLink, layers }),
+    },
+    token,
+  );
+}
+
+export function deleteVersion(
+  token: string,
+  postId: number,
+  platform: string,
+  versionNumber: number,
+): Promise<ContentPostDetail> {
+  return request<ContentPostDetail>(
+    `/content/posts/${postId}/versions/${versionNumber}?${new URLSearchParams({ platform })}`,
+    { method: "DELETE" },
+    token,
+  );
+}
+
+export function generateImage(
+  token: string,
+  postId: number,
+  platform: string,
+  versionNumber: number,
+): Promise<ContentPostDetail> {
+  return request<ContentPostDetail>(
+    `/content/posts/${postId}/generate-image`,
+    {
+      method: "POST",
+      body: JSON.stringify({ platform, version_number: versionNumber }),
+    },
+    token,
+  );
+}
+
+export function imageUrl(path: string): string {
+  return `${API_BASE_URL}${path}`;
+}
+
+export function listSelectedContent(industry: string): Promise<SelectedContentItem[]> {
+  return request<SelectedContentItem[]>(`/content/selected?${new URLSearchParams({ industry })}`);
+}
+
+export interface AssetItem {
+  id: number;
+  name: string;
+  asset_type: string;
+  description: string;
+  original_filename: string | null;
+  file_extension: string;
+  file_url: string;
+  is_auto_compositable: boolean;
+  created_at: string | null;
+}
+
+export interface AssetsConfig {
+  suggested_asset_types: string[];
+  raster_extensions: string[];
+  naming_guidance: string;
+}
+
+export function getAssetsConfig(): Promise<AssetsConfig> {
+  return request<AssetsConfig>("/assets/config");
+}
+
+export function listAssets(): Promise<AssetItem[]> {
+  return request<AssetItem[]>("/assets");
+}
+
+export function uploadAsset(
+  token: string,
+  file: File,
+  name: string,
+  assetType: string,
+  description: string,
+): Promise<AssetItem> {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("name", name);
+  form.append("asset_type", assetType);
+  form.append("description", description);
+  return request<AssetItem>("/assets/upload", { method: "POST", body: form }, token);
+}
+
+export function deleteAsset(token: string, assetId: number): Promise<void> {
+  return request<void>(`/assets/${assetId}`, { method: "DELETE" }, token);
+}
+
+export function uploadSource(
+  token: string,
+  industry: string,
+  file: File,
+  category?: string,
+  note?: string,
+): Promise<Record<string, unknown>> {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("industry", industry);
+  if (category) form.append("category", category);
+  if (note) form.append("note", note);
+  return request("/sources/upload", { method: "POST", body: form }, token);
+}

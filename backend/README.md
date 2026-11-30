@@ -1,0 +1,221 @@
+# Marketing Agent - Backend
+
+First piece built: the **Research Agent**, now backed by a real PostgreSQL
+database and exposed through a FastAPI skeleton. It finds the day's top
+trending/engaging topics for an industry and writes a social-ready caption for
+each, grounded in a real fetched source (never invented).
+
+Scope for now: a single industry, **IT** (the Microsoft D365/Azure/Fabric/Power
+Platform ecosystem from `Social Media Repository.xlsx`). Other industries can
+be added later by inserting rows into the `sources`/`industries` tables.
+
+## Architecture of this slice
+
+- **Database**: PostgreSQL, running locally as a portable (no-install, no
+  admin rights) instance under `backend/pg/`. Schema covers all 17 tables from
+  the architecture doc (`app/db/models.py`, `video_transcripts` added beyond
+  the original 16) - only a subset is used by the Research Agent today; the
+  rest (posts, post_versions, assets, platform accounts...) are there as the
+  foundation for the Content, Visual, Edit, Packager and Publisher agents to
+  come.
+- **API**: FastAPI (`app/main.py`, `app/routers/research.py`) - the one entry
+  point a future web app would talk to. Each call is tracked as a `jobs` row
+  and an `audit_log` entry, matching the architecture's data model, even
+  though for now the job runs synchronously inside the request (no separate
+  polling worker yet - not needed until an agent's runtime justifies one).
+- **Research Agent** (`research_agent/`): sources -> fetch -> rank -> cache,
+  re-pointed at Postgres instead of local JSON files. The cache is
+  append-only: a `--refresh` always inserts a new `research_runs` row (and
+  its own `topics`) rather than overwriting the previous one, since the same
+  industry can reasonably be refreshed several times in one day and every
+  attempt is worth keeping. "Today's cached topics" (used when no `--refresh`
+  is passed) just means the *latest* row for that industry/date.
+- **Configurable topic count**: how many topics to generate (5, 10, 15...) is
+  a per-request parameter (`--topics N` on the CLI, `topics_per_run` on the
+  API), not a fixed server setting - a future UI can offer this as a simple
+  selector. A cache hit only reuses a prior run that asked for the *same*
+  count, so asking for 5 never silently returns a cached run of 10 (each
+  count gets its own `research_runs` row, same append-only model as above).
+  Valid range: `MIN_TOPICS_PER_RUN`-`MAX_TOPICS_PER_RUN` in `config.py`
+  (currently 1-50).
+- If fixed sources don't
+  yield enough good topics, it falls back to Foundry's hosted `web_search`
+  tool (`llm_client.find_web_topics`) to fill the remaining slots - grounded
+  via the same index-based trick as fixed sources (the model picks from real
+  search-result citations by number; it can't invent a link).
+- **Video transcripts**: for every YouTube video candidate, the real subtitle
+  track is fetched (via `youtube-transcript-api` - YouTube's own timedtext
+  endpoint now requires a browser proof-of-origin token, confirmed by testing
+  a plain `requests` call against it, so this is the one dependency in the
+  project used instead of hand-rolled HTTP) and cached permanently in
+  `video_transcripts`, keyed by video URL - a video is never re-fetched once
+  its transcript status is known. A bounded excerpt (`RESEARCH_TRANSCRIPT_
+  EXCERPT_CHARS`, default 1500 chars) is passed into the ranking/caption
+  prompt so captions are grounded in what's actually said, not just the thin
+  RSS description. Videos with no captions available fall back to exactly
+  today's behavior (title + description only) - nothing breaks, nothing is
+  excluded.
+- **Uploaded file sources**: `POST /sources/upload` accepts any file. An xlsx
+  matching the known bulk format (`app/sources_import.py`, same sheets as
+  `Social Media Repository.xlsx`) is imported as many `sources` rows at once;
+  anything else (PDF, Word, text, or a differently-shaped spreadsheet) is
+  stored under `backend/data/uploads/` and registered as a single `sources`
+  row with `source_type="upload"`. The Research Agent reads its text directly
+  (`research_agent/fetchers/file_fetcher.py`) and treats the whole document as
+  one candidate, since it's one piece of content rather than a feed of many.
+- **Own topics**: `POST /topics/own` lets a user submit their own topic text,
+  bypassing research entirely, per the architecture's "Own topic" flow. If no
+  caption/short_brief is given, one is generated from the topic name alone
+  (grounded only in what the user wrote - no invented facts). Saved straight
+  into `topics` with `is_own_topic=true`; `research_run_id`/`rank` are left
+  null since it isn't part of a ranked list.
+- **Failure notifications**: a failed research run now calls `app/notifier.py`
+  - it always records a row in `notifications`, and also emails a configured
+  recipient (`NOTIFY_RECIPIENT_EMAIL` + `SMTP_*` in `.env`) if those are set.
+  Without them, the failure is still visible in the database, just not
+  emailed - nothing in the pipeline depends on email actually being
+  configured.
+
+## Database
+
+`DATABASE_URL` in `backend/.env` currently points at a **shared Azure
+Database for PostgreSQL Flexible Server** (`marketing_agent_db` on
+`sam-tak-dyna-dtdocu-22-sql-post-db-1357.postgres.database.azure.com`) rather
+than the local portable instance - that server hosts other teams' databases
+too (`docupilot_db`, `finance_agent`, etc. alongside ours), so only ever
+operate within `marketing_agent_db`. The connection requires `sslmode=require`
+(already in the URL). The local portable Postgres (below) still works and is
+kept as a fallback - its connection string is commented out directly above
+the Azure one in `.env`; swap the comment to go back to it, no code changes
+needed either way.
+
+## One-time setup (local Postgres - optional, kept as a fallback)
+
+### 1. Start PostgreSQL
+
+A portable PostgreSQL 17 was installed under `backend/pg/` (binaries + a
+`data` directory) - no Windows service, no admin rights needed. It listens on
+`127.0.0.1:5433` (not the default 5432, to avoid clashing with any other local
+Postgres).
+
+```
+cd backend
+./pg/bin/pg_ctl.exe -D pg/data -l pg/logfile.log start
+./pg/bin/pg_ctl.exe -D pg/data stop      # when you're done
+```
+
+The database, role and password were already created; the connection string
+is in `backend/.env` as `DATABASE_URL` (gitignored - never commit it). If you
+ever need to recreate everything from scratch:
+
+```
+./pg/bin/initdb.exe -D pg/data -U marketing_agent --pwfile=<a file with one line: the password> -E UTF8 --locale=C
+# then edit pg/data/postgresql.conf -> port = 5433
+# and pg/data/pg_hba.conf -> change the two "host ... 127.0.0.1/32" / "::1/128" lines from trust to scram-sha-256
+./pg/bin/pg_ctl.exe -D pg/data -l pg/logfile.log start
+./pg/bin/createdb.exe -h 127.0.0.1 -p 5433 -U marketing_agent marketing_agent
+```
+
+### 2. Install dependencies, create schema, import sources
+
+```
+python -m pip install -r requirements.txt
+copy .env.example .env   # already done in this repo checkout; fill in Foundry + DB creds for a fresh machine
+python -m app.db.init_db                     # creates all 16 tables, seeds industries (IT) and platforms (LinkedIn on)
+python -m scripts.import_sources_from_xlsx   # loads Social Media Repository.xlsx into the `sources` table
+```
+
+## Run
+
+### CLI (direct, no API)
+
+```
+python -m research_agent --industry IT
+python -m research_agent --industry IT --refresh   # ignore today's cache and re-research
+python -m research_agent --industry IT --json
+```
+
+### API
+
+```
+python -m uvicorn app.main:app --reload --port 8000
+```
+
+- `GET /health`
+- `POST /research/run?industry=IT&refresh=false&topics_per_run=10` - runs (or
+  reuses a matching cached run) research, returns the topics, logs a `jobs`
+  row and an `audit_log` entry. `topics_per_run` is optional (1-50, default
+  from server config) - a cache hit only counts if a prior run today asked
+  for the same count.
+- `GET /research/topics?industry=IT&topics_per_run=10` - reads today's cached
+  topics only (404 if no matching run has happened yet today).
+  `topics_per_run` is optional here too - omit it to get the latest run
+  regardless of count.
+- `POST /sources/upload` (multipart: `file`, `industry`, optional `category`/
+  `note`) - bulk-imports a matching xlsx, or stores+registers any other file
+- `GET /sources?industry=IT` - lists current sources
+- `POST /topics/own` (JSON: `industry`, `topic_name`, optional `caption`/
+  `short_brief`/`source_link`/`author_name`) - saves a user-typed topic
+- `GET /topics?industry=IT&source_type=&is_own_topic=&min_score=&date_from=&date_to=&search=&limit=&offset=`
+  - filterable, paginated listing across every topic ever generated
+- `POST /content/generate` (JSON: `topic_ids: [int]`, optional `platform`
+  default `LinkedIn`, optional `version_count`) - Content Agent: for each
+  topic, writes several distinct post versions (caption, hashtags, image
+  text, post description), persists a `posts`/`post_platforms`/
+  `post_versions` row set, and returns the versions. Best-effort per topic -
+  one failing topic_id doesn't stop the others; each result item has its own
+  `ok`/`error`.
+- `GET /content/posts?topic_id=&industry=` - lists posts (status + per-platform
+  status, no version text)
+- `GET /content/posts/{id}` - one post's full detail, including every
+  version's text for every platform
+- `POST /content/posts/{id}/choose-version` (JSON: `platform`,
+  `version_number`) - marks that version approved/chosen, moving the post and
+  that platform to `Approved` (the "versions and post statuses" table in the
+  architecture doc)
+
+CORS is wide open (`allow_origins=["*"]`) for now so a frontend on any
+localhost port can call this API while it's being built - tighten this in
+`app/main.py` once a real frontend origin exists.
+
+## Tests
+
+```
+python -m pytest tests/ -q
+```
+
+Covers the grounding guarantee in `llm_client.py`: a model response can only
+reference a real fetched candidate, and an out-of-range/invalid index is
+dropped rather than trusted. (DB-backed code isn't unit-tested yet - it was
+verified by hand against the real local Postgres instance.)
+
+## Known limitations (first version)
+
+- Only the IT industry has real sources; other industries return "no sources
+  configured" until rows are added to the `sources`/`industries` tables (via
+  the import script or directly) for them.
+- The web search fallback depends on Foundry's hosted `web_search` tool being
+  enabled on your deployment. If it isn't, `find_web_topics` just returns
+  nothing and the run stays `partial` with a clear warning - it never crashes
+  the pipeline.
+- Now pointed at a shared Azure Database for PostgreSQL server instead of the
+  local portable instance - see the "Database" section above. Every DB call
+  now goes over the network instead of localhost, so pipeline runs take
+  noticeably longer than before (no functional change, just latency).
+- Jobs run synchronously inside the API request. Fine for Research (seconds);
+  will need a real polling worker (`FOR UPDATE SKIP LOCKED`, as the
+  architecture describes) once Content/Visual/Publisher jobs take longer.
+- A transcript fetch that fails for environmental reasons (blocked, timeout,
+  YouTube changing its page structure) is never cached as "no transcript" -
+  only a confirmed absence of captions is permanent. A transient failure is
+  just retried on the next run.
+- E-books (LinkedIn showcase pages) are tracked as sources but never
+  auto-fetched, matching the architecture's own LinkedIn-scraping prohibition;
+  they need to be uploaded as PDFs or added as links some other way.
+- Content Agent doesn't read a company voice guide yet (the `assets` table
+  has an `asset_type="voice_guide"` row shape ready for it, but there's no
+  upload endpoint/UI yet) - it still generates grounded, platform-tone-aware
+  copy without it, just without that extra style input.
+- Content Agent only goes as far as "pick a version -> Approved"; Image
+  prompt, Visual agent, Edit/Enhance, and the Marketing/director review and
+  approval chain are later build-order phases, not implemented yet.

@@ -1,0 +1,14 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+research_agent_output/
+data/uploads/
+data/assets/
+data/generated_images/
+
+# Portable local PostgreSQL binaries + data directory - never commit these.
+pg/
+pg_extract/
+pgsql_download/
