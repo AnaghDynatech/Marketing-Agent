@@ -11,7 +11,6 @@ import {
   Card,
   Badge,
   Skeleton,
-  ThemeIcon,
   Button,
   ActionIcon,
   Tooltip,
@@ -22,18 +21,14 @@ import { IconMoodEmpty, IconBrandLinkedin, IconSparkles, IconTrash } from "@tabl
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
 import { ApiError } from "../api";
+import { CONTENT_STATUS_COLOR } from "../lib/statusColors";
+import { EmptyState } from "../components/EmptyState";
 
 const STATUS_FILTERS = [
   { label: "All", value: "" },
   { label: "Awaiting approval", value: "Awaiting approval" },
   { label: "Approved", value: "Approved" },
 ];
-
-const STATUS_COLOR: Record<string, string> = {
-  Drafting: "gray",
-  "Awaiting approval": "yellow",
-  Approved: "green",
-};
 
 const PLATFORM_ICON: Record<string, typeof IconBrandLinkedin> = {
   LinkedIn: IconBrandLinkedin,
@@ -106,24 +101,22 @@ export default function Content() {
         </SimpleGrid>
       ) : filteredPosts.length === 0 ? (
         <Paper withBorder radius="md" p="xl">
-          <Stack align="center" gap="xs">
-            <ThemeIcon variant="light" color="gray" size={40} radius="xl">
-              <IconMoodEmpty size={22} />
-            </ThemeIcon>
-            <Text>No posts yet.</Text>
-            <Text size="xs">Select topics on the Topics page and send them to the Content Agent.</Text>
-          </Stack>
+          <EmptyState
+            icon={IconMoodEmpty}
+            title="No posts yet."
+            description="Select topics on the Topics page and send them to the Content Agent."
+          />
         </Paper>
       ) : (
         <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
           {filteredPosts.map((post) => (
             <Card key={post.id} withBorder radius="md" padding="lg">
               <Group justify="space-between" mb="xs">
-                <Badge color={STATUS_COLOR[post.status] ?? "gray"} variant="light" size="sm">
+                <Badge color={CONTENT_STATUS_COLOR[post.status] ?? "gray"} variant="light" size="sm">
                   {post.status}
                 </Badge>
                 <Group gap={6}>
-                  <Text size="xs">
+                  <Text size="xs" className="ui-tabular">
                     {post.created_at ? new Date(post.created_at).toLocaleDateString() : ""}
                   </Text>
                   <Popover
@@ -171,7 +164,7 @@ export default function Content() {
                     <Badge
                       key={pp.platform}
                       variant="outline"
-                      color={STATUS_COLOR[pp.status] ?? "gray"}
+                      color={CONTENT_STATUS_COLOR[pp.status] ?? "gray"}
                       size="sm"
                       leftSection={<Icon size={12} />}
                     >

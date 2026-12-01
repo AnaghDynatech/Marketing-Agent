@@ -37,6 +37,9 @@ node_modules/
 dist/
 frontend/dist/
 
+# UI audit screenshots (local-only, taken against a real logged-in session)
+frontend/docs/ui-audit/
+
 # Editor/OS cruft - .vscode/settings.json has local DB connection details
 .vscode/
 .DS_Store

@@ -159,7 +159,7 @@ export default function Sources() {
                       )}
                     </Table.Td>
                     <Table.Td>
-                      <Text size="sm" c="dimmed">
+                      <Text size="sm" c="dimmed" className="ui-tabular">
                         {s.created_at ? new Date(s.created_at).toLocaleDateString() : "-"}
                       </Text>
                     </Table.Td>

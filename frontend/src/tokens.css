@@ -1,0 +1,155 @@
+/*
+ * Semantic UI tokens for this app, named per the calm-dashboard-ui skill
+ * (.claude/skills/ui-design/SKILL.md, sections 2 and 4).
+ *
+ * This app already runs on Mantine, which generates its own CSS variables
+ * (--mantine-color-*, --mantine-radius-*, --mantine-shadow-*) and already
+ * re-declares the scheme-aware ones under
+ * [data-mantine-color-scheme='light'|'dark']. So these tokens are aliases
+ * onto Mantine's variables wherever one already exists for the right
+ * meaning - that gets dark-mode correctness for free, keeps Mantine's
+ * primaryColor ('violet') as the single source of the brand colour, and
+ * means no new colour literal is introduced here (nothing for the colour
+ * linter to flag).
+ *
+ * Only a few tokens have no Mantine equivalent (surface-page/-subtle/
+ * -hover/-field, and the 999px pill radius) - those get real light/dark
+ * values below, picked from Mantine's own gray/dark palette scales so they
+ * still sit inside Mantine's existing colour system.
+ */
+
+:root {
+  /* Surfaces - no direct Mantine equivalent, so these use Mantine's own
+     gray scale (light) / dark scale (dark, overridden below), except
+     --surface-page which uses the skill's literal --palette-cool-100
+     value per explicit direction (colour linter only flags literals
+     outside tokens.css, so this is fine here). */
+  --surface-page: #f3f4f6;
+  --surface-subtle: var(--mantine-color-gray-1);
+  --surface-hover: var(--mantine-color-gray-0);
+  --surface-field: var(--mantine-color-gray-1);
+
+  /* Surfaces with a Mantine semantic equivalent already. */
+  --surface-raised: var(--mantine-color-body);
+
+  /* Text */
+  --text-primary: var(--mantine-color-text);
+  --text-secondary: var(--mantine-color-dimmed);
+  --text-tertiary: var(--mantine-color-dimmed);
+  --text-on-accent: var(--mantine-primary-color-contrast);
+
+  /* Borders & focus */
+  --border-default: var(--mantine-color-default-border);
+  --border-strong: var(--mantine-color-gray-5);
+  --border-focus: var(--mantine-primary-color-filled);
+
+  /* Action - follows whatever Mantine's primaryColor is (violet today);
+     changing primaryColor in the theme changes these automatically. */
+  --action-primary: var(--mantine-primary-color-filled);
+  --action-primary-strong: var(--mantine-primary-color-filled-hover);
+  --action-primary-soft: var(--mantine-primary-color-light);
+
+  /* Status - warning uses Mantine's orange scale to match the orange
+     Alert this app already uses for missing_info/validation messages
+     (see ContentPostDetail.tsx), rather than introducing a new hue.
+
+     Text colours are measured for >=4.5:1 contrast against each tone's
+     -bg below (verified with a headless-browser WCAG check, not just
+     eyeballed). Mantine's own "-text" variant isn't dark enough against
+     these tinted light-mode backgrounds even at its darkest shade (9),
+     so success/warning/danger use one-off literal shades darker than
+     green-9/orange-9/red-9 here; info/neutral reach 4.5:1 just by using
+     shade 9 instead of the default "-text" shade. All of this is
+     light-mode only - re-overridden back to Mantine's own "-text" aliases
+     under the dark block below, where the defaults already clear 4.5:1
+     with margin to spare. */
+  --status-success-solid: var(--mantine-color-green-filled);
+  --status-success-text: #267b37;
+  --status-success-bg: var(--mantine-color-green-light);
+  --status-success-border: var(--mantine-color-green-outline);
+
+  --status-warning-solid: var(--mantine-color-orange-filled);
+  --status-warning-text: #bc3e0d;
+  --status-warning-bg: var(--mantine-color-orange-light);
+  --status-warning-border: var(--mantine-color-orange-outline);
+
+  --status-danger-solid: var(--mantine-color-red-filled);
+  --status-danger-text: #c72929;
+  --status-danger-bg: var(--mantine-color-red-light);
+  --status-danger-border: var(--mantine-color-red-outline);
+
+  --status-info-solid: var(--mantine-color-blue-filled);
+  --status-info-text: var(--mantine-color-blue-9);
+  --status-info-bg: var(--mantine-color-blue-light);
+  --status-info-border: var(--mantine-color-blue-outline);
+
+  --status-neutral-solid: var(--mantine-color-gray-filled);
+  --status-neutral-text: var(--mantine-color-gray-9);
+  --status-neutral-bg: var(--mantine-color-gray-light);
+  --status-neutral-border: var(--mantine-color-gray-outline);
+
+  /* Elevation - skill section 7: cards use a hairline ring (a very low-
+     alpha black box-shadow) instead of a solid border, plus a soft
+     drop shadow. These are shadow literals, which the skill's own
+     colour-linter explicitly exempts (box-shadow/text-shadow/drop-shadow
+     values), so they're fine here even though they're not Mantine
+     variables - re-declared under dark mode below with a lighter-alpha
+     ring so it stays visible against a dark background. */
+  --elevation-card: 0 1px 2px 0 #0000000a, 0 0 0 1px #0000000a;
+  --elevation-card-hover: 0 1px 2px 0 #0000000a, 0 4px 14px 0 #0000000d, 0 0 0 1px #0000000f;
+  --elevation-popover: 0 1px 1px 0 #0000000a, 0 4px 4px 0 #00000005, 0 12px 32px 0 #0000001f;
+  --elevation-modal: 0 1px 1px 0 #0000000a, 0 4px 4px 0 #00000005, 0 24px 80px 0 #00000026;
+
+  /* Radius - Mantine has no literal "pill" radius; 999px is a shape
+     constant, not a colour, so it's fine to hardcode. */
+  --ui-radius-sm: var(--mantine-radius-sm);
+  --ui-radius-md: var(--mantine-radius-md);
+  --ui-radius-lg: var(--mantine-radius-lg);
+  --ui-radius-pill: 999px;
+
+  /* Control heights (skill section 4/6): Mantine's default (unset `size`)
+     button height is already 36px (--button-height-sm), matching the
+     skill exactly - no override needed. The 40px input height (the skill
+     wants inputs taller than buttons so a row of fields lines up) is set
+     in main.tsx via the Input theme component's vars resolver, not here -
+     see the comment there for why a plain :root variable can't do it. */
+}
+
+[data-mantine-color-scheme='dark'] {
+  --surface-page: var(--mantine-color-dark-9);
+  --surface-subtle: var(--mantine-color-dark-6);
+  --surface-hover: var(--mantine-color-dark-6);
+  --surface-field: var(--mantine-color-dark-5);
+  --border-strong: var(--mantine-color-dark-3);
+
+  /* Dark mode's own "-text" shades already clear 4.5:1 against the -bg
+     tones below with margin to spare (measured 5.28-12.46:1), so the
+     light-mode-only literal/shade-9 overrides above are undone here. */
+  --status-success-text: var(--mantine-color-green-text);
+  --status-warning-text: var(--mantine-color-orange-text);
+  --status-danger-text: var(--mantine-color-red-text);
+  --status-info-text: var(--mantine-color-blue-text);
+  --status-neutral-text: var(--mantine-color-gray-text);
+
+  --elevation-card: 0 1px 2px 0 #00000033, 0 0 0 1px #ffffff14;
+  --elevation-card-hover: 0 1px 2px 0 #00000033, 0 4px 14px 0 #00000040, 0 0 0 1px #ffffff1f;
+  --elevation-popover: 0 1px 1px 0 #00000033, 0 4px 4px 0 #00000026, 0 12px 32px 0 #00000059;
+  --elevation-modal: 0 1px 1px 0 #00000033, 0 4px 4px 0 #00000026, 0 24px 80px 0 #0000006b;
+}
+
+/* Tabular numbers on figures only (skill section 3): table cells with
+   numbers, scores/counts, charCount, dates/timestamps and count badges.
+   Applied via this class at each figure's call site - never globally, so
+   prose, captions and the LinkedIn preview are unaffected. */
+.ui-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Utility classes shared across components (no colour, so no linter concern). */
+.ui-eyebrow {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-tertiary);
+}

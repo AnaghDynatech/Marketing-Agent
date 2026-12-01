@@ -1,4 +1,5 @@
 import { Box, Text, Group, UnstyledButton } from "@mantine/core";
+import { ImageTextPlaceholder } from "./ImageTextPlaceholder";
 
 const LINK_LINE_RE = /^(https?:\/\/\S+)$/;
 
@@ -184,22 +185,7 @@ export default function LinkedInPostPreview({
         </>
       ) : (
         <>
-          <Box
-            mt="sm"
-            h={110}
-            style={{
-              borderRadius: 8,
-              background: "linear-gradient(135deg, var(--mantine-color-violet-7), var(--mantine-color-grape-6))",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: 12,
-            }}
-          >
-            <Text ta="center" fw={700} c="white" size="sm">
-              {imageText}
-            </Text>
-          </Box>
+          <ImageTextPlaceholder imageText={imageText} height={110} radius={8} mt="sm" />
           <Text size="xs" fw={500} mt={4}>
             Placeholder only - no image generated yet
           </Text>

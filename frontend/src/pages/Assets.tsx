@@ -27,6 +27,7 @@ import { IconUpload, IconFile, IconTrash, IconInfoCircle, IconPhotoOff } from "@
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
 import { ApiError } from "../api";
+import { AUTO_COMPOSITABLE_COLOR, NOT_AUTO_COMPOSITABLE_COLOR } from "../lib/statusColors";
 
 const FALLBACK_TYPES = ["logo", "badge", "icon", "background", "font", "voice_guide", "other"];
 const FALLBACK_NAMING_GUIDANCE =
@@ -317,13 +318,13 @@ export default function Assets() {
                     </Badge>
                     {a.is_auto_compositable ? (
                       <Tooltip label="A raster image - the Visual Agent can automatically paste it onto a generated image when the post's topic matches this asset's name/description">
-                        <Badge size="xs" variant="outline" color="green">
+                        <Badge size="xs" variant="outline" color={AUTO_COMPOSITABLE_COLOR}>
                           Eligible for auto-placement
                         </Badge>
                       </Tooltip>
                     ) : (
                       <Tooltip label="This file type (SVG, font, PDF, etc.) can't be pasted onto a generated image automatically - kept here for reference/manual use only">
-                        <Badge size="xs" variant="outline" color="gray">
+                        <Badge size="xs" variant="outline" color={NOT_AUTO_COMPOSITABLE_COLOR}>
                           Reference only
                         </Badge>
                       </Tooltip>

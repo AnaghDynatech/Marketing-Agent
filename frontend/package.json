@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "ui-audit:before": "node scripts/ui-audit-screenshot.mjs before",
+    "ui-audit:after": "node scripts/ui-audit-screenshot.mjs after"
   },
   "dependencies": {
     "@mantine/core": "^9.8.2",
@@ -27,6 +29,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.2",
     "oxlint": "^1.90.0",
+    "playwright": "^1.65.1",
     "typescript": "~7.0.2",
     "vite": "^8.3.6"
   }

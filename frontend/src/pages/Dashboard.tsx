@@ -35,17 +35,11 @@ import {
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
 import { ApiError } from "../api";
+import { RESEARCH_RUN_STATUS_COLOR } from "../lib/statusColors";
 
 const INDUSTRIES = ["IT"];
 const MIN_TOPICS_PER_RUN = 1;
 const MAX_TOPICS_PER_RUN = 10;
-
-const STATUS_COLOR: Record<string, string> = {
-  ok: "green",
-  partial: "yellow",
-  failed: "red",
-  in_progress: "violet",
-};
 
 const SOURCE_ICON: Record<string, typeof IconDatabase> = {
   own_topic: IconUserCircle,
@@ -87,7 +81,7 @@ export default function Dashboard() {
         message: `${run.topics.length} topics ready (${run.status}, ${
           run.from_cache ? "from cache" : "freshly generated"
         })`,
-        color: STATUS_COLOR[run.status] ?? "violet",
+        color: RESEARCH_RUN_STATUS_COLOR[run.status] ?? "violet",
       });
     } catch (err) {
       notifications.show({
@@ -198,10 +192,10 @@ export default function Dashboard() {
 
         {result && (
           <Group mt="md" gap="xs">
-            <Badge color={STATUS_COLOR[result.status] ?? "gray"} variant="light">
+            <Badge color={RESEARCH_RUN_STATUS_COLOR[result.status] ?? "gray"} variant="light">
               {result.status}
             </Badge>
-            <Badge variant="outline" color="gray">
+            <Badge variant="outline" color="gray" className="ui-tabular">
               {result.topics.length} topics
             </Badge>
             <Badge variant="outline" color="gray">
@@ -219,7 +213,7 @@ export default function Dashboard() {
           <Accordion mt="md" variant="contained">
             <Accordion.Item value="warnings">
               <Accordion.Control icon={<IconAlertTriangle size={16} color="orange" />}>
-                {result.warnings.length} warning(s)
+                <span className="ui-tabular">{result.warnings.length} warning(s)</span>
               </Accordion.Control>
               <Accordion.Panel>
                 <Stack gap={4}>
@@ -254,7 +248,7 @@ export default function Dashboard() {
               return (
                 <Card key={i} withBorder radius="md" padding="lg">
                   <Group justify="space-between" mb="xs">
-                    <Badge color="violet" variant="filled" size="sm">
+                    <Badge color="violet" variant="filled" size="sm" className="ui-tabular">
                       #{t.rank ?? i + 1}
                     </Badge>
                     <Badge

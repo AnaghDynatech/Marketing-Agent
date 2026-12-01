@@ -554,7 +554,7 @@ export default function ImageInpaintEditor({
 
       <Divider orientation="vertical" />
 
-      <ScrollArea w={360} p="md">
+      <ScrollArea w={360} p="md" bg="var(--surface-subtle)">
         <Stack>
           <Alert icon={<IconInfoCircle size={16} />} color="violet" variant="light">
             Describe what should happen, then Generate - optionally brush or draw a capture-area
@@ -691,7 +691,7 @@ export default function ImageInpaintEditor({
           {history.length > 1 && (
             <Group gap={4} justify="center">
               <IconHistory size={14} opacity={0.6} />
-              <Text size="xs" c="dimmed">
+              <Text size="xs" c="dimmed" className="ui-tabular">
                 Version {historyIndex + 1} of {history.length}
               </Text>
             </Group>

@@ -1,20 +1,34 @@
+import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Box, Group, Title, Text, Button, Stack, Tabs } from "@mantine/core";
+import { Box, Group, Title, Text, Button, Stack, Tabs, Modal } from "@mantine/core";
 import { IconX, IconWand, IconStack2 } from "@tabler/icons-react";
+import { notifications } from "@mantine/notifications";
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
+import { ApiError } from "../api";
 import type { ImageLayer } from "../api";
 import ImageInpaintEditor from "../components/ImageInpaintEditor";
 import LayerEditor from "../components/LayerEditor";
 
+interface PendingResult {
+  imageLink: string;
+  imageUrl: string;
+  backgroundImageLink?: string;
+  layers?: ImageLayer[];
+}
+
 // A dedicated browser window/tab (opened via window.open from
 // EditVersionModal, never a route the sidebar links to) so the canvas gets
 // real screen space and room to grow further tools, instead of being
-// cramped into a modal. Talks back to the window that opened it via
-// postMessage, then closes itself.
+// cramped into a modal. "Use this image" asks for a yes/no confirmation
+// here, then - on yes - saves the result as a new version directly (no
+// extra trip back to the Edit dialog), tells the opener via postMessage to
+// refresh and close itself, then closes itself.
 export default function CanvasEditPage() {
   const { token } = useAuth();
   const [params] = useSearchParams();
+  const [pendingResult, setPendingResult] = useState<PendingResult | null>(null);
+  const [saving, setSaving] = useState(false);
 
   const postId = Number(params.get("postId"));
   const imageLink = params.get("imageLink") ?? "";
@@ -40,27 +54,54 @@ export default function CanvasEditPage() {
     );
   }
 
-  function sendResult(extra: { imageLink: string; imageUrl: string; backgroundImageLink?: string; layers?: ImageLayer[] }) {
-    window.opener?.postMessage(
-      { type: "image-canvas-result", postId, platform, version: versionNumber, ...extra },
-      window.location.origin,
-    );
-    window.close();
-  }
-
-  // AI-brush result: a flat picture again, no layer data carried forward.
+  // "Use this image" only opens the yes/no confirmation - nothing is saved
+  // until the user confirms.
   function postAIResult(imageLink: string, imageUrl: string) {
-    sendResult({ imageLink, imageUrl });
+    setPendingResult({ imageLink, imageUrl });
   }
 
   // Layers result: same background, new positions - stays layer-editable.
   function postLayersResult(imageLink: string, imageUrl: string, newLayers: ImageLayer[]) {
-    sendResult({ imageLink, imageUrl, backgroundImageLink, layers: newLayers });
+    setPendingResult({ imageLink, imageUrl, backgroundImageLink, layers: newLayers });
+  }
+
+  function cancelSave() {
+    setPendingResult(null);
+  }
+
+  async function confirmSave() {
+    if (!pendingResult || !token || !platform) return;
+    setSaving(true);
+    try {
+      await api.editVersionManual(
+        token,
+        postId,
+        platform,
+        Number(versionNumber),
+        {},
+        false,
+        {
+          imageLink: pendingResult.imageLink,
+          backgroundImageLink: pendingResult.backgroundImageLink ?? null,
+          layers: pendingResult.layers ?? null,
+        },
+      );
+      window.opener?.postMessage({ type: "image-canvas-version-saved", postId, platform }, window.location.origin);
+      window.opener?.focus();
+      window.close();
+    } catch (err) {
+      setSaving(false);
+      notifications.show({
+        title: "Could not save this as a new version",
+        message: err instanceof ApiError ? err.message : "Please try again.",
+        color: "red",
+      });
+    }
   }
 
   return (
     <Box h="100vh" style={{ display: "flex", flexDirection: "column" }}>
-      <Group justify="space-between" px="lg" py="sm" style={{ borderBottom: "1px solid var(--mantine-color-dark-4)" }}>
+      <Group justify="space-between" px="lg" py="sm" style={{ borderBottom: "1px solid var(--border-default)" }}>
         <div>
           <Title order={4}>Edit image</Title>
           <Text size="xs" c="dimmed">
@@ -109,6 +150,21 @@ export default function CanvasEditPage() {
           )}
         </Tabs.Panel>
       </Tabs>
+
+      <Modal opened={!!pendingResult} onClose={cancelSave} title="Save as a new version?" centered>
+        <Text size="sm" mb="lg">
+          Do you want to save this edited image as a new version? Version {versionNumber} stays exactly
+          as it is either way.
+        </Text>
+        <Group justify="flex-end">
+          <Button variant="default" onClick={cancelSave} disabled={saving}>
+            No
+          </Button>
+          <Button onClick={confirmSave} loading={saving}>
+            Yes, save as new version
+          </Button>
+        </Group>
+      </Modal>
     </Box>
   );
 }

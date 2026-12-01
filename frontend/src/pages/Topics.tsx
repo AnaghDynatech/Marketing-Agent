@@ -44,6 +44,7 @@ import {
 } from "@tabler/icons-react";
 import * as api from "../api";
 import { ApiError } from "../api";
+import { EmptyState } from "../components/EmptyState";
 import GenerateContentModal from "../components/GenerateContentModal";
 
 const INDUSTRIES = ["IT"];
@@ -286,12 +287,13 @@ export default function Topics() {
         </Stack>
       ) : !data || data.items.length === 0 ? (
         <Paper withBorder radius="md" p="xl">
-          <Stack align="center" gap="xs">
-            <ThemeIcon variant="light" color="gray" size={40} radius="xl">
-              <IconMoodEmpty size={22} />
-            </ThemeIcon>
-            <Text c="dimmed">No topics match these filters.</Text>
-          </Stack>
+          <EmptyState
+            icon={IconMoodEmpty}
+            title="No topics match these filters."
+            description="Try different filters, or clear them to see every topic again."
+            actionLabel={hasActiveFilters ? "Clear filters" : undefined}
+            onAction={hasActiveFilters ? resetFilters : undefined}
+          />
         </Paper>
       ) : (
         <Paper withBorder radius="md" p="lg">
@@ -302,8 +304,8 @@ export default function Topics() {
           </Group>
 
           <Table.ScrollContainer minWidth={900}>
-            <Table verticalSpacing="sm" highlightOnHover>
-              <Table.Thead>
+            <Table verticalSpacing="sm" highlightOnHover stickyHeader stickyHeaderOffset={0}>
+              <Table.Thead style={{ backgroundColor: "var(--surface-subtle)" }}>
                 <Table.Tr>
                   <Table.Th w={36}>
                     <Checkbox
@@ -348,7 +350,7 @@ export default function Topics() {
                       />
                     </Table.Td>
                     <Table.Td>
-                      <Text size="sm" c="dimmed">
+                      <Text size="sm" c="dimmed" className="ui-tabular">
                         #{t.id}
                       </Text>
                     </Table.Td>
@@ -370,13 +372,13 @@ export default function Topics() {
                       </Badge>
                     </Table.Td>
                     <Table.Td>
-                      <Badge color="violet" variant="light" size="sm">
+                      <Badge color="violet" variant="light" size="sm" className="ui-tabular">
                         {t.score}
                       </Badge>
                     </Table.Td>
                     <Table.Td>
                       {t.research_run_id ? (
-                        <Badge variant="outline" color="gray" size="sm">
+                        <Badge variant="outline" color="gray" size="sm" className="ui-tabular">
                           Run #{t.research_run_id}
                         </Badge>
                       ) : (
@@ -398,7 +400,7 @@ export default function Topics() {
                       </Group>
                     </Table.Td>
                     <Table.Td>
-                      <Text size="sm" c="dimmed">
+                      <Text size="sm" c="dimmed" className="ui-tabular">
                         {t.ist_date ?? (t.created_at ?? "").slice(0, 10)}
                       </Text>
                     </Table.Td>

@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
-import { Modal, Tabs, Stack, TextInput, Textarea, TagsInput, Button, Group, Text, Alert, Switch, Tooltip } from "@mantine/core";
-import { IconEdit, IconWand, IconInfoCircle, IconPhoto, IconBrush, IconCircleCheck } from "@tabler/icons-react";
-import { notifications } from "@mantine/notifications";
+import { Modal, Tabs, Stack, TextInput, Textarea, TagsInput, Button, Group, Text, Alert, Tooltip } from "@mantine/core";
+import { IconEdit, IconWand, IconInfoCircle, IconBrush } from "@tabler/icons-react";
 import * as api from "../api";
 
 interface Props {
@@ -31,10 +30,6 @@ export default function EditVersionModal({
   const [imageText, setImageText] = useState("");
   const [postDescription, setPostDescription] = useState("");
   const [changeRequest, setChangeRequest] = useState("");
-  const [regenerateImageManual, setRegenerateImageManual] = useState(false);
-  const [regenerateImageAI, setRegenerateImageAI] = useState(false);
-  const [stagedImage, setStagedImage] = useState<api.StagedImage | null>(null);
-  const [stagedImageUrl, setStagedImageUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (version && opened) {
@@ -51,45 +46,23 @@ export default function EditVersionModal({
       setImageText(version.image_text);
       setPostDescription(version.post_description);
       setChangeRequest("");
-      setRegenerateImageManual(false);
-      setRegenerateImageAI(false);
-      setStagedImage(null);
-      setStagedImageUrl(null);
       setTab("manual");
     }
   }, [version, opened]);
-
-  // The canvas editor runs in its own browser window (opened via
-  // window.open below), not a modal-on-modal - it reports back here with
-  // postMessage once the user clicks "Use this image" there.
-  useEffect(() => {
-    function handleMessage(e: MessageEvent) {
-      if (e.origin !== window.location.origin) return;
-      if (e.data?.type !== "image-canvas-result" || e.data.postId !== postId) return;
-      setStagedImage({
-        imageLink: e.data.imageLink,
-        backgroundImageLink: e.data.backgroundImageLink ?? null,
-        layers: e.data.layers ?? null,
-      });
-      setStagedImageUrl(e.data.imageUrl);
-      notifications.show({
-        title: "Canvas edit applied",
-        message: "Your edited image will be used for this version.",
-        color: "green",
-      });
-    }
-    window.addEventListener("message", handleMessage);
-    return () => window.removeEventListener("message", handleMessage);
-  }, [postId]);
 
   if (!version) return null;
 
   const canOpenCanvas = !!version.image_url;
 
+  // The canvas editor runs in its own browser window (opened via
+  // window.open below), not a modal-on-modal - it directly saves a new
+  // version itself once the user confirms there, then tells
+  // ContentPostDetail (via postMessage, handled there) to refresh and
+  // close this dialog. Nothing is staged through this modal any more.
   function openCanvasWindow() {
     if (!version?.image_url) return;
-    const link = stagedImage?.imageLink ?? version.image_url.replace(/^\/content\/images\//, "");
-    const url = stagedImageUrl ?? api.imageUrl(version.image_url);
+    const link = version.image_url.replace(/^\/content\/images\//, "");
+    const url = api.imageUrl(version.image_url);
     const params = new URLSearchParams({
       postId: String(postId),
       imageLink: link,
@@ -98,15 +71,9 @@ export default function EditVersionModal({
     });
     if (platform) params.set("platform", platform);
 
-    // Offer the Layers tab only while there's an unbroken chain back to a
-    // background/layers set - either this version's own (nothing staged
-    // yet) or a previous Layers-tool result (still layer-editable). A
-    // staged AI-brush result breaks that chain (flat picture, no layers).
-    const backgroundLink = stagedImage ? stagedImage.backgroundImageLink : version.background_image_link;
-    const layersForWindow = stagedImage ? stagedImage.layers : version.image_layers;
-    if (backgroundLink && layersForWindow && layersForWindow.length > 0) {
-      params.set("backgroundImageLink", backgroundLink);
-      params.set("layers", JSON.stringify(layersForWindow));
+    if (version.background_image_link && version.image_layers && version.image_layers.length > 0) {
+      params.set("backgroundImageLink", version.background_image_link);
+      params.set("layers", JSON.stringify(version.image_layers));
     }
 
     const win = window.open(
@@ -129,6 +96,24 @@ export default function EditVersionModal({
       <Text size="sm" mb="md">
         This always creates a <strong>new version</strong> - version {version.version_number} stays
         exactly as it is. It runs in the background, so feel free to close this and keep working.
+      </Text>
+
+      <Tooltip label="This version has no image yet" disabled={canOpenCanvas}>
+        <Button
+          variant="light"
+          color="violet"
+          leftSection={<IconBrush size={16} />}
+          onClick={openCanvasWindow}
+          disabled={!canOpenCanvas}
+          w="fit-content"
+          mb="md"
+        >
+          Open in Canvas, brush-edit the image
+        </Button>
+      </Tooltip>
+      <Text size="xs" c="dimmed" mb="md">
+        Saves immediately as its own new version when confirmed there - independent of any caption
+        edits below.
       </Text>
 
       <Tabs value={tab} onChange={setTab}>
@@ -168,39 +153,12 @@ export default function EditVersionModal({
               value={postDescription}
               onChange={(e) => setPostDescription(e.currentTarget.value)}
             />
-            <Switch
-              label="Also regenerate the image with AI to match this edit"
-              description={
-                stagedImage
-                  ? "Using your canvas-edited image for this version."
-                  : "Uses the Image Prompt + Visual agents (gpt-image-2) to draw a new image from the text above"
-              }
-              checked={regenerateImageManual}
-              onChange={(e) => setRegenerateImageManual(e.currentTarget.checked)}
-            />
-            {regenerateImageManual && (
-              <Tooltip
-                label="Generate an image for this version first"
-                disabled={canOpenCanvas}
-              >
-                <Button
-                  variant="light"
-                  color="violet"
-                  leftSection={stagedImage ? <IconCircleCheck size={16} /> : <IconBrush size={16} />}
-                  onClick={openCanvasWindow}
-                  disabled={!canOpenCanvas}
-                  w="fit-content"
-                >
-                  {stagedImage ? "Edited in canvas - edit again" : "Open in Canvas, edit with AI"}
-                </Button>
-              </Tooltip>
-            )}
             <Group justify="flex-end" mt="xs">
               <Button variant="default" onClick={onClose}>
                 Cancel
               </Button>
               <Button
-                leftSection={regenerateImageManual ? <IconPhoto size={16} /> : <IconEdit size={16} />}
+                leftSection={<IconEdit size={16} />}
                 loading={submitting}
                 onClick={() =>
                   onManualSubmit(
@@ -210,8 +168,8 @@ export default function EditVersionModal({
                       image_text: imageText,
                       post_description: postDescription,
                     },
-                    regenerateImageManual,
-                    stagedImage,
+                    false,
+                    null,
                   )
                 }
               >
@@ -236,33 +194,6 @@ export default function EditVersionModal({
               value={changeRequest}
               onChange={(e) => setChangeRequest(e.currentTarget.value)}
             />
-            <Switch
-              label="Also regenerate the image with AI to match this edit"
-              description={
-                stagedImage
-                  ? "Using your canvas-edited image for this version."
-                  : "Uses the Image Prompt + Visual agents (gpt-image-2) to draw a new image from the rewritten text"
-              }
-              checked={regenerateImageAI}
-              onChange={(e) => setRegenerateImageAI(e.currentTarget.checked)}
-            />
-            {regenerateImageAI && (
-              <Tooltip
-                label="Generate an image for this version first"
-                disabled={canOpenCanvas}
-              >
-                <Button
-                  variant="light"
-                  color="violet"
-                  leftSection={stagedImage ? <IconCircleCheck size={16} /> : <IconBrush size={16} />}
-                  onClick={openCanvasWindow}
-                  disabled={!canOpenCanvas}
-                  w="fit-content"
-                >
-                  {stagedImage ? "Edited in canvas - edit again" : "Open in Canvas, edit with AI"}
-                </Button>
-              </Tooltip>
-            )}
             <Group justify="flex-end" mt="xs">
               <Button variant="default" onClick={onClose}>
                 Cancel
@@ -271,7 +202,7 @@ export default function EditVersionModal({
                 leftSection={<IconWand size={16} />}
                 loading={submitting}
                 disabled={!changeRequest.trim()}
-                onClick={() => onAISubmit(changeRequest, regenerateImageAI, stagedImage)}
+                onClick={() => onAISubmit(changeRequest, false, null)}
               >
                 Apply with AI
               </Button>

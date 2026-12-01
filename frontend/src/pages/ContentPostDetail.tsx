@@ -23,7 +23,6 @@ import {
   Paper,
   Spoiler,
   List,
-  Alert,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
@@ -31,7 +30,6 @@ import {
   IconCheck,
   IconCopy,
   IconCircleCheck,
-  IconAlertTriangle,
   IconRefresh,
   IconEdit,
   IconWand,
@@ -47,12 +45,8 @@ import { ApiError } from "../api";
 import LinkedInPostPreview, { splitCaptionAndLink, hookFits } from "../components/LinkedInPostPreview";
 import ImageLightbox from "../components/ImageLightbox";
 import EditVersionModal from "../components/EditVersionModal";
-
-const STATUS_COLOR: Record<string, string> = {
-  Drafting: "gray",
-  "Awaiting approval": "yellow",
-  Approved: "green",
-};
+import { NeedsAttention } from "../components/NeedsAttention";
+import { CONTENT_STATUS_COLOR, CHOSEN_BADGE_COLOR, hookFitsColor } from "../lib/statusColors";
 
 const FALLBACK_CONFIG: api.ContentConfig = {
   fold_desktop_chars: 200,
@@ -92,12 +86,10 @@ function graphicText(g: api.Graphic): string[] {
 function GraphicAndVisualDirection({
   layout,
   graphic,
-  missingInfo,
   visualDirection,
 }: {
   layout: string | null;
   graphic: api.Graphic;
-  missingInfo: string[];
   visualDirection: api.VisualDirection;
 }) {
   const lines = graphicText(graphic);
@@ -113,12 +105,6 @@ function GraphicAndVisualDirection({
             <Badge size="xs" variant="light" color="gray" leftSection={<IconLayoutGrid size={12} />}>
               {LAYOUT_LABELS[layout] ?? layout}
             </Badge>
-          )}
-
-          {missingInfo.length > 0 && (
-            <Alert color="orange" variant="light" py={6} icon={<IconAlertTriangle size={14} />}>
-              <Text size="xs">Needs: {missingInfo.join(" ")}</Text>
-            </Alert>
           )}
 
           {lines.length > 0 && (
@@ -212,6 +198,27 @@ export default function ContentPostDetail() {
   useEffect(() => {
     load();
     api.getContentConfig().then(setConfig).catch(() => setConfig(FALLBACK_CONFIG));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [postId]);
+
+  // The canvas editor (its own browser window/tab) saves a new version
+  // itself once the user confirms there, then posts this back so the new
+  // version shows up here without a manual refresh, and the Edit dialog
+  // (now pointless - the edit it was open for is already saved) closes.
+  useEffect(() => {
+    function handleMessage(e: MessageEvent) {
+      if (e.origin !== window.location.origin) return;
+      if (e.data?.type !== "image-canvas-version-saved" || e.data.postId !== Number(postId)) return;
+      setEditingVersion(null);
+      load();
+      notifications.show({
+        title: "New version saved",
+        message: "Your canvas edit was saved as a new version.",
+        color: "green",
+      });
+    }
+    window.addEventListener("message", handleMessage);
+    return () => window.removeEventListener("message", handleMessage);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [postId]);
 
@@ -496,7 +503,7 @@ export default function ContentPostDetail() {
                 <Tabs.Tab key={pp.platform} value={pp.platform}>
                   <Group gap={6}>
                     {pp.platform}
-                    <Badge size="xs" color={STATUS_COLOR[pp.status] ?? "gray"} variant="light">
+                    <Badge size="xs" color={CONTENT_STATUS_COLOR[pp.status] ?? "gray"} variant="light">
                       {pp.status}
                     </Badge>
                   </Group>
@@ -605,7 +612,8 @@ function VersionCard({
 }) {
   const { body, link } = splitCaptionAndLink(version.caption);
   const charCount = version.caption.length;
-  const hasWarnings = version.grounding_warning || version.validation_warnings.length > 0;
+  const needsAttention =
+    version.grounding_warning || version.validation_warnings.length > 0 || version.missing_info.length > 0;
   const fits = hookFits(body, foldChars);
 
   function handleKeyDown(e: React.KeyboardEvent) {
@@ -641,40 +649,39 @@ function VersionCard({
         }}
       >
         <Group justify="space-between">
-          <Badge variant="default" size="sm">
+          <Badge variant="default" size="sm" className="ui-tabular">
             Version {version.version_number}
           </Badge>
           <Group gap={6}>
-            {hasWarnings && (
-              <Popover withArrow position="bottom-end">
-                <Popover.Target>
-                  <ActionIcon size="sm" variant="subtle" color="orange" aria-label="Warnings">
-                    <IconAlertTriangle size={14} />
-                  </ActionIcon>
-                </Popover.Target>
-                <Popover.Dropdown maw={280}>
-                  {version.grounding_warning && (
-                    <Text size="xs" mb={6}>
-                      <strong>Unverified claim(s):</strong> these snippets weren't found in the source
-                      material: {version.unsupported_snippets.join("; ")}
-                    </Text>
-                  )}
-                  {version.validation_warnings.map((w, i) => (
-                    <Text size="xs" key={i}>
-                      {w}
-                    </Text>
-                  ))}
-                </Popover.Dropdown>
-              </Popover>
-            )}
             {version.is_chosen && (
-              <Badge color="green" variant="filled" size="sm" leftSection={<IconCircleCheck size={12} />}>
+              <Badge color={CHOSEN_BADGE_COLOR} variant="filled" size="sm" leftSection={<IconCircleCheck size={12} />}>
                 Chosen
               </Badge>
             )}
           </Group>
         </Group>
       </Box>
+
+      {needsAttention && (
+        <Box p="md" pb={0}>
+          <NeedsAttention tone="warning" title="Needs a look">
+            <Stack gap={4}>
+              {version.grounding_warning && (
+                <Text size="xs">
+                  <strong>Unverified claim(s):</strong> these snippets weren't found in the source
+                  material: {version.unsupported_snippets.join("; ")}
+                </Text>
+              )}
+              {version.validation_warnings.map((w, i) => (
+                <Text size="xs" key={i}>
+                  {w}
+                </Text>
+              ))}
+              {version.missing_info.length > 0 && <Text size="xs">Needs: {version.missing_info.join(" ")}</Text>}
+            </Stack>
+          </NeedsAttention>
+        </Box>
+      )}
 
       <Box p="md">
         <LinkedInPostPreview
@@ -701,15 +708,14 @@ function VersionCard({
         <GraphicAndVisualDirection
           layout={version.layout}
           graphic={version.graphic}
-          missingInfo={version.missing_info}
           visualDirection={version.visual_direction}
         />
 
         <Group justify="space-between" mt={8}>
-          <Badge size="xs" color={fits ? "green" : "red"} variant="light">
+          <Badge size="xs" color={hookFitsColor(fits)} variant="light">
             {fits ? "Hook fits" : "Hook too long"}
           </Badge>
-          <Text size="xs" fw={500}>
+          <Text size="xs" fw={500} className="ui-tabular">
             {charCount} chars
           </Text>
         </Group>
@@ -723,48 +729,51 @@ function VersionCard({
 
       <Box p="sm">
         <Group justify="space-between" wrap="wrap" gap={6}>
-          <Group gap={4}>
-            <CopyButton value={version.caption} timeout={1500}>
-              {({ copied, copy }) => (
-                <Tooltip label={copied ? "Copied" : "Copy caption"}>
-                  <ActionIcon variant="subtle" color={copied ? "green" : "gray"} onClick={copy} aria-label="Copy caption">
-                    {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
-                  </ActionIcon>
-                </Tooltip>
-              )}
-            </CopyButton>
-            <Tooltip label="Regenerate (adds a new version, keeps the others)">
-              <ActionIcon
-                variant="subtle"
-                color="violet"
-                onClick={onRegenerate}
-                loading={regenerating}
-                aria-label="Regenerate"
-              >
-                <IconRefresh size={16} />
-              </ActionIcon>
-            </Tooltip>
-            <Tooltip label={version.image_url ? "Regenerate image" : "Generate image"}>
-              <ActionIcon
-                variant="subtle"
-                color="violet"
-                onClick={onGenerateImage}
-                loading={generatingImage}
-                aria-label="Generate image"
-              >
-                <IconPhoto size={16} />
-              </ActionIcon>
-            </Tooltip>
-            <Tooltip label="Edit this version (adds a new version)">
-              <ActionIcon variant="subtle" color="violet" onClick={onEdit} aria-label="Edit">
-                <IconEdit size={16} />
-              </ActionIcon>
-            </Tooltip>
-            <Tooltip label="Coming soon - the Enhance agent isn't built yet">
-              <ActionIcon variant="subtle" color="gray" disabled aria-label="Enhance (coming soon)">
-                <IconWand size={16} />
-              </ActionIcon>
-            </Tooltip>
+          <Group gap={8}>
+            <Group gap={2}>
+              <CopyButton value={version.caption} timeout={1500}>
+                {({ copied, copy }) => (
+                  <Tooltip label={copied ? "Copied" : "Copy caption"}>
+                    <ActionIcon variant="subtle" color={copied ? "green" : "gray"} onClick={copy} aria-label="Copy caption">
+                      {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
+                    </ActionIcon>
+                  </Tooltip>
+                )}
+              </CopyButton>
+              <Tooltip label="Regenerate (adds a new version, keeps the others)">
+                <ActionIcon
+                  variant="subtle"
+                  color="violet"
+                  onClick={onRegenerate}
+                  loading={regenerating}
+                  aria-label="Regenerate"
+                >
+                  <IconRefresh size={16} />
+                </ActionIcon>
+              </Tooltip>
+              <Tooltip label={version.image_url ? "Regenerate image" : "Generate image"}>
+                <ActionIcon
+                  variant="subtle"
+                  color="violet"
+                  onClick={onGenerateImage}
+                  loading={generatingImage}
+                  aria-label="Generate image"
+                >
+                  <IconPhoto size={16} />
+                </ActionIcon>
+              </Tooltip>
+              <Tooltip label="Edit this version (adds a new version)">
+                <ActionIcon variant="subtle" color="violet" onClick={onEdit} aria-label="Edit">
+                  <IconEdit size={16} />
+                </ActionIcon>
+              </Tooltip>
+              <Tooltip label="Coming soon - the Enhance agent isn't built yet">
+                <ActionIcon variant="subtle" color="gray" disabled aria-label="Enhance (coming soon)">
+                  <IconWand size={16} />
+                </ActionIcon>
+              </Tooltip>
+            </Group>
+            <Divider orientation="vertical" />
             <Popover opened={confirmingDelete} onChange={onConfirmDeleteChange} withArrow position="bottom-start">
               <Popover.Target>
                 <Tooltip label={canDelete ? "Delete this version" : "Can't delete the only version"}>

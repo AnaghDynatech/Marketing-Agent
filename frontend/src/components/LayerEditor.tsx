@@ -285,7 +285,7 @@ export default function LayerEditor({
 
       <Divider orientation="vertical" />
 
-      <ScrollArea w={320} p="md">
+      <ScrollArea w={320} p="md" bg="var(--surface-subtle)">
         <Stack>
           <Alert icon={<IconInfoCircle size={16} />} color="violet" variant="light">
             Drag to move, drag a corner handle to resize, click the trash icon to delete. Reordering the

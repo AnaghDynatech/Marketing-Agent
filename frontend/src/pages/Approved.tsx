@@ -9,7 +9,6 @@ import {
   Card,
   Badge,
   Skeleton,
-  ThemeIcon,
   Box,
   CopyButton,
   ActionIcon,
@@ -31,6 +30,8 @@ import {
 import * as api from "../api";
 import { ApiError } from "../api";
 import ImageLightbox from "../components/ImageLightbox";
+import { ImageTextPlaceholder } from "../components/ImageTextPlaceholder";
+import { EmptyState } from "../components/EmptyState";
 
 const PLATFORM_ICON: Record<string, typeof IconBrandLinkedin> = {
   LinkedIn: IconBrandLinkedin,
@@ -100,22 +101,21 @@ export default function Approved() {
         </SimpleGrid>
       ) : !items || items.length === 0 ? (
         <Paper withBorder radius="md" p="xl">
-          <Stack align="center" gap="xs">
-            <ThemeIcon variant="light" color="gray" size={40} radius="xl">
-              <IconMoodEmpty size={22} />
-            </ThemeIcon>
-            <Text>Nothing approved yet.</Text>
-            <Text size="xs">Choose a version on the Content page and it will show up here.</Text>
-          </Stack>
+          <EmptyState
+            icon={IconMoodEmpty}
+            title="Nothing approved yet."
+            description="Choose a version on the Content page and it will show up here."
+          />
         </Paper>
       ) : filteredItems.length === 0 ? (
         <Paper withBorder radius="md" p="xl">
-          <Stack align="center" gap="xs">
-            <ThemeIcon variant="light" color="gray" size={40} radius="xl">
-              <IconMoodEmpty size={22} />
-            </ThemeIcon>
-            <Text>No approved content matches "{search}".</Text>
-          </Stack>
+          <EmptyState
+            icon={IconMoodEmpty}
+            title={`No approved content matches "${search}".`}
+            description="Try a different search, or clear it to see everything again."
+            actionLabel="Clear search"
+            onAction={() => setSearch("")}
+          />
         </Paper>
       ) : (
         <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
@@ -136,20 +136,7 @@ export default function Approved() {
                     />
                   </Box>
                 ) : (
-                  <Box
-                    h={200}
-                    style={{
-                      background: "linear-gradient(135deg, var(--mantine-color-violet-7), var(--mantine-color-grape-6))",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      padding: 12,
-                    }}
-                  >
-                    <Text ta="center" fw={700} c="white" size="sm">
-                      {item.image_text}
-                    </Text>
-                  </Box>
+                  <ImageTextPlaceholder imageText={item.image_text} height={200} />
                 )}
 
                 <Box p="md">
@@ -157,7 +144,7 @@ export default function Approved() {
                     <Badge variant="light" color="green" size="sm" leftSection={<Icon size={12} />}>
                       {item.platform}
                     </Badge>
-                    <Badge variant="filled" color="violet" size="md">
+                    <Badge variant="filled" color="violet" size="md" className="ui-tabular">
                       Version {item.version_number}
                     </Badge>
                   </Group>
@@ -185,7 +172,11 @@ export default function Approved() {
                       <IconUserCircle size={14} />
                       <Text size="xs">
                         {item.chosen_by ?? "unknown"}
-                        {item.chosen_at ? ` · ${new Date(item.chosen_at).toLocaleDateString()}` : ""}
+                        {item.chosen_at ? (
+                          <span className="ui-tabular"> · {new Date(item.chosen_at).toLocaleDateString()}</span>
+                        ) : (
+                          ""
+                        )}
                       </Text>
                     </Group>
                     <CopyButton value={item.caption} timeout={1500}>
