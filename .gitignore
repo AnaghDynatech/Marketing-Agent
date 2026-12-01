@@ -4,10 +4,14 @@
 !.env.example
 !*/.env.example
 
+# Only frontend/ and backend/ are project code - every other top-level
+# folder (reference material, notes, tool/editor configs, etc.) is ignored,
+# present or future, so nothing there gets pushed by accident.
+/*/
+!/frontend/
+!/backend/
+
 # Non-code business/reference content (not pushed per project decision)
-/Content/
-/ImageData/
-/Architecture&Source/
 /Topics.csv
 *.session.sql
 
@@ -41,9 +45,7 @@ frontend/dist/
 frontend/docs/ui-audit/
 
 # Editor/OS cruft - .vscode/settings.json has local DB connection details
+# (also covered by the /*/ rule above already, kept explicit for the reason)
 .vscode/
 .DS_Store
 Thumbs.db
-
-# Local Claude Code settings (may contain machine-specific permissions)
-.claude/settings.local.json
