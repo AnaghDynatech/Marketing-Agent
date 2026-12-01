@@ -20,12 +20,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 
-from app.auth import CurrentUser, get_current_user
+from app.auth import CurrentUser, get_current_user, require_roles
 from app.db.models import (
+    ApprovalRequest,
     Asset,
     AuditLog,
     Industry,
     Job,
+    Notification,
     Platform,
     Post,
     PostPlatform,
@@ -88,7 +90,7 @@ class GenerateContentRequest(BaseModel):
         return value
 
 
-def _version_dict(v: PostVersion) -> dict:
+def _version_dict(v: PostVersion, pending_versions: set[int] = frozenset()) -> dict:
     return {
         "version_number": v.version_number,
         "caption": v.caption,
@@ -105,6 +107,7 @@ def _version_dict(v: PostVersion) -> dict:
         "image_layers": v.image_layers,
         "is_chosen": v.is_chosen,
         "is_approved": v.is_approved,
+        "pending_approval": v.version_number in pending_versions,
         "layout": v.layout,
         "graphic": v.graphic,
         "missing_info": v.missing_info,
@@ -529,11 +532,17 @@ def get_post(post_id: int) -> dict:
                 .order_by(PostVersion.version_number)
                 .all()
             )
+            pending_versions = {
+                r.version_number
+                for r in session.query(ApprovalRequest).filter_by(
+                    post_id=post.id, platform_id=pp.platform_id, status="pending"
+                )
+            }
             platforms_out.append(
                 {
                     "platform": platform.name,
                     "status": pp.status,
-                    "versions": [_version_dict(v) for v in versions],
+                    "versions": [_version_dict(v, pending_versions) for v in versions],
                 }
             )
 
@@ -581,10 +590,66 @@ class ChooseVersionRequest(BaseModel):
     version_number: int
 
 
+def _set_chosen(
+    session,
+    post: Post,
+    platform: Platform,
+    versions: list[PostVersion],
+    chosen_version: PostVersion,
+    current_user: CurrentUser,
+    chosen: bool,
+) -> None:
+    """What choosing/un-choosing a version actually does: flip the flags,
+    upsert/delete its SelectedContent snapshot (what Approved Content reads
+    from), recompute the post/platform's status. Shared by the direct
+    choose_version endpoint (the marketing_head/admin revoke path) and
+    approve_request below (the only way a plain `user`'s pick takes
+    effect) - one definition of "chosen" for both."""
+    chosen_version.is_chosen = chosen
+    chosen_version.is_approved = chosen
+
+    existing_selected = (
+        session.query(SelectedContent)
+        .filter_by(post_id=post.id, platform_id=platform.id, version_number=chosen_version.version_number)
+        .one_or_none()
+    )
+    if chosen:
+        if existing_selected is not None:
+            session.delete(existing_selected)
+            session.flush()
+        session.add(
+            SelectedContent(
+                post_id=post.id,
+                topic_id=post.topic_id,
+                platform_id=platform.id,
+                version_number=chosen_version.version_number,
+                caption=chosen_version.caption,
+                hashtags=chosen_version.hashtags,
+                image_text=chosen_version.image_text,
+                image_brief=chosen_version.image_brief,
+                image_link=chosen_version.image_link,
+                chosen_by_id=current_user.id,
+            )
+        )
+    elif existing_selected is not None:
+        session.delete(existing_selected)
+
+    post_platform = session.query(PostPlatform).filter_by(post_id=post.id, platform_id=platform.id).one()
+    any_chosen = any(v.is_chosen for v in versions)
+    post_platform.status = "Approved" if any_chosen else "Awaiting approval"
+    post.status = "Approved" if any_chosen else "Awaiting approval"
+
+
 @router.post("/posts/{post_id}/choose-version")
 def choose_version(
-    post_id: int, payload: ChooseVersionRequest, current_user: CurrentUser = Depends(get_current_user)
+    post_id: int,
+    payload: ChooseVersionRequest,
+    current_user: CurrentUser = Depends(require_roles("marketing_head", "admin")),
 ) -> dict:
+    """Direct choose/un-choose, restricted to marketing_head/admin. For a
+    plain `user` this is unreachable - see request_approval below, which is
+    what "Choose this version" now calls for everyone. A reviewer uses this
+    endpoint mainly to revoke (un-choose) an already-approved version."""
     with get_session() as session:
         post = session.get(Post, post_id)
         if post is None:
@@ -605,41 +670,7 @@ def choose_version(
         # once, so choosing one never un-chooses the others. Clicking an
         # already-chosen version un-chooses just that one.
         now_chosen = not chosen.is_chosen
-        chosen.is_chosen = now_chosen
-        chosen.is_approved = now_chosen
-
-        existing_selected = (
-            session.query(SelectedContent)
-            .filter_by(post_id=post_id, platform_id=platform.id, version_number=chosen.version_number)
-            .one_or_none()
-        )
-        if now_chosen:
-            if existing_selected is not None:
-                session.delete(existing_selected)
-                session.flush()
-            session.add(
-                SelectedContent(
-                    post_id=post_id,
-                    topic_id=post.topic_id,
-                    platform_id=platform.id,
-                    version_number=chosen.version_number,
-                    caption=chosen.caption,
-                    hashtags=chosen.hashtags,
-                    image_text=chosen.image_text,
-                    image_brief=chosen.image_brief,
-                    image_link=chosen.image_link,
-                    chosen_by_id=current_user.id,
-                )
-            )
-        elif existing_selected is not None:
-            session.delete(existing_selected)
-
-        post_platform = (
-            session.query(PostPlatform).filter_by(post_id=post_id, platform_id=platform.id).one()
-        )
-        any_chosen = any(v.is_chosen for v in versions)
-        post_platform.status = "Approved" if any_chosen else "Awaiting approval"
-        post.status = "Approved" if any_chosen else "Awaiting approval"
+        _set_chosen(session, post, platform, versions, chosen, current_user, now_chosen)
 
         session.add(
             AuditLog(
@@ -650,6 +681,211 @@ def choose_version(
                 details={"platform": payload.platform, "version_number": payload.version_number},
             )
         )
+
+    return get_post(post_id)
+
+
+class RequestApprovalRequest(BaseModel):
+    platform: str
+    version_number: int
+
+
+@router.post("/posts/{post_id}/request-approval")
+def request_approval(
+    post_id: int, payload: RequestApprovalRequest, current_user: CurrentUser = Depends(get_current_user)
+) -> dict:
+    """What "Choose this version" calls for every user, including
+    marketing_head/admin - one consistent, audited path. Creates a pending
+    ApprovalRequest; nothing about the version itself changes until a
+    marketing_head/admin reviewer approves it from the Approvals page
+    (approve_request below)."""
+    with get_session() as session:
+        post = session.get(Post, post_id)
+        if post is None:
+            raise HTTPException(status_code=404, detail="Post not found.")
+
+        platform = session.query(Platform).filter_by(name=payload.platform).one_or_none()
+        if platform is None:
+            raise HTTPException(status_code=404, detail=f"Platform {payload.platform!r} not found.")
+
+        version = (
+            session.query(PostVersion)
+            .filter_by(post_id=post_id, platform_id=platform.id, version_number=payload.version_number)
+            .one_or_none()
+        )
+        if version is None:
+            raise HTTPException(status_code=404, detail="Version not found for this post/platform.")
+
+        existing_pending = (
+            session.query(ApprovalRequest)
+            .filter_by(
+                post_id=post_id,
+                platform_id=platform.id,
+                version_number=payload.version_number,
+                status="pending",
+            )
+            .one_or_none()
+        )
+        if existing_pending is not None:
+            raise HTTPException(status_code=400, detail="This version already has a pending approval request.")
+
+        session.add(
+            ApprovalRequest(
+                post_id=post_id,
+                platform_id=platform.id,
+                version_number=payload.version_number,
+                requested_by_id=current_user.id,
+            )
+        )
+        session.add(
+            AuditLog(
+                user_id=current_user.id,
+                action="request_approval",
+                entity_type="post",
+                entity_id=str(post_id),
+                details={"platform": payload.platform, "version_number": payload.version_number},
+            )
+        )
+
+        topic = session.get(TopicRow, post.topic_id) if post.topic_id else None
+        topic_label = topic.topic_name if topic else f"post #{post_id}"
+        message = (
+            f"{current_user.name} requested approval for \"{topic_label}\" "
+            f"({payload.platform}, version {payload.version_number})."
+        )
+        reviewers = session.query(User).filter(User.role.in_(("marketing_head", "admin"))).all()
+        for reviewer in reviewers:
+            session.add(
+                Notification(
+                    user_id=reviewer.id,
+                    type="approval_request",
+                    message=message,
+                    link=f"/content/posts/{post_id}",
+                )
+            )
+
+    return get_post(post_id)
+
+
+@router.get("/approval-requests")
+def list_approval_requests(
+    status: str = "pending",
+    current_user: CurrentUser = Depends(require_roles("marketing_head", "admin")),
+) -> list[dict]:
+    with get_session() as session:
+        requests = (
+            session.query(ApprovalRequest)
+            .filter_by(status=status)
+            .order_by(ApprovalRequest.requested_at.desc())
+            .all()
+        )
+        out = []
+        for req in requests:
+            post = session.get(Post, req.post_id)
+            topic = session.get(TopicRow, post.topic_id) if post and post.topic_id else None
+            platform = session.get(Platform, req.platform_id)
+            requester = session.get(User, req.requested_by_id)
+            reviewer = session.get(User, req.reviewed_by_id) if req.reviewed_by_id else None
+            version = (
+                session.query(PostVersion)
+                .filter_by(post_id=req.post_id, platform_id=req.platform_id, version_number=req.version_number)
+                .one_or_none()
+            )
+            out.append(
+                {
+                    "id": req.id,
+                    "post_id": req.post_id,
+                    "topic_name": topic.topic_name if topic else None,
+                    "caption": version.caption if version else None,
+                    "platform": platform.name if platform else None,
+                    "version_number": req.version_number,
+                    "status": req.status,
+                    "requested_by": requester.name if requester else "Unknown",
+                    "requested_by_email": requester.email if requester else None,
+                    "requested_at": req.requested_at.isoformat() if req.requested_at else None,
+                    "reviewed_by": reviewer.name if reviewer else None,
+                    "reviewed_at": req.reviewed_at.isoformat() if req.reviewed_at else None,
+                    "review_note": req.review_note,
+                }
+            )
+        return out
+
+
+class RejectApprovalRequest(BaseModel):
+    note: str | None = None
+
+
+@router.post("/approval-requests/{request_id}/approve")
+def approve_request(
+    request_id: int, current_user: CurrentUser = Depends(require_roles("marketing_head", "admin"))
+) -> dict:
+    with get_session() as session:
+        req = session.get(ApprovalRequest, request_id)
+        if req is None:
+            raise HTTPException(status_code=404, detail="Approval request not found.")
+        if req.status != "pending":
+            raise HTTPException(status_code=400, detail=f"This request is already {req.status}.")
+
+        post = session.get(Post, req.post_id)
+        if post is None:
+            raise HTTPException(status_code=404, detail="Post not found.")
+        platform = session.get(Platform, req.platform_id)
+        if platform is None:
+            raise HTTPException(status_code=404, detail="Platform not found.")
+
+        versions = session.query(PostVersion).filter_by(post_id=req.post_id, platform_id=req.platform_id).all()
+        version = next((v for v in versions if v.version_number == req.version_number), None)
+        if version is None:
+            raise HTTPException(status_code=404, detail="Version not found for this post/platform.")
+
+        _set_chosen(session, post, platform, versions, version, current_user, True)
+
+        req.status = "approved"
+        req.reviewed_by_id = current_user.id
+        req.reviewed_at = datetime.now(timezone.utc)
+
+        session.add(
+            AuditLog(
+                user_id=current_user.id,
+                action="approve_request",
+                entity_type="post",
+                entity_id=str(req.post_id),
+                details={"request_id": request_id, "platform": platform.name, "version_number": req.version_number},
+            )
+        )
+        post_id = req.post_id
+
+    return get_post(post_id)
+
+
+@router.post("/approval-requests/{request_id}/reject")
+def reject_request(
+    request_id: int,
+    payload: RejectApprovalRequest,
+    current_user: CurrentUser = Depends(require_roles("marketing_head", "admin")),
+) -> dict:
+    with get_session() as session:
+        req = session.get(ApprovalRequest, request_id)
+        if req is None:
+            raise HTTPException(status_code=404, detail="Approval request not found.")
+        if req.status != "pending":
+            raise HTTPException(status_code=400, detail=f"This request is already {req.status}.")
+
+        req.status = "rejected"
+        req.reviewed_by_id = current_user.id
+        req.reviewed_at = datetime.now(timezone.utc)
+        req.review_note = payload.note
+
+        session.add(
+            AuditLog(
+                user_id=current_user.id,
+                action="reject_request",
+                entity_type="post",
+                entity_id=str(req.post_id),
+                details={"request_id": request_id, "note": payload.note},
+            )
+        )
+        post_id = req.post_id
 
     return get_post(post_id)
 

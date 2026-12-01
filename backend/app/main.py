@@ -7,7 +7,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.routers import assets, auth, content, research, sources, topics
+from app.routers import admin, assets, auth, content, notifications, research, sources, topics
 
 app = FastAPI(title="Marketing Agent API", version="0.1.0")
 
@@ -27,6 +27,8 @@ app.include_router(sources.router)
 app.include_router(topics.router)
 app.include_router(content.router)
 app.include_router(assets.router)
+app.include_router(admin.router)
+app.include_router(notifications.router)
 
 
 @app.get("/")

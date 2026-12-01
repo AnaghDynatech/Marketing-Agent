@@ -79,3 +79,18 @@ def get_current_user(
         if user is None:
             raise HTTPException(status_code=401, detail="User no longer exists.")
         return CurrentUser(id=user.id, email=user.email, name=user.name, role=user.role)
+
+
+def require_roles(*roles: str):
+    """FastAPI dependency factory: 403s unless the caller's role is one of
+    `roles`. The role itself is always read fresh from the DB (see
+    get_current_user above), so a role change takes effect on this user's
+    very next request - no re-login needed."""
+    allowed = set(roles)
+
+    def _dependency(current_user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+        if current_user.role not in allowed:
+            raise HTTPException(status_code=403, detail="You don't have permission to do this.")
+        return current_user
+
+    return _dependency

@@ -149,7 +149,8 @@ function GraphicAndVisualDirection({
 export default function ContentPostDetail() {
   const { postId } = useParams<{ postId: string }>();
   const navigate = useNavigate();
-  const { token } = useAuth();
+  const { token, user } = useAuth();
+  const canReview = user?.role === "marketing_head" || user?.role === "admin";
 
   const [detail, setDetail] = useState<api.ContentPostDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -174,30 +175,38 @@ export default function ContentPostDetail() {
   const cardRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const foldChars = device === "desktop" ? config.fold_desktop_chars : config.fold_mobile_chars;
 
-  function load() {
+  function load(silent = false) {
     if (!postId) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     api
       .getContentPost(Number(postId))
       .then((post) => {
         setDetail(post);
         setActiveTab((prev) => prev ?? post.platforms[0]?.platform ?? null);
-        const count = post.platforms[0]?.versions.length ?? 0;
-        setLiveMessage(`Loaded ${count} version${count === 1 ? "" : "s"} for review.`);
+        if (!silent) {
+          const count = post.platforms[0]?.versions.length ?? 0;
+          setLiveMessage(`Loaded ${count} version${count === 1 ? "" : "s"} for review.`);
+        }
       })
       .catch((err) => {
-        notifications.show({
-          title: "Could not open post",
-          message: err instanceof ApiError ? err.message : "Failed to load this post.",
-          color: "red",
-        });
+        if (!silent) {
+          notifications.show({
+            title: "Could not open post",
+            message: err instanceof ApiError ? err.message : "Failed to load this post.",
+            color: "red",
+          });
+        }
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (!silent) setLoading(false);
+      });
   }
 
   useEffect(() => {
     load();
+    const interval = setInterval(() => load(true), 20_000);
     api.getContentConfig().then(setConfig).catch(() => setConfig(FALLBACK_CONFIG));
+    return () => clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [postId]);
 
@@ -222,28 +231,49 @@ export default function ContentPostDetail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [postId]);
 
-  async function handleChoose(platform: string, versionNumber: number) {
+  // "Choose this version" for everyone - creates a pending request instead
+  // of choosing directly. Only a marketing_head/admin approving it from the
+  // Approvals page actually moves it into Approved Content.
+  async function handleRequestApproval(platform: string, versionNumber: number) {
+    if (!token || !detail) return;
+    setChoosing(versionNumber);
+    try {
+      const updated = await api.requestApproval(token, detail.id, platform, versionNumber);
+      setDetail(updated);
+      setLiveMessage(`Version ${versionNumber} submitted for approval.`);
+      notifications.show({
+        title: "Submitted for approval",
+        message: `Version ${versionNumber} is now awaiting review by Marketing Head/Admin.`,
+        color: "violet",
+      });
+    } catch (err) {
+      notifications.show({
+        title: "Could not submit this version for approval",
+        message: err instanceof ApiError ? err.message : "Please try again.",
+        color: "red",
+      });
+    } finally {
+      setChoosing(null);
+    }
+  }
+
+  // Un-choosing an already-approved version - restricted server-side to
+  // marketing_head/admin (the UI only offers this to those roles too).
+  async function handleRevoke(platform: string, versionNumber: number) {
     if (!token || !detail) return;
     setChoosing(versionNumber);
     try {
       const updated = await api.chooseVersion(token, detail.id, platform, versionNumber);
       setDetail(updated);
-      const nowChosen = updated.platforms
-        .find((p) => p.platform === platform)
-        ?.versions.find((v) => v.version_number === versionNumber)?.is_chosen;
-      setLiveMessage(
-        nowChosen ? `Version ${versionNumber} chosen and approved.` : `Version ${versionNumber} un-chosen.`,
-      );
+      setLiveMessage(`Version ${versionNumber} un-chosen.`);
       notifications.show({
-        title: nowChosen ? "Version approved" : "Version un-chosen",
-        message: nowChosen
-          ? `Version ${versionNumber} is now approved for ${platform}. A post can have more than one approved version.`
-          : `Version ${versionNumber} is no longer approved - removed from Approved Content.`,
-        color: nowChosen ? "green" : "gray",
+        title: "Version un-chosen",
+        message: `Version ${versionNumber} is no longer approved - removed from Approved Content.`,
+        color: "gray",
       });
     } catch (err) {
       notifications.show({
-        title: "Could not choose this version",
+        title: "Could not un-choose this version",
         message: err instanceof ApiError ? err.message : "Please try again.",
         color: "red",
       });
@@ -531,7 +561,9 @@ export default function ContentPostDetail() {
                         canDelete={pp.versions.length > 1}
                         confirmingDelete={confirmDeleteVersion === v.version_number}
                         onConfirmDeleteChange={(open) => setConfirmDeleteVersion(open ? v.version_number : null)}
-                        onChoose={() => handleChoose(pp.platform, v.version_number)}
+                        canReview={canReview}
+                        onChoose={() => handleRequestApproval(pp.platform, v.version_number)}
+                        onRevoke={() => handleRevoke(pp.platform, v.version_number)}
                         onRegenerate={() => handleRegenerate(pp.platform, v.version_number)}
                         onGenerateImage={() => handleGenerateImage(pp.platform, v.version_number)}
                         onEdit={() => setEditingVersion({ platform: pp.platform, version: v })}
@@ -580,7 +612,9 @@ function VersionCard({
   canDelete,
   confirmingDelete,
   onConfirmDeleteChange,
+  canReview,
   onChoose,
+  onRevoke,
   onRegenerate,
   onGenerateImage,
   onEdit,
@@ -601,7 +635,9 @@ function VersionCard({
   canDelete: boolean;
   confirmingDelete: boolean;
   onConfirmDeleteChange: (open: boolean) => void;
+  canReview: boolean;
   onChoose: () => void;
+  onRevoke: () => void;
   onRegenerate: () => void;
   onGenerateImage: () => void;
   onEdit: () => void;
@@ -804,16 +840,31 @@ function VersionCard({
               </Popover.Dropdown>
             </Popover>
           </Group>
-          <Tooltip label={version.is_chosen ? "Click to un-choose" : "Mark this version as approved"}>
+          <Tooltip
+            label={
+              version.is_chosen
+                ? canReview
+                  ? "Click to un-choose"
+                  : "Approved - only Marketing Head/Admin can un-choose"
+                : version.pending_approval
+                  ? "Awaiting review by Marketing Head/Admin"
+                  : "Submit this version for approval"
+            }
+          >
             <Button
               size="xs"
               variant={version.is_chosen ? "light" : "filled"}
               color={version.is_chosen ? "green" : "violet"}
               loading={choosing}
-              onClick={onChoose}
+              disabled={version.pending_approval || (version.is_chosen && !canReview)}
+              onClick={version.is_chosen ? onRevoke : onChoose}
               leftSection={version.is_chosen ? <IconCircleCheck size={14} /> : undefined}
             >
-              {version.is_chosen ? "Chosen" : "Choose this version"}
+              {version.is_chosen
+                ? "Chosen"
+                : version.pending_approval
+                  ? "Pending approval..."
+                  : "Choose this version"}
             </Button>
           </Tooltip>
         </Group>

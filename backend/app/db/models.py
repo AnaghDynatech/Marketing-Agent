@@ -36,7 +36,11 @@ class User(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(200))
-    role: Mapped[str] = mapped_column(String(50), default="member")
+    # "user" (default) requests a version be chosen; "marketing_head"/"admin"
+    # approve or reject those requests (see ApprovalRequest below) and can
+    # revoke an already-approved version. "admin" additionally manages roles
+    # from the Security Roles page. Enforced in app.auth.require_roles.
+    role: Mapped[str] = mapped_column(String(50), default="user")
     # Nullable: a future Entra ID sign-in user won't have one of these at all.
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -335,6 +339,28 @@ class SelectedContent(Base):
     )
 
 
+class ApprovalRequest(Base):
+    """Clicking "Choose this version" creates one of these instead of
+    choosing it directly - a marketing_head/admin user has to approve it
+    (which then does the actual choosing, see content.py's _set_chosen)
+    before it shows up in Approved Content. Kept around after review
+    (status flips to approved/rejected) as the audit trail; a new request
+    can always be filed again after a rejection."""
+
+    __tablename__ = "approval_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    post_id: Mapped[int] = mapped_column(ForeignKey("posts.id"))
+    platform_id: Mapped[int] = mapped_column(ForeignKey("platforms.id"))
+    version_number: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|approved|rejected
+    requested_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    requested_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    reviewed_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    reviewed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 class Job(Base):
     __tablename__ = "jobs"
 
@@ -377,6 +403,12 @@ class Notification(Base):
     status: Mapped[str] = mapped_column(String(20), default="pending")
     sent_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # In-app bell notifications (the first real use of this table, auth/
+    # users now exist so user_id is the source of truth): read state, and
+    # an optional frontend route to open when clicked - e.g. a marketing_head
+    # /admin user's "so-and-so requested approval" links to that post.
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False)
+    link: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
 
 class AuditLog(Base):

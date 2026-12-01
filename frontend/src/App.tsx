@@ -7,6 +7,8 @@ import ContentPostDetail from "./pages/ContentPostDetail";
 import Approved from "./pages/Approved";
 import Assets from "./pages/Assets";
 import Sources from "./pages/Sources";
+import Approvals from "./pages/Approvals";
+import Admin from "./pages/Admin";
 import CanvasEditPage from "./pages/CanvasEditPage";
 import ProtectedRoute from "./auth/ProtectedRoute";
 import AppLayout from "./layout/AppLayout";
@@ -38,8 +40,24 @@ function App() {
         <Route path="/content" element={<ContentPage />} />
         <Route path="/content/posts/:postId" element={<ContentPostDetail />} />
         <Route path="/approved" element={<Approved />} />
+        <Route
+          path="/approvals"
+          element={
+            <ProtectedRoute roles={["marketing_head", "admin"]}>
+              <Approvals />
+            </ProtectedRoute>
+          }
+        />
         <Route path="/assets" element={<Assets />} />
         <Route path="/sources" element={<Sources />} />
+        <Route
+          path="/admin"
+          element={
+            <ProtectedRoute roles={["admin"]}>
+              <Admin />
+            </ProtectedRoute>
+          }
+        />
       </Route>
     </Routes>
   );

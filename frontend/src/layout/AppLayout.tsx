@@ -23,16 +23,21 @@ import {
   IconMoon,
   IconLogout,
   IconUser,
+  IconClipboardCheck,
+  IconShieldLock,
 } from "@tabler/icons-react";
 import { useAuth } from "../auth/AuthContext";
+import { NotificationBell } from "../components/NotificationBell";
 
-const NAV_ITEMS = [
+const NAV_ITEMS: { to: string; label: string; icon: typeof IconSparkles; roles?: string[] }[] = [
   { to: "/", label: "Research Agent", icon: IconSparkles },
   { to: "/topics", label: "Topics", icon: IconList },
   { to: "/content", label: "Content", icon: IconFileText },
   { to: "/approved", label: "Approved", icon: IconCircleCheck },
+  { to: "/approvals", label: "Approvals", icon: IconClipboardCheck, roles: ["marketing_head", "admin"] },
   { to: "/assets", label: "Brand Assets", icon: IconPhoto },
   { to: "/sources", label: "Sources", icon: IconDatabase },
+  { to: "/admin", label: "Security Roles", icon: IconShieldLock, roles: ["admin"] },
 ];
 
 export default function AppLayout() {
@@ -41,6 +46,7 @@ export default function AppLayout() {
   const location = useLocation();
   const [opened, { toggle }] = useDisclosure();
   const { colorScheme, toggleColorScheme } = useMantineColorScheme();
+  const visibleNavItems = NAV_ITEMS.filter((item) => !item.roles || (user && item.roles.includes(user.role)));
 
   return (
     <AppShell
@@ -70,6 +76,8 @@ export default function AppLayout() {
             >
               {colorScheme === "dark" ? <IconSun size={18} /> : <IconMoon size={18} />}
             </ActionIcon>
+
+            <NotificationBell />
 
             <Menu shadow="md" width={200} position="bottom-end">
               <Menu.Target>
@@ -102,7 +110,7 @@ export default function AppLayout() {
       </AppShell.Header>
 
       <AppShell.Navbar p="md">
-        {NAV_ITEMS.map((item) => (
+        {visibleNavItems.map((item) => (
           <NavLink
             key={item.to}
             label={item.label}

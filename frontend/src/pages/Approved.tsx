@@ -43,18 +43,27 @@ export default function Approved() {
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [search, setSearch] = useState("");
 
-  useEffect(() => {
-    api
-      .listSelectedContent("IT")
-      .then(setItems)
-      .catch((err) => {
+  async function refresh(silent = false) {
+    if (!silent) setLoading(true);
+    try {
+      setItems(await api.listSelectedContent("IT"));
+    } catch (err) {
+      if (!silent) {
         notifications.show({
           title: "Could not load approved content",
           message: err instanceof ApiError ? err.message : "Failed to load.",
           color: "red",
         });
-      })
-      .finally(() => setLoading(false));
+      }
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    refresh();
+    const interval = setInterval(() => refresh(true), 20_000);
+    return () => clearInterval(interval);
   }, []);
 
   const filteredItems = useMemo(() => {

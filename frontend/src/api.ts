@@ -200,6 +200,9 @@ export interface ContentVersion {
   image_layers: ImageLayer[];
   is_chosen: boolean;
   is_approved: boolean;
+  // True while a request to choose this exact version is awaiting review -
+  // see requestApproval/listApprovalRequests below.
+  pending_approval: boolean;
   layout: string | null;
   graphic: Graphic;
   missing_info: string[];
@@ -403,6 +406,91 @@ export function chooseVersion(
     },
     token,
   );
+}
+
+// "Choose this version" calls this now, for every user - it creates a
+// pending request instead of choosing directly. Only a marketing_head/admin
+// approving it from the Approvals page (approveRequest) actually makes it
+// show up in Approved Content.
+export function requestApproval(
+  token: string,
+  postId: number,
+  platform: string,
+  versionNumber: number,
+): Promise<ContentPostDetail> {
+  return request<ContentPostDetail>(
+    `/content/posts/${postId}/request-approval`,
+    {
+      method: "POST",
+      body: JSON.stringify({ platform, version_number: versionNumber }),
+    },
+    token,
+  );
+}
+
+export interface ApprovalRequestItem {
+  id: number;
+  post_id: number;
+  topic_name: string | null;
+  caption: string | null;
+  platform: string | null;
+  version_number: number;
+  status: string;
+  requested_by: string;
+  requested_by_email: string | null;
+  requested_at: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+}
+
+export function listApprovalRequests(token: string, status: string = "pending"): Promise<ApprovalRequestItem[]> {
+  return request<ApprovalRequestItem[]>(`/content/approval-requests?status=${status}`, {}, token);
+}
+
+export function approveRequest(token: string, requestId: number): Promise<ContentPostDetail> {
+  return request<ContentPostDetail>(`/content/approval-requests/${requestId}/approve`, { method: "POST" }, token);
+}
+
+export function rejectRequest(token: string, requestId: number, note?: string): Promise<ContentPostDetail> {
+  return request<ContentPostDetail>(
+    `/content/approval-requests/${requestId}/reject`,
+    { method: "POST", body: JSON.stringify({ note: note ?? null }) },
+    token,
+  );
+}
+
+export function listUsers(token: string): Promise<User[]> {
+  return request<User[]>("/admin/users", {}, token);
+}
+
+export function updateUserRole(token: string, userId: number, role: string): Promise<User> {
+  return request<User>(
+    `/admin/users/${userId}/role`,
+    { method: "PATCH", body: JSON.stringify({ role }) },
+    token,
+  );
+}
+
+export interface Notification {
+  id: number;
+  type: string;
+  message: string;
+  link: string | null;
+  is_read: boolean;
+  created_at: string | null;
+}
+
+export function listNotifications(token: string): Promise<Notification[]> {
+  return request<Notification[]>("/notifications", {}, token);
+}
+
+export function markNotificationRead(token: string, id: number): Promise<Notification> {
+  return request<Notification>(`/notifications/${id}/read`, { method: "POST" }, token);
+}
+
+export function markAllNotificationsRead(token: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>("/notifications/mark-all-read", { method: "POST" }, token);
 }
 
 export function getContentConfig(): Promise<ContentConfig> {
