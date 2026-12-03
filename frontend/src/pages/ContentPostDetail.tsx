@@ -282,24 +282,43 @@ export default function ContentPostDetail() {
     }
   }
 
+  // Both an AI-model action (writing/generating), so both use the same
+  // persistent background toast as everything else here - the per-button
+  // spinner stays too, for whoever's still looking at the page, but the
+  // toast is what tells you it's safe to navigate away entirely.
   async function handleRegenerate(platform: string, versionNumber: number) {
     if (!token || !detail) return;
     setRegenerating(versionNumber);
+    const notifId = `regenerate-${Date.now()}`;
+    notifications.show({
+      id: notifId,
+      title: "Generating a new version...",
+      message: "Feel free to keep working - this runs in the background.",
+      loading: true,
+      autoClose: false,
+      withCloseButton: false,
+    });
     try {
       const updated = await api.regenerateVersion(token, detail.id, platform, versionNumber);
       setDetail(updated);
       const newest = updated.platforms.find((p) => p.platform === platform)?.versions.at(-1);
       setLiveMessage(`New version ${newest?.version_number ?? ""} generated.`);
-      notifications.show({
+      notifications.update({
+        id: notifId,
+        loading: false,
+        autoClose: 6000,
+        color: "green",
         title: "New version generated",
         message: `Added as version ${newest?.version_number ?? "?"} - the original was kept.`,
-        color: "green",
       });
     } catch (err) {
-      notifications.show({
+      notifications.update({
+        id: notifId,
+        loading: false,
+        autoClose: false,
+        color: "red",
         title: "Could not regenerate",
         message: err instanceof ApiError ? err.message : "Please try again.",
-        color: "red",
       });
     } finally {
       setRegenerating(null);
@@ -309,16 +328,35 @@ export default function ContentPostDetail() {
   async function handleGenerateImage(platform: string, versionNumber: number) {
     if (!token || !detail) return;
     setGeneratingImage(versionNumber);
+    const notifId = `generate-image-${Date.now()}`;
+    notifications.show({
+      id: notifId,
+      title: "Generating image...",
+      message: "Feel free to keep working - this runs in the background.",
+      loading: true,
+      autoClose: false,
+      withCloseButton: false,
+    });
     try {
       const updated = await api.generateImage(token, detail.id, platform, versionNumber);
       setDetail(updated);
       setLiveMessage(`Image generated for version ${versionNumber}.`);
-      notifications.show({ title: "Image generated", message: `Version ${versionNumber} now has an image.`, color: "green" });
+      notifications.update({
+        id: notifId,
+        loading: false,
+        autoClose: 6000,
+        color: "green",
+        title: "Image generated",
+        message: `Version ${versionNumber} now has an image.`,
+      });
     } catch (err) {
-      notifications.show({
+      notifications.update({
+        id: notifId,
+        loading: false,
+        autoClose: false,
+        color: "red",
         title: "Could not generate an image",
         message: err instanceof ApiError ? err.message : "Please try again.",
-        color: "red",
       });
     } finally {
       setGeneratingImage(null);

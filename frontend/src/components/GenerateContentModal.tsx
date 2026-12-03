@@ -56,6 +56,68 @@ export default function GenerateContentModal({ topicIds, opened, onClose, onGene
     ...layouts.map((l) => ({ value: l, label: layoutLabels[l] ?? l })),
   ];
 
+  // Every version of every successfully-generated post gets its own image,
+  // one at a time (gentler on the image model than firing them all at
+  // once) - entirely in the background behind its own progress toast, same
+  // as everything else here. A failure on one version doesn't stop the rest.
+  async function generateImagesInBackground(results: api.GenerateContentResultItem[]) {
+    if (!token) return;
+    const jobs = results.flatMap((r) =>
+      r.ok && r.post_id && r.platform && r.versions
+        ? r.versions.map((v) => ({ postId: r.post_id!, platform: r.platform!, versionNumber: v.version_number }))
+        : [],
+    );
+    if (jobs.length === 0) return;
+
+    const notifId = `content-images-${Date.now()}`;
+    notifications.show({
+      id: notifId,
+      title: "Generating images...",
+      message: `0 of ${jobs.length} done. Feel free to keep working - this runs in the background.`,
+      loading: true,
+      autoClose: false,
+      withCloseButton: false,
+    });
+
+    let done = 0;
+    let failed = 0;
+    for (const job of jobs) {
+      try {
+        await api.generateImage(token, job.postId, job.platform, job.versionNumber);
+        done++;
+      } catch {
+        failed++;
+      }
+      notifications.update({
+        id: notifId,
+        loading: true,
+        message: `${done + failed} of ${jobs.length} done${failed ? ` (${failed} failed)` : ""}.`,
+      });
+    }
+
+    notifications.update({
+      id: notifId,
+      loading: false,
+      autoClose: failed > 0 ? false : 6000,
+      color: done === 0 ? "red" : failed > 0 ? "yellow" : "green",
+      title: done > 0 ? "Images ready" : "Image generation failed",
+      message: (
+        <Stack gap={8}>
+          <Text size="sm">
+            {done > 0
+              ? `${done} image${done === 1 ? "" : "s"} generated${failed ? `, ${failed} failed` : ""}.`
+              : "No images could be generated."}
+          </Text>
+          {done > 0 && (
+            <Button size="xs" variant="white" color="dark" onClick={() => navigate("/content")}>
+              View in Content
+            </Button>
+          )}
+        </Stack>
+      ),
+    });
+  }
+
   // Fires the request and leaves it running in the background - closing this
   // modal right away so generating content never blocks the rest of the app.
   // Progress/result shows as an updating toast instead of a blocking dialog.
@@ -108,6 +170,7 @@ export default function GenerateContentModal({ topicIds, opened, onClose, onGene
           ),
         });
         onGenerated(results);
+        generateImagesInBackground(results);
       })
       .catch((err) => {
         notifications.update({

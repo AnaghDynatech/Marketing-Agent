@@ -66,6 +66,9 @@ export default function Dashboard() {
     api.listOwnTopics(industry).then(setOwnTopics).catch(() => setOwnTopics([]));
   }, [industry]);
 
+  // Fires the request and leaves it running in the background - the page
+  // stays usable (and you can navigate away entirely) while a persistent
+  // toast tracks progress, same pattern as content/image generation.
   async function handleGenerate() {
     if (!token) return;
     const requestedCount = Math.max(
@@ -73,21 +76,38 @@ export default function Dashboard() {
       Math.min(MAX_TOPICS_PER_RUN, Number(topicsPerRun) || MIN_TOPICS_PER_RUN),
     );
     setRunning(true);
+
+    const notifId = `research-run-${Date.now()}`;
+    notifications.show({
+      id: notifId,
+      title: "Generating topics...",
+      message: "This can take a few minutes (web search + transcript fetching). Feel free to keep working.",
+      loading: true,
+      autoClose: false,
+      withCloseButton: false,
+    });
+
     try {
       const run = await api.triggerResearch(token, industry, requestedCount, forceRefresh);
       setResult(run);
-      notifications.show({
+      notifications.update({
+        id: notifId,
+        loading: false,
+        autoClose: 6000,
+        color: RESEARCH_RUN_STATUS_COLOR[run.status] ?? "violet",
         title: "Topics generated",
         message: `${run.topics.length} topics ready (${run.status}, ${
           run.from_cache ? "from cache" : "freshly generated"
         })`,
-        color: RESEARCH_RUN_STATUS_COLOR[run.status] ?? "violet",
       });
     } catch (err) {
-      notifications.show({
+      notifications.update({
+        id: notifId,
+        loading: false,
+        autoClose: false,
+        color: "red",
         title: "Generation failed",
         message: err instanceof ApiError ? err.message : "Failed to generate topics.",
-        color: "red",
       });
     } finally {
       setRunning(false);
@@ -186,7 +206,8 @@ export default function Dashboard() {
 
         {running && (
           <Text size="sm" c="dimmed" mt="md" fs="italic">
-            A fresh run can take a few minutes (web search + transcript fetching). Please wait...
+            A fresh run can take a few minutes (web search + transcript fetching). Feel free to
+            navigate away - a notification will let you know when it's done.
           </Text>
         )}
 

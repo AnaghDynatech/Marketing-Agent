@@ -422,15 +422,16 @@ def _generate_for_topic(
             owner_id=current_user.id,
             industry_id=industry_id,
             topic_id=topic_id,
-            status="Awaiting approval",
+            status="Drafting",
         )
         session.add(post)
         session.flush()
 
-        post_platform = PostPlatform(post_id=post.id, platform_id=platform_id, status="Awaiting approval")
+        post_platform = PostPlatform(post_id=post.id, platform_id=platform_id, status="Drafting")
         session.add(post_platform)
 
         for i, v in enumerate(versions, start=1):
+            v["version_number"] = i
             session.add(
                 PostVersion(
                     post_id=post.id,
@@ -634,10 +635,30 @@ def _set_chosen(
     elif existing_selected is not None:
         session.delete(existing_selected)
 
-    post_platform = session.query(PostPlatform).filter_by(post_id=post.id, platform_id=platform.id).one()
+    _recompute_status(session, post, platform, versions)
+
+
+def _recompute_status(session, post: Post, platform: Platform, versions: list[PostVersion]) -> None:
+    """The one place post/platform status is decided: Approved once any
+    version is chosen; Awaiting approval only while a request is genuinely
+    pending marketing_head/admin review (not just "freshly generated");
+    Drafting otherwise. Called after anything that could change either of
+    those - choosing/un-choosing, filing a request, or rejecting one."""
     any_chosen = any(v.is_chosen for v in versions)
-    post_platform.status = "Approved" if any_chosen else "Awaiting approval"
-    post.status = "Approved" if any_chosen else "Awaiting approval"
+    if any_chosen:
+        new_status = "Approved"
+    else:
+        has_pending = (
+            session.query(ApprovalRequest)
+            .filter_by(post_id=post.id, platform_id=platform.id, status="pending")
+            .first()
+            is not None
+        )
+        new_status = "Awaiting approval" if has_pending else "Drafting"
+
+    post_platform = session.query(PostPlatform).filter_by(post_id=post.id, platform_id=platform.id).one()
+    post_platform.status = new_status
+    post.status = new_status
 
 
 @router.post("/posts/{post_id}/choose-version")
@@ -746,6 +767,14 @@ def request_approval(
                 details={"platform": payload.platform, "version_number": payload.version_number},
             )
         )
+        # This session doesn't autoflush - without this, _recompute_status's
+        # own query below wouldn't see the pending request just added above.
+        session.flush()
+
+        all_versions = (
+            session.query(PostVersion).filter_by(post_id=post_id, platform_id=platform.id).all()
+        )
+        _recompute_status(session, post, platform, all_versions)
 
         topic = session.get(TopicRow, post.topic_id) if post.topic_id else None
         topic_label = topic.topic_name if topic else f"post #{post_id}"
@@ -885,6 +914,17 @@ def reject_request(
                 details={"request_id": request_id, "note": payload.note},
             )
         )
+        # This session doesn't autoflush - without this, _recompute_status's
+        # own query below would still see this row as "pending".
+        session.flush()
+
+        post = session.get(Post, req.post_id)
+        platform = session.get(Platform, req.platform_id)
+        if post is not None and platform is not None:
+            versions = (
+                session.query(PostVersion).filter_by(post_id=req.post_id, platform_id=req.platform_id).all()
+            )
+            _recompute_status(session, post, platform, versions)
         post_id = req.post_id
 
     return get_post(post_id)
@@ -1017,12 +1057,7 @@ def delete_version(
         session.flush()
 
         remaining = [v for v in versions if v.version_number != version_number]
-        post_platform = (
-            session.query(PostPlatform).filter_by(post_id=post_id, platform_id=platform_row.id).one()
-        )
-        any_chosen = any(v.is_chosen for v in remaining)
-        post_platform.status = "Approved" if any_chosen else "Awaiting approval"
-        post.status = "Approved" if any_chosen else "Awaiting approval"
+        _recompute_status(session, post, platform_row, remaining)
 
         session.add(
             AuditLog(
