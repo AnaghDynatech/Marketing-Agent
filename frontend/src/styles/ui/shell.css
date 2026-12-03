@@ -1,0 +1,378 @@
+/* App shell: header (brand, actions, account button, bell badge) and the sidebar panel.
+   Tokens only. Mantine AppShell handles positioning; this file is the look. */
+
+/* ---- Header ---- */
+.ui-appshell-header.ui-app-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 18px 0 16px;
+  background-color: var(--surface-raised);
+  border-bottom: 4px solid var(--action-primary);
+  box-shadow: var(--elevation-header);
+}
+.ui-app-brand {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  color: var(--text-primary);
+  text-decoration: none;
+}
+.ui-app-brand-name {
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 22px;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-product-pill {
+  flex: none;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background-color: var(--surface-subtle);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.ui-app-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Header icon buttons: 36px, radius 10, 20px icons. */
+.ui-icon-button {
+  --ai-size: 36px;
+  --ai-radius: 10px;
+}
+.ui-icon-button svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* Bell + unread badge */
+.ui-bell {
+  position: relative;
+  display: inline-flex;
+}
+.ui-count-badge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background-color: var(--action-primary);
+  box-shadow: 0 0 0 2px var(--surface-raised);
+  color: var(--text-on-accent);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+/* Account button: a real button, 40px pill */
+.ui-account-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 8px 0 4px;
+  border: 0;
+  border-radius: 999px;
+  background-color: var(--surface-raised);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.ui-account-btn:hover,
+.ui-account-btn[data-expanded] {
+  background-color: var(--surface-subtle);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.ui-account-name {
+  overflow: hidden;
+  max-width: 180px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-account-chevron {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.ui-account-meta {
+  padding: 6px 10px 8px;
+}
+.ui-account-email {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-account-role {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+.ui-menu-item[data-danger] {
+  color: var(--status-danger-text);
+  --menu-item-hover: var(--status-danger-bg);
+}
+
+@media (max-width: 767px) {
+  .ui-appshell-header.ui-app-header {
+    padding: 0 12px 0 8px;
+  }
+  .ui-product-pill,
+  .ui-account-name {
+    display: none;
+  }
+  .ui-account-btn {
+    padding: 0 6px 0 4px;
+  }
+}
+
+/* ---- Sidebar: one rounded surface inside the 280px column ---- */
+.ui-appshell-navbar.ui-app-navbar {
+  border: 0;
+  background-color: var(--surface-page);
+}
+.ui-nav-panel {
+  position: sticky;
+  top: 8px;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  height: calc(100% - 16px);
+  margin: 8px;
+  padding: 14px 10px;
+  border-radius: 24px;
+  background-color: var(--surface-subtle);
+  box-shadow: var(--elevation-panel);
+}
+.ui-nav-group + .ui-nav-group {
+  margin-top: 8px;
+}
+.ui-nav-section-title {
+  margin: 14px 0 6px;
+  padding: 0 12px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+.ui-nav-group:first-of-type .ui-nav-section-title {
+  margin-top: 0;
+}
+.ui-nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Mobile drawer: the same panel, full height */
+.ui-nav-drawer {
+  background-color: var(--surface-page);
+}
+.ui-nav-drawer-body {
+  height: 100%;
+  padding: 0;
+}
+.ui-nav-drawer .ui-nav-panel {
+  height: calc(100% - 16px);
+}
+
+/* ---- Notifications menu ---- */
+.ui-menu.ui-notif-dropdown {
+  padding: 0;
+  overflow: hidden;
+}
+.ui-notif-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 48px;
+  padding: 8px 10px 8px 16px;
+  border-bottom: 1px solid var(--border-default);
+}
+.ui-notif-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--text-primary);
+}
+.ui-menu-item.ui-notif-item {
+  display: flex;
+  align-items: flex-start;
+  border-radius: 0;
+  padding: 10px 16px;
+}
+.ui-menu-item.ui-notif-item + .ui-notif-item {
+  border-top: 1px solid var(--border-default);
+}
+.ui-notif-item .mantine-Menu-itemLabel {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.ui-notif-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background-color: transparent;
+}
+.ui-notif-item[data-unread] .ui-notif-dot {
+  background-color: var(--status-info-solid);
+}
+.ui-notif-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ui-notif-message {
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 19px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.ui-notif-item[data-unread] .ui-notif-message {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.ui-notif-time {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Collapsible sidebar (desktop): full panel <-> icon rail ---- */
+.ui-appshell-navbar.ui-app-navbar {
+  transition-property: transform, top, height, width;
+}
+.ui-nav-panel {
+  overflow-x: hidden;
+  transition: padding 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.ui-nav-toggle {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background-color: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    right 0.24s cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 0.15s ease;
+}
+.ui-nav-toggle:hover {
+  background-color: var(--surface-raised);
+  box-shadow: var(--elevation-control), inset 0 0 0 1px var(--border-default);
+  color: var(--action-primary);
+}
+.ui-nav-toggle-icon {
+  transition: transform 0.32s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.ui-nav-toggle:active .ui-nav-toggle-icon {
+  transform: scale(0.86);
+}
+.ui-navlink-label {
+  white-space: nowrap;
+}
+.ui-nav-panel .mantine-NavLink-body {
+  transition: opacity 0.18s ease;
+}
+.ui-nav-section-title {
+  overflow: hidden;
+  white-space: nowrap;
+  transition:
+    color 0.18s ease,
+    background-color 0.18s ease,
+    margin 0.24s ease,
+    height 0.24s ease;
+}
+
+.ui-nav-panel[data-collapsed] {
+  padding: 14px 8px;
+}
+.ui-nav-panel[data-collapsed] .ui-nav-toggle {
+  right: 11px;
+}
+.ui-nav-panel[data-collapsed] .ui-nav-toggle-icon {
+  transform: rotate(180deg);
+}
+.ui-nav-panel[data-collapsed] .ui-nav-toggle:active .ui-nav-toggle-icon {
+  transform: rotate(180deg) scale(0.86);
+}
+.ui-nav-panel[data-collapsed] .ui-navlink {
+  padding: 0 16px;
+}
+.ui-nav-panel[data-collapsed] .ui-navlink-section[data-position='left'] {
+  margin-inline-end: 0;
+}
+.ui-nav-panel[data-collapsed] .mantine-NavLink-body {
+  opacity: 0;
+  width: 0;
+}
+.ui-nav-panel[data-collapsed] .ui-nav-section-title {
+  height: 1px;
+  margin: 12px 10px;
+  padding: 0;
+  background-color: var(--border-default);
+  color: transparent;
+}
+.ui-nav-panel[data-collapsed] .ui-nav-group:first-of-type .ui-nav-section-title {
+  margin-top: 30px;
+}
+
+/* Second line under a menu item's label: what the action does, or why it is unavailable. */
+.ui-menu-hint {
+  display: block;
+  margin-top: 1px;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}

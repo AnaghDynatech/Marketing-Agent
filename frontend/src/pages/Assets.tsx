@@ -22,7 +22,7 @@ import {
   ThemeIcon,
   FileButton,
 } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
+import { notify } from "../lib/notify";
 import { IconUpload, IconFile, IconTrash, IconInfoCircle, IconPhotoOff } from "@tabler/icons-react";
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
@@ -58,10 +58,9 @@ export default function Assets() {
       .listAssets()
       .then(setAssets)
       .catch((err) => {
-        notifications.show({
+        notify.error({
           title: "Could not load assets",
           message: err instanceof ApiError ? err.message : "Failed to load assets.",
-          color: "red",
         });
       })
       .finally(() => setLoading(false));
@@ -84,27 +83,25 @@ export default function Assets() {
   async function handleUpload(e: FormEvent) {
     e.preventDefault();
     if (!token || !file) {
-      notifications.show({ title: "No file selected", message: "Please choose a file to upload.", color: "yellow" });
+      notify.warning({ title: "No file selected", message: "Please choose a file to upload." });
       return;
     }
     const finalType = assetType === "other" ? customType.trim() : assetType ?? "";
     if (name.trim().length < 3) {
-      notifications.show({
+      notify.warning({
         title: "Name too short",
         message: "Give this asset a short, specific name (at least 3 characters) - see the guidance above.",
-        color: "yellow",
       });
       return;
     }
     if (!finalType) {
-      notifications.show({ title: "Type required", message: "Choose or enter an asset type.", color: "yellow" });
+      notify.warning({ title: "Type required", message: "Choose or enter an asset type." });
       return;
     }
     if (!description.trim()) {
-      notifications.show({
+      notify.warning({
         title: "Description required",
         message: "Say when this asset should be used - see the guidance above.",
-        color: "yellow",
       });
       return;
     }
@@ -112,16 +109,15 @@ export default function Assets() {
     setUploading(true);
     try {
       await api.uploadAsset(token, file, name.trim(), finalType, description.trim());
-      notifications.show({ title: "Asset uploaded", message: name.trim(), color: "green" });
+      notify.success({ title: "Asset uploaded", message: name.trim() });
       setFile(null);
       setName("");
       setDescription("");
       refresh();
     } catch (err) {
-      notifications.show({
+      notify.error({
         title: "Upload failed",
         message: err instanceof ApiError ? err.message : "Upload failed.",
-        color: "red",
       });
     } finally {
       setUploading(false);
@@ -133,14 +129,13 @@ export default function Assets() {
     setDeletingId(id);
     try {
       await api.deleteAsset(token, id);
-      notifications.show({ title: "Asset deleted", message: "Removed from the brand asset library.", color: "gray" });
+      notify.neutral({ title: "Asset deleted", message: "Removed from the brand asset library." });
       setConfirmDeleteId(null);
       refresh();
     } catch (err) {
-      notifications.show({
+      notify.error({
         title: "Could not delete this asset",
         message: err instanceof ApiError ? err.message : "Please try again.",
-        color: "red",
       });
     } finally {
       setDeletingId(null);

@@ -1,7 +1,10 @@
-import { Box, Text, Group, UnstyledButton } from "@mantine/core";
-import { ImageTextPlaceholder } from "./ImageTextPlaceholder";
+import { Avatar } from "./ui/Avatar";
+import { ImageFrame } from "./ui/ImageFrame";
 
 const LINK_LINE_RE = /^(https?:\/\/\S+)$/;
+
+/** Shown as the author of every preview. */
+export const COMPANY_NAME = "Dynatech Consultancy";
 
 /** The backend appends the source link as its own trailing line after the
  * caption body. Splitting it out lets the preview hide it until expanded,
@@ -22,24 +25,23 @@ const SENTENCE_SPLIT_RE = /(?<=[.!?])\s+/;
 /** Compare mode doesn't diff text (these versions are meant to differ, not
  * drift apart accidentally) - it highlights the two spots that actually
  * carry the angle: the opening hook and the closing call to action. */
+// Marks the first and last sentences in place, so the post keeps its own line breaks.
 function renderWithHighlightedEnds(text: string) {
   const sentences = text.split(SENTENCE_SPLIT_RE).filter((s) => s.trim());
   if (sentences.length < 2) return text;
-  const [first, ...rest] = sentences;
-  const last = rest.pop() ?? "";
+  const first = sentences[0].trim();
+  const last = sentences[sentences.length - 1].trim();
+  const firstStart = text.indexOf(first);
+  const firstEnd = firstStart + first.length;
+  const lastStart = text.lastIndexOf(last);
+  if (firstStart < 0 || lastStart < firstEnd) return text;
   return (
     <>
-      <Text
-        component="span"
-        fw={700}
-        style={{ textDecoration: "underline", textDecorationColor: "var(--mantine-color-violet-5)" }}
-      >
-        {first}
-      </Text>{" "}
-      {rest.join(" ")}{" "}
-      <Text component="span" fs="italic" fw={700} c="violet">
-        {last}
-      </Text>
+      {text.slice(0, firstStart)}
+      <mark className="ui-li-hook">{first}</mark>
+      {text.slice(firstEnd, lastStart)}
+      <mark className="ui-li-cta">{last}</mark>
+      {text.slice(lastStart + last.length)}
     </>
   );
 }
@@ -66,6 +68,8 @@ interface Props {
   onImageClick?: () => void;
 }
 
+// A LinkedIn-style post: author row, text folded at `foldChars` with "…see more",
+// link + hashtags once expanded, then the image (whole, never cropped) or a placeholder.
 export default function LinkedInPostPreview({
   body,
   link,
@@ -82,115 +86,61 @@ export default function LinkedInPostPreview({
   const visibleText = expanded || !isTruncated ? body : body.slice(0, foldChars);
 
   return (
-    <Box>
-      <Group gap={8} mb={8}>
-        <Box
-          w={32}
-          h={32}
-          style={{
-            borderRadius: "50%",
-            background: "var(--mantine-color-violet-6)",
-            color: "white",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            fontWeight: 700,
-            fontSize: 14,
-            flexShrink: 0,
-          }}
-        >
-          D
-        </Box>
-        <Box>
-          <Text size="xs" fw={700}>
-            Dynatech Consultancy
-          </Text>
-          <Text size="xs" fw={500}>
-            Company Page · Now
-          </Text>
-        </Box>
-      </Group>
+    <div className="ui-li-post">
+      <div className="ui-li-author">
+        <Avatar name={COMPANY_NAME} />
+        <div>
+          <div className="ui-li-author-name">{COMPANY_NAME}</div>
+          <div className="ui-li-author-meta">Company page · Now</div>
+        </div>
+      </div>
 
-      <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
+      <p className="ui-li-body">
         {expanded && compareMode ? renderWithHighlightedEnds(visibleText) : visibleText}
-        {!expanded && isTruncated && "..."}
         {!expanded && isTruncated && (
-          <UnstyledButton
-            component="span"
-            onClick={onToggleExpand}
-            style={{ color: "var(--mantine-color-blue-6)", fontWeight: 600, marginLeft: 4 }}
-          >
-            see more
-          </UnstyledButton>
+          <span className="ui-li-fold">
+            …
+            <button type="button" className="ui-li-more" onClick={onToggleExpand} aria-expanded={false}>
+              see more
+            </button>
+          </span>
         )}
-      </Text>
+      </p>
 
       {expanded && (
-        <>
+        <div className="ui-li-extra">
           {link && (
-            <Text size="sm" c="blue" mt={6} style={{ wordBreak: "break-all" }}>
+            <a className="ui-li-link" href={link} target="_blank" rel="noreferrer">
               {link}
-            </Text>
+            </a>
           )}
-          <Group gap={4} mt={8} wrap="wrap">
-            {hashtags.map((tag) => (
-              <Text key={tag} size="xs" c="blue" fw={500}>
-                {tag}
-              </Text>
-            ))}
-          </Group>
-          <UnstyledButton
-            onClick={onToggleExpand}
-            style={{ color: "var(--mantine-color-dimmed)", fontSize: 12, fontWeight: 600, marginTop: 4 }}
-          >
-            see less
-          </UnstyledButton>
-        </>
+          {hashtags.length > 0 && (
+            <p className="ui-li-tags">
+              {hashtags.map((tag) => (
+                <span key={tag}>{tag}</span>
+              ))}
+            </p>
+          )}
+          {isTruncated && (
+            <button type="button" className="ui-li-more" data-less onClick={onToggleExpand} aria-expanded={true}>
+              see less
+            </button>
+          )}
+        </div>
       )}
 
-      {imageSrc ? (
-        <>
-          <Box
-            mt="sm"
-            h={220}
-            style={{
-              borderRadius: 8,
-              overflow: "hidden",
-              backgroundColor: "var(--mantine-color-dark-6)",
-              cursor: "zoom-in",
-            }}
-            onClick={onImageClick}
-            role="button"
-            tabIndex={0}
-            aria-label="View full image"
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                onImageClick?.();
-              }
-            }}
-          >
-            <img
-              src={imageSrc}
-              alt={imageText}
-              style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
-            />
-          </Box>
-          <UnstyledButton
-            onClick={onImageClick}
-            style={{ color: "var(--mantine-color-blue-6)", fontSize: 12, fontWeight: 600, marginTop: 4 }}
-          >
-            View full image
-          </UnstyledButton>
-        </>
-      ) : (
-        <>
-          <ImageTextPlaceholder imageText={imageText} height={110} radius={8} mt="sm" />
-          <Text size="xs" fw={500} mt={4}>
-            Placeholder only - no image generated yet
-          </Text>
-        </>
-      )}
-    </Box>
+      <div className="ui-li-media">
+        <ImageFrame src={imageSrc} alt={imageText || "Post image"} placeholderText={imageText} onOpen={onImageClick} />
+        {imageSrc ? (
+          onImageClick && (
+            <button type="button" className="ui-li-media-link" onClick={onImageClick}>
+              View full image
+            </button>
+          )
+        ) : (
+          <p className="ui-li-media-note">Placeholder only — no image generated yet</p>
+        )}
+      </div>
+    </div>
   );
 }

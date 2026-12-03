@@ -1,0 +1,85 @@
+/* Buttons: Mantine Button (.ui-btn) and ActionIcon (.ui-icon-btn). Tokens only.
+   Colours per variant come from theme.ts variantColorResolver (--button-bg / --ai-bg ...);
+   this file adds the skill's shape, weight, highlight, secondary and disabled looks.
+   filled = primary (blue gradient + inset highlight) · default = secondary · subtle = ghost
+   danger = outlined red (custom variant). */
+
+.ui-btn,
+.ui-icon-btn {
+  font-weight: 500;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease,
+    color 0.15s ease,
+    filter 0.15s ease;
+}
+
+.ui-btn {
+  line-height: 20px;
+}
+
+.ui-btn svg,
+.ui-icon-btn svg {
+  flex: none;
+}
+
+/* Primary */
+.ui-btn[data-variant='filled'],
+.ui-icon-btn[data-variant='filled'] {
+  box-shadow: inset 0 1px 0 0 var(--on-accent-highlight);
+}
+.ui-btn[data-variant='filled']:hover:not(:disabled, [data-disabled], [data-loading]),
+.ui-icon-btn[data-variant='filled']:hover:not(:disabled, [data-disabled], [data-loading]) {
+  filter: brightness(1.07);
+}
+
+/* Secondary */
+.ui-btn[data-variant='default'],
+.ui-icon-btn[data-variant='default'] {
+  box-shadow: var(--elevation-control);
+}
+.ui-btn[data-variant='default']:hover:not(:disabled, [data-disabled]),
+.ui-icon-btn[data-variant='default']:hover:not(:disabled, [data-disabled]) {
+  background: var(--surface-subtle);
+  border-color: var(--border-strong);
+}
+
+/* Danger (outlined red) */
+.ui-btn[data-variant='danger'],
+.ui-icon-btn[data-variant='danger'] {
+  box-shadow: var(--elevation-control);
+}
+.ui-btn[data-variant='danger']:hover:not(:disabled, [data-disabled]),
+.ui-icon-btn[data-variant='danger']:hover:not(:disabled, [data-disabled]) {
+  border-color: var(--status-danger-border-strong);
+}
+
+/* Disabled keeps its own look, dimmed (Mantine's default greys it out). */
+.ui-btn:disabled:not([data-loading]),
+.ui-btn[data-disabled]:not([data-loading]) {
+  background: var(--button-bg, var(--action-primary-gradient));
+  color: var(--button-color, var(--text-on-accent));
+  border: var(--button-bd, 1px solid transparent);
+  opacity: 0.5;
+  filter: none;
+  cursor: not-allowed;
+}
+.ui-icon-btn:disabled:not([data-loading]),
+.ui-icon-btn[data-disabled]:not([data-loading]) {
+  background: var(--ai-bg, var(--action-primary-gradient));
+  color: var(--ai-color, var(--text-on-accent));
+  border: var(--ai-bd, 1px solid transparent);
+  opacity: 0.5;
+  filter: none;
+  cursor: not-allowed;
+}
+
+/* IconButton danger (e.g. "Delete post"): red icon, danger tint on hover. */
+.ui-icon-btn[data-danger] {
+  color: var(--status-danger-text);
+}
+.ui-icon-btn[data-danger]:hover:not(:disabled, [data-disabled]) {
+  background-color: var(--status-danger-bg);
+  color: var(--status-danger-text);
+}

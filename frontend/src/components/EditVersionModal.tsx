@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Modal, Tabs, Stack, TextInput, Textarea, TagsInput, Button, Group, Text, Alert, Tooltip } from "@mantine/core";
-import { IconEdit, IconWand, IconInfoCircle, IconBrush } from "@tabler/icons-react";
+import { Button, Modal, TagsInput, Textarea, Tooltip } from "@mantine/core";
+import { IconBrush, IconDeviceFloppy, IconExternalLink, IconPlus } from "@tabler/icons-react";
 import * as api from "../api";
 
 interface Props {
@@ -10,9 +10,24 @@ interface Props {
   submitting: boolean;
   postId: number;
   platform?: string;
+  /** Save caption + hashtags as a NEW version (the source version is kept). */
   onManualSubmit: (fields: api.ManualEditFields, regenerateImage: boolean, staged: api.StagedImage | null) => void;
-  onAISubmit: (changeRequest: string, regenerateImage: boolean, staged: api.StagedImage | null) => void;
+  /** Save hashtag-only changes onto THIS version (keeps its image). */
+  onSaveInPlace: (hashtags: string[]) => void;
 }
+
+// The caption without its trailing source-link line: the backend re-appends the link.
+function captionBody(caption: string): string {
+  const lines = caption.split("\n");
+  const last = [...lines].reverse().find((l) => l.trim() !== "");
+  return last && /^https?:\/\/\S+$/.test(last.trim())
+    ? lines.slice(0, lines.lastIndexOf(last)).join("\n").replace(/\n+$/, "")
+    : caption;
+}
+
+const stripHash = (tags: string[]) => tags.map((t) => t.trim().replace(/^#+/, "")).filter(Boolean);
+const sameTags = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((t, i) => t.toLowerCase() === b[i].toLowerCase());
 
 export default function EditVersionModal({
   opened,
@@ -22,43 +37,43 @@ export default function EditVersionModal({
   postId,
   platform,
   onManualSubmit,
-  onAISubmit,
+  onSaveInPlace,
 }: Props) {
-  const [tab, setTab] = useState<string | null>("manual");
   const [caption, setCaption] = useState("");
   const [hashtags, setHashtags] = useState<string[]>([]);
-  const [imageText, setImageText] = useState("");
-  const [postDescription, setPostDescription] = useState("");
-  const [changeRequest, setChangeRequest] = useState("");
 
   useEffect(() => {
     if (version && opened) {
-      // Strip the trailing source-link line so the user edits just the body -
-      // the link is re-appended by the backend automatically.
-      const lines = version.caption.split("\n");
-      const last = [...lines].reverse().find((l) => l.trim() !== "");
-      const body =
-        last && /^https?:\/\/\S+$/.test(last.trim())
-          ? lines.slice(0, lines.lastIndexOf(last)).join("\n").replace(/\n+$/, "")
-          : version.caption;
-      setCaption(body);
-      setHashtags(version.hashtags.map((t) => t.replace(/^#/, "")));
-      setImageText(version.image_text);
-      setPostDescription(version.post_description);
-      setChangeRequest("");
-      setTab("manual");
+      setCaption(captionBody(version.caption));
+      setHashtags(stripHash(version.hashtags));
     }
   }, [version, opened]);
 
   if (!version) return null;
 
+  const n = version.version_number;
+  const originalCaption = captionBody(version.caption);
+  const captionChanged = caption.trim() !== originalCaption.trim();
+  const hashtagsChanged = !sameTags(stripHash(hashtags), stripHash(version.hashtags));
+  const changed = captionChanged || hashtagsChanged;
+  const hashtagsOnly = hashtagsChanged && !captionChanged;
+  const lockedReason = version.is_chosen
+    ? `Version ${n} is chosen, so changes are saved as a new version.`
+    : version.pending_approval
+      ? `Version ${n} is waiting for approval, so changes are saved as a new version.`
+      : null;
   const canOpenCanvas = !!version.image_url;
 
-  // The canvas editor runs in its own browser window (opened via
-  // window.open below), not a modal-on-modal - it directly saves a new
-  // version itself once the user confirms there, then tells
-  // ContentPostDetail (via postMessage, handled there) to refresh and
-  // close this dialog. Nothing is staged through this modal any more.
+  let footerHint: string;
+  if (!changed) footerHint = "Change the caption or hashtags to save.";
+  else if (hashtagsOnly && !lockedReason)
+    footerHint = `Keep the change on version ${n}, or save it as a new version (new versions start without an image).`;
+  else if (hashtagsOnly && lockedReason) footerHint = lockedReason;
+  else footerHint = "Caption changes are saved as a new version. New versions start without an image.";
+
+  // The canvas editor runs in its own browser window, not a modal-on-modal. It saves a
+  // new version itself once the user confirms there, then tells ContentPostDetail (via
+  // postMessage, handled there) to refresh and close this dialog.
   function openCanvasWindow() {
     if (!version?.image_url) return;
     const link = version.image_url.replace(/^\/content\/images\//, "");
@@ -85,131 +100,88 @@ export default function EditVersionModal({
   }
 
   return (
-    <Modal
-      opened={opened}
-      onClose={onClose}
-      title={<Text fw={700}>Edit version {version.version_number}</Text>}
-      size="lg"
-      centered
-      overlayProps={{ backgroundOpacity: 0.55, blur: 6 }}
-    >
-      <Text size="sm" mb="md">
-        This always creates a <strong>new version</strong> - version {version.version_number} stays
-        exactly as it is. It runs in the background, so feel free to close this and keep working.
-      </Text>
-
-      <Tooltip label="This version has no image yet" disabled={canOpenCanvas}>
-        <Button
-          variant="light"
-          color="violet"
-          leftSection={<IconBrush size={16} />}
-          onClick={openCanvasWindow}
-          disabled={!canOpenCanvas}
-          w="fit-content"
-          mb="md"
-        >
-          Open in Canvas, brush-edit the image
-        </Button>
-      </Tooltip>
-      <Text size="xs" c="dimmed" mb="md">
-        Saves immediately as its own new version when confirmed there - independent of any caption
-        edits below.
-      </Text>
-
-      <Tabs value={tab} onChange={setTab}>
-        <Tabs.List grow>
-          <Tabs.Tab value="manual" leftSection={<IconEdit size={14} />}>
-            Quick edit
-          </Tabs.Tab>
-          <Tabs.Tab value="ai" leftSection={<IconWand size={14} />}>
-            Ask AI to edit
-          </Tabs.Tab>
-        </Tabs.List>
-
-        <Tabs.Panel value="manual" pt="md">
-          <Stack>
-            <Textarea
-              label="Caption"
-              autosize
-              minRows={4}
-              value={caption}
-              onChange={(e) => setCaption(e.currentTarget.value)}
-            />
-            <TagsInput
-              label="Hashtags"
-              description="Press Enter to add one - shown without the # (added automatically)"
-              value={hashtags}
-              onChange={setHashtags}
-            />
-            <TextInput
-              label="Image text"
-              description="What should be written on the image"
-              value={imageText}
-              onChange={(e) => setImageText(e.currentTarget.value)}
-            />
-            <TextInput
-              label="Internal note"
-              description="Not shown publicly - just for your own reference"
-              value={postDescription}
-              onChange={(e) => setPostDescription(e.currentTarget.value)}
-            />
-            <Group justify="flex-end" mt="xs">
-              <Button variant="default" onClick={onClose}>
-                Cancel
-              </Button>
+    <Modal opened={opened} onClose={onClose} title={`Edit version ${n}`} size={640} centered>
+      <div className="ui-edit-version">
+        <section className="ui-edit-canvas" aria-label="Image">
+          <span className="ui-edit-canvas-icon" aria-hidden="true">
+            <IconBrush size={18} stroke={1.75} />
+          </span>
+          <div className="ui-edit-canvas-text">
+            <p className="ui-edit-canvas-title">Edit the image in Canvas</p>
+            <p className="ui-edit-canvas-desc">Opens in a new window. Saving there adds a new version.</p>
+          </div>
+          <Tooltip label="This version has no image yet" disabled={canOpenCanvas}>
+            <span>
               <Button
-                leftSection={<IconEdit size={16} />}
-                loading={submitting}
-                onClick={() =>
-                  onManualSubmit(
-                    {
-                      caption,
-                      hashtags,
-                      image_text: imageText,
-                      post_description: postDescription,
-                    },
-                    false,
-                    null,
-                  )
-                }
+                variant="default"
+                rightSection={<IconExternalLink size={16} stroke={1.75} aria-hidden="true" />}
+                onClick={openCanvasWindow}
+                disabled={!canOpenCanvas}
               >
-                Save as new version
+                Open Canvas
               </Button>
-            </Group>
-          </Stack>
-        </Tabs.Panel>
+            </span>
+          </Tooltip>
+        </section>
 
-        <Tabs.Panel value="ai" pt="md">
-          <Stack>
-            <Alert icon={<IconInfoCircle size={16} />} color="violet" variant="light">
-              Describe the change in plain English - e.g. "make it shorter", "open with a question",
-              "add a stronger call to action". The AI stays grounded in the topic's own source
-              material; it won't invent new facts.
-            </Alert>
-            <Textarea
-              label="What should change?"
-              autosize
-              minRows={3}
-              placeholder="e.g. Make the opening hook a question and keep the tone more casual."
-              value={changeRequest}
-              onChange={(e) => setChangeRequest(e.currentTarget.value)}
-            />
-            <Group justify="flex-end" mt="xs">
-              <Button variant="default" onClick={onClose}>
-                Cancel
-              </Button>
-              <Button
-                leftSection={<IconWand size={16} />}
-                loading={submitting}
-                disabled={!changeRequest.trim()}
-                onClick={() => onAISubmit(changeRequest, false, null)}
-              >
-                Apply with AI
-              </Button>
-            </Group>
-          </Stack>
-        </Tabs.Panel>
-      </Tabs>
+        <div className="ui-counted">
+          <Textarea
+            label="Caption"
+            autosize
+            minRows={6}
+            maxRows={14}
+            value={caption}
+            onChange={(e) => setCaption(e.currentTarget.value)}
+            data-autofocus
+          />
+          <span className="ui-field-count" aria-hidden="true">
+            {caption.length.toLocaleString("en-IN")}
+          </span>
+        </div>
+
+        <TagsInput
+          label="Hashtags"
+          description="Press Enter or comma to add one. The # is added for you."
+          value={hashtags}
+          onChange={(tags) => setHashtags(stripHash(tags))}
+          splitChars={[",", " "]}
+          clearable
+        />
+      </div>
+
+      <div className="ui-edit-footer">
+        <p className="ui-edit-footer-hint" aria-live="polite">
+          {footerHint}
+        </p>
+        <div className="ui-edit-footer-actions">
+          <Button variant="default" onClick={onClose}>
+            Cancel
+          </Button>
+          {hashtagsOnly && (
+            <Tooltip label={lockedReason ?? `Updates version ${n}; its image stays`} multiline w={240}>
+              <span>
+                <Button
+                  variant="default"
+                  leftSection={<IconDeviceFloppy size={18} stroke={1.75} aria-hidden="true" />}
+                  disabled={!!lockedReason}
+                  loading={submitting}
+                  onClick={() => onSaveInPlace(stripHash(hashtags))}
+                >
+                  Save to version {n}
+                </Button>
+              </span>
+            </Tooltip>
+          )}
+          <Button
+            leftSection={<IconPlus size={18} stroke={1.75} aria-hidden="true" />}
+            loading={submitting}
+            disabled={!changed || !caption.trim()}
+            onClick={() => onManualSubmit({ caption, hashtags: stripHash(hashtags) }, false, null)}
+          >
+            Save as new version
+          </Button>
+        </div>
+      </div>
     </Modal>
   );
 }

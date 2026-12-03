@@ -1,19 +1,30 @@
-import { useRef, useState } from "react";
-import { Stack, Group, Text, Button, Box, ScrollArea, ActionIcon, Divider, Alert } from "@mantine/core";
+import { useEffect, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
+import { Button } from "@mantine/core";
 import {
-  IconInfoCircle,
-  IconTrash,
-  IconArrowUp,
   IconArrowDown,
-  IconRestore,
-  IconCheck,
-  IconTypography,
+  IconArrowUp,
+  IconHandStop,
   IconPhoto,
+  IconPointer,
+  IconRestore,
+  IconTrash,
+  IconTypography,
 } from "@tabler/icons-react";
-import { notifications } from "@mantine/notifications";
+import { notify } from "../lib/notify";
 import * as api from "../api";
 import { ApiError } from "../api";
 import type { ImageLayer } from "../api";
+import { ConfirmDialog } from "./ui/ConfirmDialog";
+import { IconButton } from "./ui/IconButton";
+import {
+  CanvasBottomBar,
+  CanvasTopBar,
+  PanelSection,
+  ShortcutsDialog,
+  ToolRail,
+  type RailTool,
+} from "./canvas/CanvasChrome";
+import { aspectName, isTyping, useStageZoom } from "./canvas/canvasUtils";
 
 interface Props {
   token: string;
@@ -21,48 +32,147 @@ interface Props {
   backgroundImageLink: string;
   backgroundImageUrl: string;
   initialLayers: ImageLayer[];
+  /** The version's current picture, shown while comparing. */
+  compareImageUrl: string;
+  meta: string;
+  versionNumber: string;
+  active: boolean;
+  tabs: ReactNode;
+  saving: boolean;
   onApply: (imageLink: string, imageUrl: string, layers: ImageLayer[]) => void;
-  onClose: () => void;
+  onClose: (dirty: boolean) => void;
 }
 
 const MIN_SIZE = 0.03;
+const RESERVE = { x: 96, y: 96 + 56 };
+
+const SHORTCUTS = [
+  {
+    title: "Tools",
+    items: [
+      ["V", "Move layers"],
+      ["H", "Hand (or hold Space)"],
+    ] as [string, string][],
+  },
+  {
+    title: "Layers",
+    items: [
+      ["← ↑ → ↓", "Nudge the selected layer (Shift for bigger steps)"],
+      ["Delete", "Delete the selected layer"],
+      ["Ctrl Z", "Undo"],
+      ["Ctrl Shift Z", "Redo"],
+      ["\\", "Hold to compare with the original"],
+    ] as [string, string][],
+  },
+  {
+    title: "View",
+    items: [
+      ["Ctrl =", "Zoom in"],
+      ["Ctrl -", "Zoom out"],
+      ["Ctrl 0", "Fit to window"],
+      ["?", "Show shortcuts"],
+    ] as [string, string][],
+  },
+];
 
 function clamp(v: number, min: number, max: number): number {
   return Math.min(Math.max(v, min), Math.max(min, max));
 }
 
 type Corner = "nw" | "ne" | "sw" | "se";
+const CORNERS: Corner[] = ["nw", "ne", "sw", "se"];
 
 function layerLabel(layer: ImageLayer): string {
-  if (layer.type === "text") return "Headline text";
+  if (layer.type === "text") return layer.text?.split("\n")[0] || "Headline text";
   if (layer.type === "logo") return "Logo";
   return layer.asset_link ? `Asset: ${layer.asset_link.split("_").slice(1).join("_") || layer.asset_link}` : "Asset";
 }
 
-// Plain draggable/resizable DOM overlays on top of the background image -
-// not canvas pixels, because drag/resize/select/delete is far simpler with
-// real elements than hit-testing a canvas. This IS the live preview (no
-// backend call while interacting); "Render & use this image" is the only
-// step that calls the server, to produce the pixel-exact final PNG.
+const sameLayers = (a: ImageLayer[], b: ImageLayer[]) => JSON.stringify(a) === JSON.stringify(b);
+
+// Layers workspace of the canvas window: real DOM elements over the background (drag to
+// move, corners to resize), live preview with no server calls; "Save as new version"
+// renders the final PNG once (api.renderLayers) and hands it to the page's confirm step.
 export default function LayerEditor({
   token,
   postId,
   backgroundImageLink,
   backgroundImageUrl,
   initialLayers,
+  compareImageUrl,
+  meta,
+  versionNumber,
+  active,
+  tabs,
+  saving,
   onApply,
   onClose,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const dragStartRef = useRef<ImageLayer[] | null>(null);
+  const panRef = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const [layers, setLayers] = useState<ImageLayer[]>(() => initialLayers.map((l) => ({ ...l })));
+  // Latest layers for pointer-up handlers registered at drag start.
+  const layersRef = useRef<ImageLayer[]>(layers);
+  const [past, setPast] = useState<ImageLayer[][]>([]);
+  const [future, setFuture] = useState<ImageLayer[][]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [rendering, setRendering] = useState(false);
+  const [dims, setDims] = useState<{ width: number; height: number } | null>(null);
+  const [tool, setTool] = useState<"move" | "hand">("move");
+  const [spaceHeld, setSpaceHeld] = useState(false);
+  const [compareToggle, setCompareToggle] = useState(false);
+  const [compareHeld, setCompareHeld] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+
+  const { stageRef, zoom, zoomIn, zoomOut, fitToStage } = useStageZoom(dims, RESERVE);
+  const effectiveTool = spaceHeld ? "hand" : tool;
+  const compareOn = compareToggle || compareHeld;
+  const dirty = !sameLayers(layers, initialLayers);
+  const unsaved = dirty ? Math.max(1, past.length) : 0;
+  const selected = layers.find((l) => l.id === selectedId) ?? null;
+
+  useEffect(() => {
+    layersRef.current = layers;
+  }, [layers]);
+
+  function commit(next: ImageLayer[]) {
+    setPast((p) => [...p, layers]);
+    setFuture([]);
+    setLayers(next);
+  }
+  function undo() {
+    if (past.length === 0) return;
+    setFuture((f) => [layers, ...f]);
+    setLayers(past[past.length - 1]);
+    setPast((p) => p.slice(0, -1));
+  }
+  function redo() {
+    if (future.length === 0) return;
+    setPast((p) => [...p, layers]);
+    setLayers(future[0]);
+    setFuture((f) => f.slice(1));
+  }
 
   function updateLayer(id: string, patch: Partial<ImageLayer>) {
     setLayers((prev) => prev.map((l) => (l.id === id ? { ...l, ...patch } : l)));
   }
 
-  function handleDragStart(e: React.PointerEvent, layer: ImageLayer) {
+  // A drag records one undo step: the layers as they were when it started.
+  function beginDrag() {
+    dragStartRef.current = layers;
+  }
+  function endDrag() {
+    const before = dragStartRef.current;
+    dragStartRef.current = null;
+    if (!before || sameLayers(before, layersRef.current)) return;
+    setPast((p) => [...p, before]);
+    setFuture([]);
+  }
+
+  function handleDragStart(e: ReactPointerEvent, layer: ImageLayer) {
+    if (effectiveTool !== "move") return;
     e.stopPropagation();
     e.preventDefault();
     const container = containerRef.current;
@@ -70,27 +180,27 @@ export default function LayerEditor({
     const rect = container.getBoundingClientRect();
     const startX = e.clientX;
     const startY = e.clientY;
-    const startLayerX = layer.x;
-    const startLayerY = layer.y;
     setSelectedId(layer.id);
+    beginDrag();
 
     function onMove(ev: PointerEvent) {
       const dx = (ev.clientX - startX) / rect.width;
       const dy = (ev.clientY - startY) / rect.height;
       updateLayer(layer.id, {
-        x: clamp(startLayerX + dx, 0, 1 - layer.width),
-        y: clamp(startLayerY + dy, 0, 1 - layer.height),
+        x: clamp(layer.x + dx, 0, 1 - layer.width),
+        y: clamp(layer.y + dy, 0, 1 - layer.height),
       });
     }
     function onUp() {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      endDrag();
     }
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   }
 
-  function handleResizeStart(e: React.PointerEvent, layer: ImageLayer, corner: Corner) {
+  function handleResizeStart(e: ReactPointerEvent, layer: ImageLayer, corner: Corner) {
     e.stopPropagation();
     e.preventDefault();
     const container = containerRef.current;
@@ -100,6 +210,7 @@ export default function LayerEditor({
     const startY = e.clientY;
     const start = { x: layer.x, y: layer.y, width: layer.width, height: layer.height };
     setSelectedId(layer.id);
+    beginDrag();
 
     function onMove(ev: PointerEvent) {
       const dx = (ev.clientX - startX) / rect.width;
@@ -122,30 +233,45 @@ export default function LayerEditor({
     function onUp() {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      endDrag();
     }
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   }
 
   function moveInStack(id: string, direction: 1 | -1) {
-    setLayers((prev) => {
-      const idx = prev.findIndex((l) => l.id === id);
-      const newIdx = idx + direction;
-      if (idx === -1 || newIdx < 0 || newIdx >= prev.length) return prev;
-      const copy = [...prev];
-      [copy[idx], copy[newIdx]] = [copy[newIdx], copy[idx]];
-      return copy;
-    });
+    const idx = layers.findIndex((l) => l.id === id);
+    const newIdx = idx + direction;
+    if (idx === -1 || newIdx < 0 || newIdx >= layers.length) return;
+    const copy = [...layers];
+    [copy[idx], copy[newIdx]] = [copy[newIdx], copy[idx]];
+    commit(copy);
   }
 
   function deleteLayer(id: string) {
-    setLayers((prev) => prev.filter((l) => l.id !== id));
+    commit(layers.filter((l) => l.id !== id));
     setSelectedId((prev) => (prev === id ? null : prev));
   }
 
+  function nudge(id: string, dx: number, dy: number) {
+    commit(
+      layers.map((l) =>
+        l.id === id ? { ...l, x: clamp(l.x + dx, 0, 1 - l.width), y: clamp(l.y + dy, 0, 1 - l.height) } : l,
+      ),
+    );
+  }
+
   function handleReset() {
-    setLayers(initialLayers.map((l) => ({ ...l })));
+    commit(initialLayers.map((l) => ({ ...l })));
     setSelectedId(null);
+  }
+
+  function discardAll() {
+    setLayers(initialLayers.map((l) => ({ ...l })));
+    setPast([]);
+    setFuture([]);
+    setSelectedId(null);
+    setConfirmDiscard(false);
   }
 
   async function handleRenderAndUse() {
@@ -154,238 +280,358 @@ export default function LayerEditor({
       const result = await api.renderLayers(token, postId, backgroundImageLink, layers);
       onApply(result.image_link, api.imageUrl(result.image_url), layers);
     } catch (err) {
-      notifications.show({
+      notify.error({
         title: "Could not render this layout",
         message: err instanceof ApiError ? err.message : "Please try again.",
-        color: "red",
       });
     } finally {
       setRendering(false);
     }
   }
 
-  const CORNERS: Corner[] = ["nw", "ne", "sw", "se"];
-  const CORNER_CURSOR: Record<Corner, string> = {
-    nw: "nwse-resize",
-    se: "nwse-resize",
-    ne: "nesw-resize",
-    sw: "nesw-resize",
-  };
+  // ---- Keyboard ----
+  useEffect(() => {
+    if (!active) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (isTyping(e)) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (mod && (e.key === "=" || e.key === "+")) {
+        e.preventDefault();
+        zoomIn();
+        return;
+      }
+      if (mod && e.key === "-") {
+        e.preventDefault();
+        zoomOut();
+        return;
+      }
+      if (mod && e.key === "0") {
+        e.preventDefault();
+        fitToStage();
+        return;
+      }
+      if (mod || e.altKey) return;
+      if (e.key === "\\") {
+        e.preventDefault();
+        setCompareHeld(true);
+      } else if (e.key === " ") {
+        e.preventDefault();
+        if (!e.repeat) setSpaceHeld(true);
+      } else if (e.key === "?") setShowShortcuts(true);
+      else if (e.key.toLowerCase() === "v") setTool("move");
+      else if (e.key.toLowerCase() === "h") setTool("hand");
+      else if (e.key === "Escape") setSelectedId(null);
+      else if (selected && (e.key === "Delete" || e.key === "Backspace")) {
+        e.preventDefault();
+        deleteLayer(selected.id);
+      } else if (selected && e.key.startsWith("Arrow")) {
+        e.preventDefault();
+        const step = e.shiftKey ? 0.02 : 0.005;
+        const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+        const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+        nudge(selected.id, dx, dy);
+      }
+    }
+    function onKeyUp(e: KeyboardEvent) {
+      if (e.key === "\\") setCompareHeld(false);
+      if (e.key === " ") setSpaceHeld(false);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  });
+
+  function handleStagePointerDown(e: ReactPointerEvent<HTMLDivElement>) {
+    if (effectiveTool !== "hand") {
+      setSelectedId(null);
+      return;
+    }
+    const el = stageRef.current;
+    if (!el) return;
+    el.setPointerCapture(e.pointerId);
+    panRef.current = { x: e.clientX, y: e.clientY, left: el.scrollLeft, top: el.scrollTop };
+  }
+  function handleStagePointerMove(e: ReactPointerEvent<HTMLDivElement>) {
+    const el = stageRef.current;
+    const pan = panRef.current;
+    if (!el || !pan) return;
+    el.scrollLeft = pan.left - (e.clientX - pan.x);
+    el.scrollTop = pan.top - (e.clientY - pan.y);
+  }
+
+  const tools: RailTool[] = [
+    { id: "move", label: "Move layers", shortcut: "V", icon: IconPointer },
+    { id: "hand", label: "Hand", shortcut: "H", icon: IconHandStop },
+  ];
+
+  const selectedIdx = selected ? layers.findIndex((l) => l.id === selected.id) : -1;
 
   return (
-    <Group align="stretch" gap={0} h="100%" wrap="nowrap">
-      <Box
-        style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", overflow: "auto" }}
-        p="lg"
-        onPointerDown={() => setSelectedId(null)}
-      >
-        <Box
-          ref={containerRef}
-          pos="relative"
-          style={{
-            width: "min(100%, 1000px)",
-            border: "1px solid var(--mantine-color-dark-4)",
-            borderRadius: 8,
-            overflow: "hidden",
-            containerType: "inline-size",
-          }}
-        >
-          <img src={backgroundImageUrl} style={{ width: "100%", display: "block" }} draggable={false} />
+    <div className="ui-cv">
+      <CanvasTopBar
+        meta={meta}
+        unsaved={unsaved}
+        canUndo={past.length > 0}
+        canRedo={future.length > 0}
+        onUndo={undo}
+        onRedo={redo}
+        compare={compareOn}
+        onCompareToggle={() => setCompareToggle((v) => !v)}
+        onDiscard={() => setConfirmDiscard(true)}
+        onSave={handleRenderAndUse}
+        saveDisabled={!dirty || rendering}
+        saving={rendering || saving}
+        onClose={() => onClose(dirty)}
+      />
 
-          {layers.map((layer) => {
-            const selected = layer.id === selectedId;
-            const style: React.CSSProperties = {
-              position: "absolute",
-              left: `${layer.x * 100}%`,
-              top: `${layer.y * 100}%`,
-              width: `${layer.width * 100}%`,
-              height: `${layer.height * 100}%`,
-              outline: selected ? "2px solid var(--mantine-color-violet-5)" : "1px dashed rgba(124,58,237,0.5)",
-              cursor: "move",
-              touchAction: "none",
-              display: "flex",
-              alignItems: layer.type === "text" ? "flex-start" : "center",
-              justifyContent: layer.type === "text" ? "flex-start" : "center",
-              boxSizing: "border-box",
-            };
-            return (
-              <div
-                key={layer.id}
-                style={style}
-                onPointerDown={(e) => handleDragStart(e, layer)}
-                onClick={(e) => e.stopPropagation()}
-              >
-                {layer.type === "text" ? (
-                  <div
-                    style={{
-                      width: "100%",
-                      height: "100%",
-                      overflow: "hidden",
-                      color: "#1a1a2e",
-                      fontFamily:
-                        "Inter, -apple-system, 'Segoe UI', Roboto, sans-serif",
-                      fontWeight: 700,
-                      fontSize: "clamp(10px, 3.2cqw, 40px)",
-                      lineHeight: 1.25,
-                      whiteSpace: "pre-wrap",
-                      pointerEvents: "none",
-                    }}
-                  >
-                    {layer.text}
-                  </div>
-                ) : (
-                  layer.asset_link && (
-                    <img
-                      src={api.imageUrl(`/assets/files/${layer.asset_link}`)}
-                      style={{ width: "100%", height: "100%", objectFit: "contain", pointerEvents: "none" }}
-                      draggable={false}
-                    />
-                  )
-                )}
+      <div className="ui-cv-main">
+        <ToolRail
+          tools={tools}
+          active={effectiveTool}
+          onSelect={(id) => setTool(id as "move" | "hand")}
+          onShortcuts={() => setShowShortcuts(true)}
+        />
 
-                {selected && (
-                  <>
-                    <ActionIcon
-                      size="sm"
-                      color="red"
-                      variant="filled"
-                      radius="xl"
-                      style={{ position: "absolute", top: -12, right: -12 }}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={() => deleteLayer(layer.id)}
-                    >
-                      <IconTrash size={12} />
-                    </ActionIcon>
-                    {CORNERS.map((corner) => (
-                      <div
-                        key={corner}
-                        onPointerDown={(e) => handleResizeStart(e, layer, corner)}
-                        style={{
-                          position: "absolute",
-                          width: 12,
-                          height: 12,
-                          borderRadius: "50%",
-                          background: "var(--mantine-color-violet-5)",
-                          border: "2px solid white",
-                          cursor: CORNER_CURSOR[corner],
-                          top: corner.startsWith("n") ? -6 : undefined,
-                          bottom: corner.startsWith("s") ? -6 : undefined,
-                          left: corner.endsWith("w") ? -6 : undefined,
-                          right: corner.endsWith("e") ? -6 : undefined,
-                        }}
-                      />
-                    ))}
-                  </>
-                )}
-              </div>
-            );
-          })}
-        </Box>
-      </Box>
-
-      <Divider orientation="vertical" />
-
-      <ScrollArea w={320} p="md" bg="var(--surface-subtle)">
-        <Stack>
-          <Alert icon={<IconInfoCircle size={16} />} color="violet" variant="light">
-            Drag to move, drag a corner handle to resize, click the trash icon to delete. Reordering the
-            list below changes which layer sits in front - this fixes overlap. Nothing is saved until you
-            render.
-          </Alert>
-
-          <Stack gap={4}>
-            <Text size="sm" fw={500}>
-              Layers (front to back)
-            </Text>
-            {[...layers]
-              .map((layer, idx) => ({ layer, idx }))
-              .reverse()
-              .map(({ layer, idx }) => (
-                <Group
-                  key={layer.id}
-                  justify="space-between"
-                  wrap="nowrap"
-                  p={6}
-                  style={{
-                    borderRadius: 6,
-                    background:
-                      layer.id === selectedId ? "var(--mantine-color-violet-light)" : "transparent",
-                    cursor: "pointer",
-                  }}
-                  onClick={() => setSelectedId(layer.id)}
-                >
-                  <Group gap={6} wrap="nowrap" style={{ overflow: "hidden" }}>
-                    {layer.type === "text" ? <IconTypography size={16} /> : <IconPhoto size={16} />}
-                    <Text size="sm" truncate>
-                      {layerLabel(layer)}
-                    </Text>
-                  </Group>
-                  <Group gap={2} wrap="nowrap">
-                    <ActionIcon
-                      size="sm"
-                      variant="subtle"
-                      disabled={idx === layers.length - 1}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        moveInStack(layer.id, 1);
-                      }}
-                      title="Bring forward"
-                    >
-                      <IconArrowUp size={14} />
-                    </ActionIcon>
-                    <ActionIcon
-                      size="sm"
-                      variant="subtle"
-                      disabled={idx === 0}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        moveInStack(layer.id, -1);
-                      }}
-                      title="Send backward"
-                    >
-                      <IconArrowDown size={14} />
-                    </ActionIcon>
-                    <ActionIcon
-                      size="sm"
-                      variant="subtle"
-                      color="red"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        deleteLayer(layer.id);
-                      }}
-                      title="Delete"
-                    >
-                      <IconTrash size={14} />
-                    </ActionIcon>
-                  </Group>
-                </Group>
-              ))}
-            {layers.length === 0 && (
-              <Text size="sm" c="dimmed">
-                No layers left - the image will show just the background.
-              </Text>
-            )}
-          </Stack>
-
-          <Button variant="default" leftSection={<IconRestore size={16} />} onClick={handleReset} fullWidth>
-            Reset to default layout
-          </Button>
-
-          <Divider my="xs" />
-
-          <Button
-            leftSection={<IconCheck size={16} />}
-            onClick={handleRenderAndUse}
-            loading={rendering}
-            fullWidth
+        <div className="ui-cv-stage">
+          <div
+            ref={stageRef}
+            className="ui-cv-scroll"
+            data-tool={effectiveTool}
+            onPointerDown={handleStagePointerDown}
+            onPointerMove={handleStagePointerMove}
+            onPointerUp={() => (panRef.current = null)}
+            onPointerCancel={() => (panRef.current = null)}
+            onWheel={(e) => {
+              if (!e.ctrlKey) return;
+              e.preventDefault();
+              if (e.deltaY < 0) zoomIn();
+              else zoomOut();
+            }}
           >
-            Render &amp; use this image
-          </Button>
-          <Button variant="default" onClick={onClose} fullWidth>
-            Close
-          </Button>
-        </Stack>
-      </ScrollArea>
-    </Group>
+            <div className="ui-cv-scroll-inner">
+              <div
+                ref={containerRef}
+                className="ui-cv-art ui-cv-art-layers"
+                style={dims ? { width: dims.width * zoom, height: dims.height * zoom } : undefined}
+              >
+                {dims && (
+                  <span className="ui-cv-art-label">
+                    {dims.width} × {dims.height} · {aspectName(dims.width, dims.height)}
+                  </span>
+                )}
+                <div className="ui-cv-art-clip">
+                  <img
+                    src={backgroundImageUrl}
+                    className="ui-cv-layer-bg"
+                    alt=""
+                    draggable={false}
+                    onLoad={(e) =>
+                      setDims({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })
+                    }
+                  />
+                  {!compareOn &&
+                    layers.map((layer) => {
+                      const isSelected = layer.id === selectedId;
+                      return (
+                        <div
+                          key={layer.id}
+                          className="ui-cv-layer"
+                          data-kind={layer.type}
+                          data-selected={isSelected || undefined}
+                          data-tool={effectiveTool}
+                          style={{
+                            left: `${layer.x * 100}%`,
+                            top: `${layer.y * 100}%`,
+                            width: `${layer.width * 100}%`,
+                            height: `${layer.height * 100}%`,
+                          }}
+                          onPointerDown={(e) => handleDragStart(e, layer)}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {layer.type === "text" ? (
+                            <div className="ui-cv-layer-text">{layer.text}</div>
+                          ) : (
+                            layer.asset_link && (
+                              <img
+                                className="ui-cv-layer-asset"
+                                src={api.imageUrl(`/assets/files/${layer.asset_link}`)}
+                                alt=""
+                                draggable={false}
+                              />
+                            )
+                          )}
+                          {isSelected &&
+                            CORNERS.map((corner) => (
+                              <span
+                                key={corner}
+                                className="ui-cv-layer-handle"
+                                data-corner={corner}
+                                onPointerDown={(e) => handleResizeStart(e, layer, corner)}
+                              />
+                            ))}
+                        </div>
+                      );
+                    })}
+                  {compareOn && <img className="ui-cv-layer-img" src={compareImageUrl} alt="" />}
+                </div>
+                {compareOn && <span className="ui-cv-tag ui-cv-tag-tl">Original · version {versionNumber}</span>}
+              </div>
+            </div>
+          </div>
+
+          <div className="ui-cv-toolbar" role="toolbar" aria-label="Tool options">
+            {effectiveTool === "hand" ? (
+              <>
+                <span className="ui-cv-toolbar-tool">
+                  <IconHandStop size={18} stroke={1.75} aria-hidden="true" />
+                  Hand
+                </span>
+                <span className="ui-cv-toolbar-hint">Drag to move around the picture. Zoom with Ctrl + scroll.</span>
+              </>
+            ) : selected ? (
+              <>
+                <span className="ui-cv-toolbar-tool">
+                  {selected.type === "text" ? (
+                    <IconTypography size={18} stroke={1.75} aria-hidden="true" />
+                  ) : (
+                    <IconPhoto size={18} stroke={1.75} aria-hidden="true" />
+                  )}
+                  <span className="ui-cv-toolbar-name">{layerLabel(selected)}</span>
+                </span>
+                <span className="ui-cv-toolbar-sep" aria-hidden="true" />
+                <Button
+                  variant="subtle"
+                  leftSection={<IconArrowUp size={16} stroke={1.75} aria-hidden="true" />}
+                  onClick={() => moveInStack(selected.id, 1)}
+                  disabled={selectedIdx === layers.length - 1}
+                >
+                  Bring forward
+                </Button>
+                <Button
+                  variant="subtle"
+                  leftSection={<IconArrowDown size={16} stroke={1.75} aria-hidden="true" />}
+                  onClick={() => moveInStack(selected.id, -1)}
+                  disabled={selectedIdx === 0}
+                >
+                  Send backward
+                </Button>
+                <Button
+                  variant="subtle"
+                  className="ui-cv-danger"
+                  leftSection={<IconTrash size={16} stroke={1.75} aria-hidden="true" />}
+                  onClick={() => deleteLayer(selected.id)}
+                >
+                  Delete
+                </Button>
+              </>
+            ) : (
+              <>
+                <span className="ui-cv-toolbar-tool">
+                  <IconPointer size={18} stroke={1.75} aria-hidden="true" />
+                  Move
+                </span>
+                <span className="ui-cv-toolbar-hint">Click a layer to select it. Drag to move, drag a corner to resize.</span>
+              </>
+            )}
+          </div>
+        </div>
+
+        <aside className="ui-cv-panel" aria-label="Layers">
+          {tabs}
+          <div className="ui-cv-panel-body">
+            <PanelSection title="Layers · front to back">
+              {layers.length === 0 ? (
+                <p className="ui-cv-note">No layers left. The image will show just the background.</p>
+              ) : (
+                <ol className="ui-cv-layer-list">
+                  {[...layers]
+                    .map((layer, idx) => ({ layer, idx }))
+                    .reverse()
+                    .map(({ layer, idx }) => (
+                      <li key={layer.id} className="ui-cv-layer-row" data-selected={layer.id === selectedId || undefined}>
+                        <button
+                          type="button"
+                          className="ui-cv-layer-select"
+                          aria-pressed={layer.id === selectedId}
+                          onClick={() => setSelectedId(layer.id)}
+                        >
+                          <span className="ui-cv-history-icon">
+                            {layer.type === "text" ? (
+                              <IconTypography size={16} stroke={1.75} aria-hidden="true" />
+                            ) : (
+                              <IconPhoto size={16} stroke={1.75} aria-hidden="true" />
+                            )}
+                          </span>
+                          <span className="ui-cv-history-label" title={layerLabel(layer)}>
+                            {layerLabel(layer)}
+                          </span>
+                        </button>
+                        <IconButton
+                          label="Bring forward"
+                          disabled={idx === layers.length - 1}
+                          onClick={() => moveInStack(layer.id, 1)}
+                        >
+                          <IconArrowUp size={16} stroke={1.75} aria-hidden="true" />
+                        </IconButton>
+                        <IconButton label="Send backward" disabled={idx === 0} onClick={() => moveInStack(layer.id, -1)}>
+                          <IconArrowDown size={16} stroke={1.75} aria-hidden="true" />
+                        </IconButton>
+                        <IconButton label="Delete layer" danger onClick={() => deleteLayer(layer.id)}>
+                          <IconTrash size={16} stroke={1.75} aria-hidden="true" />
+                        </IconButton>
+                      </li>
+                    ))}
+                </ol>
+              )}
+              <p className="ui-cv-note">
+                The order decides which layer sits in front when they overlap. Nothing is saved until you save as a new
+                version.
+              </p>
+            </PanelSection>
+            <PanelSection title="Layout">
+              <Button
+                variant="default"
+                fullWidth
+                leftSection={<IconRestore size={18} stroke={1.75} aria-hidden="true" />}
+                onClick={handleReset}
+                disabled={sameLayers(layers, initialLayers)}
+              >
+                Reset to default layout
+              </Button>
+            </PanelSection>
+          </div>
+        </aside>
+      </div>
+
+      <CanvasBottomBar
+        zoom={zoom}
+        onZoomIn={zoomIn}
+        onZoomOut={zoomOut}
+        onFit={fitToStage}
+        info={dims ? `${dims.width} × ${dims.height} px · ${layers.length} ${layers.length === 1 ? "layer" : "layers"}` : "Loading image…"}
+        onShortcuts={() => setShowShortcuts(true)}
+      />
+
+      <ShortcutsDialog opened={showShortcuts} onClose={() => setShowShortcuts(false)} groups={SHORTCUTS} />
+      <ConfirmDialog
+        opened={confirmDiscard}
+        title="Discard changes"
+        confirmLabel="Discard changes"
+        danger
+        onClose={() => setConfirmDiscard(false)}
+        onConfirm={discardAll}
+      >
+        Discard your layer changes? Version {versionNumber} isn't changed.
+      </ConfirmDialog>
+    </div>
   );
 }

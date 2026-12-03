@@ -1,185 +1,461 @@
-import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { Button, SegmentedControl, Table } from "@mantine/core";
+import { useLocalStorage } from "@mantine/hooks";
 import {
-  Title,
-  Text,
-  Paper,
-  SegmentedControl,
-  Group,
-  Stack,
-  SimpleGrid,
-  Card,
-  Badge,
-  Skeleton,
-  Button,
-  ActionIcon,
-  Tooltip,
-  Popover,
-} from "@mantine/core";
-import { notifications } from "@mantine/notifications";
-import { IconMoodEmpty, IconBrandLinkedin, IconSparkles, IconTrash } from "@tabler/icons-react";
+  IconArrowRight,
+  IconCalendar,
+  IconLayoutKanban,
+  IconList,
+  IconBrandLinkedin,
+  IconFileText,
+  IconFilterOff,
+  IconMoodEmpty,
+  IconRefresh,
+  IconTrash,
+  IconWorld,
+  type Icon,
+} from "@tabler/icons-react";
+import { notify } from "../lib/notify";
+import { formatDate, formatDateTime } from "../lib/format";
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
 import { ApiError } from "../api";
-import { CONTENT_STATUS_COLOR } from "../lib/statusColors";
-import { EmptyState } from "../components/EmptyState";
+import { PageBody, PageHeader } from "../components/ui/PageHeader";
+import { TableCard } from "../components/ui/TableCard";
+import { FilterPills } from "../components/ui/FilterPills";
+import { StatusChip } from "../components/ui/StatusChip";
+import { EmptyPanel } from "../components/ui/EmptyPanel";
+import { Notice } from "../components/ui/Notice";
+import { IconButton } from "../components/ui/IconButton";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog";
+import { Chip } from "../components/ui/Chip";
 
-const STATUS_FILTERS = [
-  { label: "All", value: "" },
-  { label: "Awaiting approval", value: "Awaiting approval" },
-  { label: "Approved", value: "Approved" },
+type StatusFilter = "" | "Drafting" | "Awaiting approval" | "Approved";
+
+const STATUS_FILTERS: { value: StatusFilter; label: string }[] = [
+  { value: "", label: "All" },
+  { value: "Drafting", label: "Drafting" },
+  { value: "Awaiting approval", label: "Awaiting approval" },
+  { value: "Approved", label: "Approved" },
 ];
 
-const PLATFORM_ICON: Record<string, typeof IconBrandLinkedin> = {
+const PLATFORM_ICON: Record<string, Icon> = {
   LinkedIn: IconBrandLinkedin,
 };
+
+type ContentView = "board" | "list";
+
+// Board columns follow the post status the approval workflow sets; posts move between
+// them on their own (choose a version -> Awaiting approval -> approved), so there is no drag.
+const BOARD_COLUMNS: { status: Exclude<StatusFilter, "">; tone: string; hint: string }[] = [
+  { status: "Drafting", tone: "neutral", hint: "No version chosen yet" },
+  { status: "Awaiting approval", tone: "warning", hint: "A version is waiting for review" },
+  { status: "Approved", tone: "success", hint: "Ready to publish" },
+];
+
+type PostsLoad = { posts: api.ContentPostSummary[] | null; error: string | null };
+
+async function fetchPosts(): Promise<PostsLoad> {
+  try {
+    return { posts: await api.listContentPosts({ industry: "IT" }), error: null };
+  } catch (err) {
+    return { posts: null, error: err instanceof ApiError ? err.message : "Failed to load posts." };
+  }
+}
 
 export default function Content() {
   const { token } = useAuth();
   const navigate = useNavigate();
-  const [statusFilter, setStatusFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("");
   const [posts, setPosts] = useState<api.ContentPostSummary[] | null>(null);
   const [loading, setLoading] = useState(true);
-  const [deletingPostId, setDeletingPostId] = useState<number | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [deletingPost, setDeletingPost] = useState<api.ContentPostSummary | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [view, setView] = useLocalStorage<ContentView>({ key: "ma-content-view", defaultValue: "board" });
+
+  const applyPosts = useCallback((loaded: PostsLoad) => {
+    if (loaded.error) {
+      notify.error({ title: "Could not load content", message: loaded.error });
+    } else {
+      setPosts(loaded.posts);
+    }
+    setLoadError(loaded.error);
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    fetchPosts().then(applyPosts);
+  }, [applyPosts]);
 
   function refresh() {
     setLoading(true);
-    api
-      .listContentPosts({ industry: "IT" })
-      .then(setPosts)
-      .catch((err) => {
-        notifications.show({
-          title: "Could not load content",
-          message: err instanceof ApiError ? err.message : "Failed to load posts.",
-          color: "red",
-        });
-      })
-      .finally(() => setLoading(false));
+    fetchPosts().then(applyPosts);
   }
-
-  useEffect(() => {
-    refresh();
-  }, []);
 
   async function handleDeletePost(postId: number) {
     if (!token) return;
+    setDeleteBusy(true);
     try {
       await api.deleteContentPost(token, postId);
-      notifications.show({ title: "Post deleted", message: "All its versions were removed.", color: "gray" });
-      setDeletingPostId(null);
+      notify.neutral({ title: "Post deleted", message: "All its versions were removed." });
+      setDeletingPost(null);
       refresh();
     } catch (err) {
-      notifications.show({
+      notify.error({
         title: "Could not delete this post",
         message: err instanceof ApiError ? err.message : "Please try again.",
-        color: "red",
       });
+    } finally {
+      setDeleteBusy(false);
     }
   }
 
-  const filteredPosts = posts?.filter((p) => !statusFilter || p.status === statusFilter) ?? [];
+  const allPosts = posts ?? [];
+  const filteredPosts = allPosts.filter((p) => !statusFilter || p.status === statusFilter);
+  const countFor = (value: StatusFilter) =>
+    value ? allPosts.filter((p) => p.status === value).length : allPosts.length;
+  const filterLabel = STATUS_FILTERS.find((f) => f.value === statusFilter)?.label ?? "";
+  const showSkeleton = loading && posts === null;
+
+  let body;
+  if (view === "board" && !(loadError && posts === null) && (showSkeleton || allPosts.length > 0)) {
+    body = (
+      <div className="ui-board" aria-busy={showSkeleton || undefined}>
+        {BOARD_COLUMNS.map((col) => {
+          const colPosts = allPosts.filter((p) => p.status === col.status);
+          const headingId = `board-col-${col.tone}`;
+          return (
+            <section key={col.status} className="ui-board-col" data-tone={col.tone} aria-labelledby={headingId}>
+              <header className="ui-board-col-head">
+                <span className="ui-board-dot" aria-hidden="true" />
+                <h2 id={headingId} className="ui-board-col-title">
+                  {col.status}
+                </h2>
+                {!showSkeleton && <Chip label={`${colPosts.length} posts`}>{colPosts.length}</Chip>}
+                <span className="ui-board-col-hint">{col.hint}</span>
+              </header>
+              {showSkeleton ? (
+                <ul className="ui-board-list" aria-hidden="true">
+                  {Array.from({ length: 2 }).map((_, i) => (
+                    <li key={i}>
+                      <BoardCardSkeleton />
+                    </li>
+                  ))}
+                </ul>
+              ) : colPosts.length === 0 ? (
+                <p className="ui-board-empty">No {col.status.toLowerCase()} posts.</p>
+              ) : (
+                <ul className="ui-board-list">
+                  {colPosts.map((post) => (
+                    <li key={post.id}>
+                      <BoardCard post={post} onDelete={() => setDeletingPost(post)} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          );
+        })}
+      </div>
+    );
+  } else if (showSkeleton) {
+    body = (
+      <Table aria-busy="true" aria-label="Posts (loading)">
+        <PostsHead />
+        <Table.Tbody>
+          {Array.from({ length: 6 }).map((_, i) => (
+            <Table.Tr key={i} aria-hidden="true">
+              <Table.Td>
+                <span className="ui-sk ui-sk-text ui-row-title">Enterprise voice agents with a long title</span>
+              </Table.Td>
+              <Table.Td>
+                <span className="ui-sk ui-sk-text">Awaiting approval</span>
+              </Table.Td>
+              <Table.Td>
+                <span className="ui-sk ui-sk-text">LinkedIn · Approved</span>
+              </Table.Td>
+              <Table.Td>
+                <span className="ui-sk ui-sk-text">27 Nov 2026</span>
+              </Table.Td>
+              <Table.Td className="ui-cell-actions">
+                <span className="ui-sk ui-sk-text">Del</span>
+              </Table.Td>
+            </Table.Tr>
+          ))}
+        </Table.Tbody>
+      </Table>
+    );
+  } else if (loadError && posts === null) {
+    body = (
+      <div className="ui-table-card-pad">
+        <Notice
+          tone="error"
+          action={
+            <Button
+              variant="default"
+              leftSection={<IconRefresh size={16} stroke={1.75} aria-hidden="true" />}
+              onClick={refresh}
+            >
+              Retry
+            </Button>
+          }
+        >
+          Couldn't load posts. {loadError}
+        </Notice>
+      </div>
+    );
+  } else if (allPosts.length === 0) {
+    body = (
+      <EmptyPanel
+        card={view === "board"}
+        icon={IconMoodEmpty}
+        title="No posts yet."
+        description="Select topics on the Topics page and send them to the Content Agent."
+        action={
+          <Button
+            component={Link}
+            to="/topics"
+            variant="default"
+            rightSection={<IconArrowRight size={16} stroke={1.75} aria-hidden="true" />}
+          >
+            Go to Topics
+          </Button>
+        }
+      />
+    );
+  } else if (filteredPosts.length === 0) {
+    body = (
+      <EmptyPanel
+        icon={IconFilterOff}
+        title={`No ${filterLabel.toLowerCase()} posts.`}
+        action={
+          <Button variant="default" onClick={() => setStatusFilter("")}>
+            Show all posts
+          </Button>
+        }
+      />
+    );
+  } else {
+    body = (
+      <Table highlightOnHover aria-label="Posts">
+        <PostsHead />
+        <Table.Tbody>
+          {filteredPosts.map((post) => {
+            const href = `/content/posts/${post.id}`;
+            return (
+              <Table.Tr key={post.id} className="ui-row-link" onClick={() => navigate(href)}>
+                <Table.Td>
+                  <Link
+                    to={href}
+                    className="ui-row-title"
+                    data-missing={post.topic_name ? undefined : true}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {post.topic_name ?? "(topic removed)"}
+                  </Link>
+                </Table.Td>
+                <Table.Td>
+                  <StatusChip kind="post" value={post.status} />
+                </Table.Td>
+                <Table.Td>
+                  <div className="ui-row-chips">
+                    {post.platforms.length === 0 ? (
+                      <span className="ui-cell-muted">—</span>
+                    ) : (
+                      post.platforms.map((pp) => {
+                        const PlatformIcon = PLATFORM_ICON[pp.platform] ?? IconWorld;
+                        return (
+                          <span className="ui-platform" key={pp.platform}>
+                            <PlatformIcon size={16} stroke={1.75} aria-hidden="true" />
+                            {pp.platform}
+                            <StatusChip kind="post" value={pp.status} withIcon={false} />
+                          </span>
+                        );
+                      })
+                    )}
+                  </div>
+                </Table.Td>
+                <Table.Td className="ui-cell-muted" title={formatDateTime(post.created_at)}>
+                  {formatDate(post.created_at)}
+                </Table.Td>
+                <Table.Td className="ui-cell-actions">
+                  <IconButton
+                    label="Delete post"
+                    danger
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setDeletingPost(post);
+                    }}
+                  >
+                    <IconTrash size={18} stroke={1.75} aria-hidden="true" />
+                  </IconButton>
+                </Table.Td>
+              </Table.Tr>
+            );
+          })}
+        </Table.Tbody>
+      </Table>
+    );
+  }
+
+  const summary = showSkeleton
+    ? "Loading posts…"
+    : statusFilter && view === "list"
+      ? `${filteredPosts.length} of ${allPosts.length} posts`
+      : `${allPosts.length} ${allPosts.length === 1 ? "post" : "posts"}, newest first`;
+
+  const viewSwitch = (
+    <div className="ui-view-switch" role="group" aria-label="View">
+      <SegmentedControl
+        value={view}
+        onChange={(v) => setView(v as ContentView)}
+        data={[
+          {
+            value: "board",
+            label: (
+              <span className="ui-segment-label">
+                <IconLayoutKanban size={16} stroke={1.75} aria-hidden="true" />
+                Board
+              </span>
+            ),
+          },
+          {
+            value: "list",
+            label: (
+              <span className="ui-segment-label">
+                <IconList size={16} stroke={1.75} aria-hidden="true" />
+                List
+              </span>
+            ),
+          },
+        ]}
+      />
+    </div>
+  );
 
   return (
-    <Stack gap="lg" maw={1200} mx="auto">
-      <div>
-        <Title order={2}>Content</Title>
-        <Text size="sm">
-          Posts the Content Agent has drafted from your chosen topics - review the versions and pick
-          one per platform.
-        </Text>
+    <>
+      <PageHeader
+        icon={IconFileText}
+        eyebrow="Create"
+        title="Content"
+        description="Posts drafted by the Content Agent. Open one to review its versions and choose one."
+        actions={viewSwitch}
+      />
+      <PageBody>
+        {view === "board" ? (
+          <div className="ui-board-wrap">
+            <p className="ui-board-summary" aria-live="polite">
+              {summary}
+            </p>
+            {body}
+          </div>
+        ) : (
+        <TableCard
+          title="Posts"
+          busy={loading}
+          summary={summary}
+          filters={
+            <FilterPills
+              label="Filter posts by status"
+              value={statusFilter}
+              onChange={setStatusFilter}
+              options={STATUS_FILTERS.map((f) => ({
+                ...f,
+                count: showSkeleton ? undefined : countFor(f.value),
+              }))}
+            />
+          }
+        >
+          {body}
+        </TableCard>
+        )}
+      </PageBody>
+
+      <ConfirmDialog
+        opened={deletingPost !== null}
+        title="Delete post"
+        confirmLabel="Delete post"
+        danger
+        loading={deleteBusy}
+        onClose={() => !deleteBusy && setDeletingPost(null)}
+        onConfirm={() => deletingPost && handleDeletePost(deletingPost.id)}
+      >
+        Delete this post and all its versions? This can't be undone.
+      </ConfirmDialog>
+    </>
+  );
+}
+
+function PostsHead() {
+  return (
+    <Table.Thead>
+      <Table.Tr>
+        <Table.Th>Topic</Table.Th>
+        <Table.Th>Status</Table.Th>
+        <Table.Th>Platforms</Table.Th>
+        <Table.Th>Created</Table.Th>
+        <Table.Th className="ui-cell-actions">
+          <span className="sr-only">Actions</span>
+        </Table.Th>
+      </Table.Tr>
+    </Table.Thead>
+  );
+}
+
+// One post on the board: the whole card opens the post (the title link is stretched over it).
+function BoardCard({ post, onDelete }: { post: api.ContentPostSummary; onDelete: () => void }) {
+  const href = `/content/posts/${post.id}`;
+  return (
+    <article className="ui-board-card">
+      <div className="ui-board-card-top">
+        {post.platforms.length === 0 ? (
+          <span className="ui-cell-muted">No platform</span>
+        ) : (
+          post.platforms.map((pp) => {
+            const PlatformIcon = PLATFORM_ICON[pp.platform] ?? IconWorld;
+            return (
+              <span className="ui-platform" key={pp.platform}>
+                <PlatformIcon size={16} stroke={1.75} aria-hidden="true" />
+                {pp.platform}
+                {pp.status !== post.status && <StatusChip kind="post" value={pp.status} withIcon={false} />}
+              </span>
+            );
+          })
+        )}
       </div>
+      <h3 className="ui-board-card-title">
+        <Link to={href} className="ui-board-card-link" data-missing={post.topic_name ? undefined : true}>
+          {post.topic_name ?? "(topic removed)"}
+        </Link>
+      </h3>
+      <div className="ui-board-card-footer">
+        <span className="ui-board-card-date" title={formatDateTime(post.created_at)}>
+          <IconCalendar size={14} stroke={1.75} aria-hidden="true" />
+          {formatDate(post.created_at)}
+        </span>
+        <IconButton label="Delete post" danger className="ui-board-card-delete" onClick={onDelete}>
+          <IconTrash size={18} stroke={1.75} aria-hidden="true" />
+        </IconButton>
+      </div>
+    </article>
+  );
+}
 
-      <Paper withBorder radius="md" p="lg">
-        <SegmentedControl value={statusFilter} onChange={setStatusFilter} data={STATUS_FILTERS} />
-      </Paper>
-
-      {loading ? (
-        <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <Skeleton key={i} height={150} radius="md" />
-          ))}
-        </SimpleGrid>
-      ) : filteredPosts.length === 0 ? (
-        <Paper withBorder radius="md" p="xl">
-          <EmptyState
-            icon={IconMoodEmpty}
-            title="No posts yet."
-            description="Select topics on the Topics page and send them to the Content Agent."
-          />
-        </Paper>
-      ) : (
-        <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
-          {filteredPosts.map((post) => (
-            <Card key={post.id} withBorder radius="md" padding="lg">
-              <Group justify="space-between" mb="xs">
-                <Badge color={CONTENT_STATUS_COLOR[post.status] ?? "gray"} variant="light" size="sm">
-                  {post.status}
-                </Badge>
-                <Group gap={6}>
-                  <Text size="xs" className="ui-tabular">
-                    {post.created_at ? new Date(post.created_at).toLocaleDateString() : ""}
-                  </Text>
-                  <Popover
-                    opened={deletingPostId === post.id}
-                    onChange={(open) => setDeletingPostId(open ? post.id : null)}
-                    withArrow
-                    position="bottom-end"
-                  >
-                    <Popover.Target>
-                      <Tooltip label="Delete this post">
-                        <ActionIcon
-                          size="sm"
-                          variant="subtle"
-                          color="red"
-                          aria-label="Delete post"
-                          onClick={() => setDeletingPostId(post.id)}
-                        >
-                          <IconTrash size={14} />
-                        </ActionIcon>
-                      </Tooltip>
-                    </Popover.Target>
-                    <Popover.Dropdown>
-                      <Text size="sm" mb={8}>
-                        Delete this post and all its versions? This can't be undone.
-                      </Text>
-                      <Group gap={6} justify="flex-end">
-                        <Button size="xs" variant="default" onClick={() => setDeletingPostId(null)}>
-                          Cancel
-                        </Button>
-                        <Button size="xs" color="red" onClick={() => handleDeletePost(post.id)}>
-                          Delete
-                        </Button>
-                      </Group>
-                    </Popover.Dropdown>
-                  </Popover>
-                </Group>
-              </Group>
-              <Text fw={600} size="sm" lineClamp={2} mb="sm">
-                {post.topic_name ?? "(topic removed)"}
-              </Text>
-              <Group gap={6} mb="md">
-                {post.platforms.map((pp) => {
-                  const Icon = PLATFORM_ICON[pp.platform] ?? IconSparkles;
-                  return (
-                    <Badge
-                      key={pp.platform}
-                      variant="outline"
-                      color={CONTENT_STATUS_COLOR[pp.status] ?? "gray"}
-                      size="sm"
-                      leftSection={<Icon size={12} />}
-                    >
-                      {pp.platform}
-                    </Badge>
-                  );
-                })}
-              </Group>
-              <Button fullWidth variant="light" onClick={() => navigate(`/content/posts/${post.id}`)}>
-                Review versions
-              </Button>
-            </Card>
-          ))}
-        </SimpleGrid>
-      )}
-    </Stack>
+function BoardCardSkeleton() {
+  return (
+    <div className="ui-board-card">
+      <div className="ui-board-card-top">
+        <span className="ui-sk ui-sk-text">LinkedIn</span>
+      </div>
+      <p className="ui-board-card-title">
+        <span className="ui-sk ui-sk-text">Enterprise voice agents with a fairly long topic title</span>
+      </p>
+      <div className="ui-board-card-footer">
+        <span className="ui-sk ui-sk-text ui-board-card-date">27 Nov 2026</span>
+      </div>
+    </div>
   );
 }

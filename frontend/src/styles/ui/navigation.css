@@ -1,0 +1,84 @@
+/* Navigation: Tabs, NavLink, Pagination. Tokens only. */
+
+/* ---- Tabs: 46px, 2px blue underline, hairline baseline ---- */
+.ui-tabs {
+  --tab-border-color: var(--border-default);
+}
+.ui-tab {
+  height: 46px;
+  padding: 0 14px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition:
+    color 0.15s ease,
+    background-color 0.15s ease;
+}
+.ui-tab:hover:not([data-active], :disabled, [data-disabled]) {
+  background-color: var(--surface-hover);
+  color: var(--text-primary);
+}
+.ui-tab[data-active] {
+  color: var(--action-primary-strong);
+}
+.ui-tab-section svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* ---- NavLink: 40px rows, radius 10, selected = blue gradient ---- */
+.ui-navlink {
+  min-height: 40px;
+  padding: 0 12px;
+  text-decoration: none;
+  border-radius: 10px;
+  color: var(--text-secondary);
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+.ui-navlink:hover:not([data-active], [data-disabled]) {
+  background-color: var(--surface-field);
+  color: var(--text-primary);
+}
+.ui-navlink[data-active],
+.ui-navlink[data-active]:hover {
+  background: var(--action-primary-gradient);
+  color: var(--text-on-accent);
+  box-shadow:
+    0 0 0 1px var(--action-primary),
+    inset 0 1px 0 0 var(--on-accent-highlight);
+}
+.ui-navlink-label {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+.ui-navlink-section[data-position='left'] {
+  margin-inline-end: 12px;
+}
+.ui-navlink-section svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* ---- Pagination: 32px, tabular, current page = gradient pill ---- */
+.ui-page-control {
+  font-variant-numeric: tabular-nums;
+  background-color: var(--surface-raised);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+.ui-page-control:hover:not([data-active], :disabled, [data-disabled]) {
+  background-color: var(--surface-subtle);
+  border-color: var(--border-strong);
+}
+.ui-page-control[data-active] {
+  background: var(--action-primary-gradient);
+  border-color: transparent;
+  border-radius: 999px;
+  color: var(--text-on-accent);
+  box-shadow:
+    0 0 0 1px var(--action-primary),
+    inset 0 1px 0 0 var(--on-accent-highlight);
+}

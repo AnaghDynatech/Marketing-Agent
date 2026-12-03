@@ -1236,6 +1236,79 @@ def edit_version_manual(
     return get_post(post_id)
 
 
+class UpdateVersionHashtagsRequest(BaseModel):
+    platform: str
+    version_number: int
+    hashtags: list[str]
+
+
+@router.post("/posts/{post_id}/update-version-hashtags")
+def update_version_hashtags(
+    post_id: int, payload: UpdateVersionHashtagsRequest, current_user: CurrentUser = Depends(get_current_user)
+) -> dict:
+    """Replace one version's hashtags IN PLACE (no new version). Hashtags
+    don't touch the caption or the image, so the version keeps its picture.
+    Refused for a version that is chosen or waiting for approval - those
+    must go through "Save as new version" so approved content never
+    changes without review."""
+    with get_session() as session:
+        post = session.get(Post, post_id)
+        if post is None:
+            raise HTTPException(status_code=404, detail="Post not found.")
+
+        platform = session.query(Platform).filter_by(name=payload.platform).one_or_none()
+        if platform is None:
+            raise HTTPException(status_code=404, detail=f"Platform {payload.platform!r} not found.")
+
+        version = (
+            session.query(PostVersion)
+            .filter_by(post_id=post_id, platform_id=platform.id, version_number=payload.version_number)
+            .one_or_none()
+        )
+        if version is None:
+            raise HTTPException(status_code=404, detail="Version not found for this post/platform.")
+        if version.is_chosen:
+            raise HTTPException(
+                status_code=409,
+                detail="This version is chosen. Save your hashtag changes as a new version instead.",
+            )
+        pending = (
+            session.query(ApprovalRequest)
+            .filter_by(
+                post_id=post_id,
+                platform_id=platform.id,
+                version_number=payload.version_number,
+                status="pending",
+            )
+            .first()
+        )
+        if pending is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="This version is waiting for approval. Save your hashtag changes as a new version instead.",
+            )
+
+        old_hashtags = list(version.hashtags or [])
+        version.hashtags = validation.normalize_hashtags(payload.hashtags)
+
+        session.add(
+            AuditLog(
+                user_id=current_user.id,
+                action="content_edit_hashtags_in_place",
+                entity_type="post",
+                entity_id=str(post_id),
+                details={
+                    "platform": payload.platform,
+                    "version": payload.version_number,
+                    "old_hashtags": old_hashtags,
+                    "new_hashtags": version.hashtags,
+                },
+            )
+        )
+
+    return get_post(post_id)
+
+
 class EditVersionAIRequest(BaseModel):
     platform: str
     version_number: int

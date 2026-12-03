@@ -1,49 +1,61 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
+import { Button, NumberInput, Select, Switch, Textarea, TextInput } from "@mantine/core";
 import {
-  Title,
-  Text,
-  Paper,
-  Select,
-  NumberInput,
-  Switch,
-  Button,
-  Group,
-  Stack,
-  SimpleGrid,
-  Card,
-  Badge,
-  Accordion,
-  Alert,
-  TextInput,
-  Textarea,
-  Divider,
-  ThemeIcon,
-  Anchor,
-  Skeleton,
-  Box,
-} from "@mantine/core";
-import { notifications } from "@mantine/notifications";
-import {
-  IconSparkles,
-  IconAlertTriangle,
-  IconExternalLink,
-  IconDatabase,
-  IconWorld,
+  IconArrowRight,
+  IconChevronDown,
+  IconChevronUp,
+  IconMoodEmpty,
+  IconNews,
   IconPencilPlus,
-  IconUserCircle,
+  IconRefresh,
+  IconSearch,
+  IconSelector,
+  IconSparkles,
 } from "@tabler/icons-react";
+import { notify } from "../lib/notify";
+import { getStatus } from "../lib/status";
+import { formatDate, formatTime, toDate } from "../lib/format";
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
 import { ApiError } from "../api";
-import { RESEARCH_RUN_STATUS_COLOR } from "../lib/statusColors";
+import { PageBody, PageHeader } from "../components/ui/PageHeader";
+import { FilterBand, FilterBandSpacer, SectionCard, SectionHeading } from "../components/ui/SectionCard";
+import { FreshnessIndicator } from "../components/ui/FreshnessIndicator";
+import { Notice } from "../components/ui/Notice";
+import { SummaryBanner, SummaryBannerSkeleton } from "../components/ui/SummaryBanner";
+import { StatusChip } from "../components/ui/StatusChip";
+import { TopicCard, TopicCardSkeleton } from "../components/ui/TopicCard";
+import { EmptyPanel } from "../components/ui/EmptyPanel";
+import { SearchField } from "../components/ui/SearchField";
+import { ListBox, ListBoxRow, ListBoxRowSkeleton } from "../components/ui/ListBox";
 
 const INDUSTRIES = ["IT"];
 const MIN_TOPICS_PER_RUN = 1;
 const MAX_TOPICS_PER_RUN = 10;
+const VISIBLE_TOPICS = 6;
+const BANNER_METRICS = ["Status", "Source", "Web search", "Generated"];
 
-const SOURCE_ICON: Record<string, typeof IconDatabase> = {
-  own_topic: IconUserCircle,
-};
+type LoadState = "loading" | "ready" | "none" | "error";
+type RunLoad = { state: LoadState; run: api.ResearchRunResult | null };
+type OwnTopicsLoad = { state: LoadState; topics: api.OwnTopic[] };
+
+// Today's run for an industry; a 404 means no research run yet today.
+async function fetchTodaysRun(industry: string): Promise<RunLoad> {
+  try {
+    return { state: "ready", run: await api.getTodaysTopics(industry) };
+  } catch (err) {
+    return { state: err instanceof ApiError && err.status === 404 ? "none" : "error", run: null };
+  }
+}
+
+async function fetchOwnTopics(industry: string): Promise<OwnTopicsLoad> {
+  try {
+    return { state: "ready", topics: await api.listOwnTopics(industry) };
+  } catch {
+    return { state: "error", topics: [] };
+  }
+}
 
 export default function Dashboard() {
   const { token } = useAuth();
@@ -52,9 +64,18 @@ export default function Dashboard() {
   const [topicsPerRun, setTopicsPerRun] = useState<number | string>(10);
   const [forceRefresh, setForceRefresh] = useState(false);
 
+  // Today's run: loaded on open (so results survive navigation and refresh),
+  // replaced by the result of "Generate topics".
   const [result, setResult] = useState<api.ResearchRunResult | null>(null);
-  const [ownTopics, setOwnTopics] = useState<api.OwnTopic[]>([]);
+  const [runState, setRunState] = useState<LoadState>("loading");
   const [running, setRunning] = useState(false);
+  const [showAllTopics, setShowAllTopics] = useState(false);
+  const [showWarnings, setShowWarnings] = useState(false);
+  const runRequest = useRef(0);
+
+  const [ownTopics, setOwnTopics] = useState<api.OwnTopic[]>([]);
+  const [ownState, setOwnState] = useState<LoadState>("loading");
+  const [ownQuery, setOwnQuery] = useState("");
 
   const [topicName, setTopicName] = useState("");
   const [caption, setCaption] = useState("");
@@ -62,15 +83,54 @@ export default function Dashboard() {
   const [sourceLink, setSourceLink] = useState("");
   const [submittingTopic, setSubmittingTopic] = useState(false);
 
+  // Apply a load only if no newer load or generate result has landed since.
+  const applyRun = useCallback((requestId: number, loaded: RunLoad) => {
+    if (requestId !== runRequest.current) return;
+    setResult(loaded.run);
+    setRunState(loaded.state);
+  }, []);
+
+  const applyOwnTopics = useCallback((loaded: OwnTopicsLoad) => {
+    setOwnTopics(loaded.topics);
+    setOwnState(loaded.state);
+  }, []);
+
   useEffect(() => {
-    api.listOwnTopics(industry).then(setOwnTopics).catch(() => setOwnTopics([]));
-  }, [industry]);
+    const requestId = ++runRequest.current;
+    fetchTodaysRun(industry).then((loaded) => applyRun(requestId, loaded));
+    fetchOwnTopics(industry).then(applyOwnTopics);
+  }, [industry, applyRun, applyOwnTopics]);
+
+  function loadTodaysRun() {
+    const requestId = ++runRequest.current;
+    setRunState("loading");
+    fetchTodaysRun(industry).then((loaded) => applyRun(requestId, loaded));
+  }
+
+  function loadOwnTopics() {
+    return fetchOwnTopics(industry).then(applyOwnTopics);
+  }
+
+  function changeIndustry(value: string) {
+    if (value === industry) return;
+    setIndustry(value);
+    setRunState("loading");
+    setOwnState("loading");
+    setShowAllTopics(false);
+  }
+
+  function retryOwnTopics() {
+    setOwnState("loading");
+    loadOwnTopics();
+  }
 
   // Fires the request and leaves it running in the background - the page
   // stays usable (and you can navigate away entirely) while a persistent
   // toast tracks progress, same pattern as content/image generation.
-  async function handleGenerate() {
+  async function handleGenerate(refreshOverride?: boolean) {
     if (!token) return;
+    const refresh = refreshOverride ?? forceRefresh;
+    if (refreshOverride !== undefined) setForceRefresh(refreshOverride);
     const requestedCount = Math.max(
       MIN_TOPICS_PER_RUN,
       Math.min(MAX_TOPICS_PER_RUN, Number(topicsPerRun) || MIN_TOPICS_PER_RUN),
@@ -78,34 +138,33 @@ export default function Dashboard() {
     setRunning(true);
 
     const notifId = `research-run-${Date.now()}`;
-    notifications.show({
+    notify.loading({
       id: notifId,
       title: "Generating topics...",
       message: "This can take a few minutes (web search + transcript fetching). Feel free to keep working.",
-      loading: true,
-      autoClose: false,
-      withCloseButton: false,
     });
 
     try {
-      const run = await api.triggerResearch(token, industry, requestedCount, forceRefresh);
+      const run = await api.triggerResearch(token, industry, requestedCount, refresh);
+      runRequest.current++; // a slower page-open load must not overwrite this result
       setResult(run);
-      notifications.update({
+      setRunState("ready");
+      setShowAllTopics(false);
+      setShowWarnings(false);
+      notify.update({
         id: notifId,
-        loading: false,
+        tone: getStatus("run", run.status).tone,
         autoClose: 6000,
-        color: RESEARCH_RUN_STATUS_COLOR[run.status] ?? "violet",
         title: "Topics generated",
         message: `${run.topics.length} topics ready (${run.status}, ${
           run.from_cache ? "from cache" : "freshly generated"
         })`,
       });
     } catch (err) {
-      notifications.update({
+      notify.update({
         id: notifId,
-        loading: false,
+        tone: "danger",
         autoClose: false,
-        color: "red",
         title: "Generation failed",
         message: err instanceof ApiError ? err.message : "Failed to generate topics.",
       });
@@ -118,10 +177,9 @@ export default function Dashboard() {
     e.preventDefault();
     if (!token) return;
     if (!caption.trim() || !shortBrief.trim()) {
-      notifications.show({
+      notify.warning({
         title: "Caption and short brief required",
         message: "Please fill in both the caption and the short brief.",
-        color: "yellow",
       });
       return;
     }
@@ -135,245 +193,408 @@ export default function Dashboard() {
         shortBrief.trim(),
         sourceLink || undefined,
       );
-      notifications.show({
+      notify.success({
         title: "Topic added",
         message: `"${created.topic_name}" was saved.`,
-        color: "green",
       });
       setTopicName("");
       setCaption("");
       setShortBrief("");
       setSourceLink("");
-      const refreshed = await api.listOwnTopics(industry);
-      setOwnTopics(refreshed);
+      await loadOwnTopics();
     } catch (err) {
-      notifications.show({
+      notify.error({
         title: "Could not add topic",
         message: err instanceof ApiError ? err.message : "Failed to submit topic.",
-        color: "red",
       });
     } finally {
       setSubmittingTopic(false);
     }
   }
 
+  // Newest first, then filtered client-side by name and caption.
+  const sortedOwnTopics = useMemo(
+    () =>
+      [...ownTopics].sort(
+        (a, b) => (toDate(b.created_at)?.getTime() ?? 0) - (toDate(a.created_at)?.getTime() ?? 0),
+      ),
+    [ownTopics],
+  );
+  const query = ownQuery.trim().toLowerCase();
+  const visibleOwnTopics = query
+    ? sortedOwnTopics.filter(
+        (t) => t.topic_name.toLowerCase().includes(query) || t.caption.toLowerCase().includes(query),
+      )
+    : sortedOwnTopics;
+
+  const generatedAt = result ? formatTime(result.generated_at_utc) : "";
+  const topics = result?.topics ?? [];
+  const shownTopics = showAllTopics ? topics : topics.slice(0, VISIBLE_TOPICS);
+  const warnings = result?.warnings ?? [];
+  const showRunSkeleton = runState === "loading" || (running && runState !== "ready");
+
+  const freshness =
+    runState === "loading" ? (
+      <FreshnessIndicator state="none" loading>
+        Researched today at 00:00 IST
+      </FreshnessIndicator>
+    ) : runState === "ready" && result ? (
+      <FreshnessIndicator state="fresh">Researched today at {generatedAt}</FreshnessIndicator>
+    ) : (
+      <FreshnessIndicator state="none">No run yet today</FreshnessIndicator>
+    );
+
   return (
-    <Stack gap="lg" maw={1200} mx="auto">
-      <div>
-        <Title order={2}>Research Agent</Title>
-        <Text c="dimmed" size="sm">
-          Discover trending, source-grounded topics or add your own.
-        </Text>
-      </div>
+    <>
+      <PageHeader
+        icon={IconSparkles}
+        eyebrow="Create"
+        title="Research Agent"
+        description="Find trending, source-grounded topics, or add your own."
+        meta={freshness}
+      />
 
-      <Paper withBorder radius="md" p="lg">
-        <Group align="flex-end" gap="md" wrap="wrap">
-          <Select
-            label="Industry"
-            data={INDUSTRIES}
-            value={industry}
-            onChange={(v) => v && setIndustry(v)}
-            w={160}
-            allowDeselect={false}
-          />
-
-          <NumberInput
-            label="Topics to generate"
-            description={`Enter ${MIN_TOPICS_PER_RUN} to ${MAX_TOPICS_PER_RUN}`}
-            min={MIN_TOPICS_PER_RUN}
-            max={MAX_TOPICS_PER_RUN}
-            clampBehavior="strict"
-            value={topicsPerRun}
-            onChange={setTopicsPerRun}
-            w={160}
-          />
-
-          <Switch
-            label="Force fresh run"
-            description="Ignore today's cached results"
-            checked={forceRefresh}
-            onChange={(e) => setForceRefresh(e.currentTarget.checked)}
-          />
-
-          <Button
-            leftSection={<IconSparkles size={18} />}
-            onClick={handleGenerate}
-            loading={running}
-          >
-            Generate Topics
-          </Button>
-        </Group>
-
-        {running && (
-          <Text size="sm" c="dimmed" mt="md" fs="italic">
-            A fresh run can take a few minutes (web search + transcript fetching). Feel free to
-            navigate away - a notification will let you know when it's done.
-          </Text>
-        )}
-
-        {result && (
-          <Group mt="md" gap="xs">
-            <Badge color={RESEARCH_RUN_STATUS_COLOR[result.status] ?? "gray"} variant="light">
-              {result.status}
-            </Badge>
-            <Badge variant="outline" color="gray" className="ui-tabular">
-              {result.topics.length} topics
-            </Badge>
-            <Badge variant="outline" color="gray">
-              {result.from_cache ? "from cache" : "freshly generated"}
-            </Badge>
-            {result.used_web_search && (
-              <Badge variant="outline" color="blue" leftSection={<IconWorld size={12} />}>
-                used web search
-              </Badge>
-            )}
-          </Group>
-        )}
-
-        {result && result.warnings.length > 0 && (
-          <Accordion mt="md" variant="contained">
-            <Accordion.Item value="warnings">
-              <Accordion.Control icon={<IconAlertTriangle size={16} color="orange" />}>
-                <span className="ui-tabular">{result.warnings.length} warning(s)</span>
-              </Accordion.Control>
-              <Accordion.Panel>
-                <Stack gap={4}>
-                  {result.warnings.map((w, i) => (
-                    <Text key={i} size="sm" c="dimmed">
-                      {w}
-                    </Text>
-                  ))}
-                </Stack>
-              </Accordion.Panel>
-            </Accordion.Item>
-          </Accordion>
-        )}
-      </Paper>
-
-      {running && !result && (
-        <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <Skeleton key={i} height={160} radius="md" />
-          ))}
-        </SimpleGrid>
-      )}
-
-      {result && result.topics.length > 0 && (
-        <Box>
-          <Title order={4} mb="sm">
-            Generated Topics
-          </Title>
-          <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
-            {result.topics.map((t, i) => {
-              const Icon = SOURCE_ICON[t.source_type] ?? IconDatabase;
-              return (
-                <Card key={i} withBorder radius="md" padding="lg">
-                  <Group justify="space-between" mb="xs">
-                    <Badge color="violet" variant="filled" size="sm" className="ui-tabular">
-                      #{t.rank ?? i + 1}
-                    </Badge>
-                    <Badge
-                      variant="light"
-                      color="gray"
-                      size="sm"
-                      leftSection={<Icon size={12} />}
-                    >
-                      {t.source_type}
-                    </Badge>
-                  </Group>
-                  <Text fw={600} size="md" lineClamp={2}>
-                    {t.topic_name}
-                  </Text>
-                  <Text size="sm" c="dimmed" mt={6} lineClamp={4}>
-                    {t.caption}
-                  </Text>
-                  {t.source_link && (
-                    <Anchor
-                      href={t.source_link}
-                      target="_blank"
-                      rel="noreferrer"
-                      size="xs"
-                      mt="sm"
-                      style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
-                    >
-                      Source <IconExternalLink size={12} />
-                    </Anchor>
-                  )}
-                </Card>
-              );
-            })}
-          </SimpleGrid>
-        </Box>
-      )}
-
-      <Divider />
-
-      <Paper withBorder radius="md" p="lg">
-        <Group mb="md">
-          <ThemeIcon variant="light" color="violet" size={32} radius="xl">
-            <IconPencilPlus size={18} />
-          </ThemeIcon>
-          <Title order={4}>Submit Your Own Topic</Title>
-        </Group>
-
-        <form onSubmit={handleSubmitOwnTopic}>
-          <Stack maw={520}>
-            <TextInput
-              label="Topic name"
-              placeholder="e.g. AI adoption in retail banking"
-              required
-              value={topicName}
-              onChange={(e) => setTopicName(e.currentTarget.value)}
+      <PageBody>
+        <SectionCard
+          title="New research run"
+          caption="Research runs once a day per industry. Running again reuses today's topics unless you ignore the cache."
+        >
+          <FilterBand>
+            <Select
+              label="Industry"
+              data={INDUSTRIES}
+              value={industry}
+              onChange={(v) => v && changeIndustry(v)}
+              w={200}
+              allowDeselect={false}
+              rightSection={<IconSelector size={16} stroke={1.75} aria-hidden="true" />}
             />
-            <Textarea
-              label="Caption"
-              rows={2}
-              value={caption}
-              onChange={(e) => setCaption(e.currentTarget.value)}
-              required
+            <NumberInput
+              label="Topics to generate"
+              min={MIN_TOPICS_PER_RUN}
+              max={MAX_TOPICS_PER_RUN}
+              clampBehavior="strict"
+              allowDecimal={false}
+              hideControls
+              value={topicsPerRun}
+              onChange={setTopicsPerRun}
+              rightSection={<span className="ui-field-unit">topics</span>}
+              rightSectionWidth={72}
+              w={180}
             />
-            <Textarea
-              label="Short brief"
-              rows={2}
-              value={shortBrief}
-              onChange={(e) => setShortBrief(e.currentTarget.value)}
-              required
+            <Switch
+              className="ui-switch-field"
+              classNames={{ description: "ui-switch-hint" }}
+              label="Ignore today's cached results"
+              description="Runs a fresh web search (a few minutes)"
+              checked={forceRefresh}
+              onChange={(e) => setForceRefresh(e.currentTarget.checked)}
             />
-            <TextInput
-              label="Source link"
-              description="Optional"
-              value={sourceLink}
-              onChange={(e) => setSourceLink(e.currentTarget.value)}
-            />
-            <Button type="submit" loading={submittingTopic} w="fit-content">
-              Add Topic
+            <FilterBandSpacer />
+            <Button
+              size="md"
+              leftSection={<IconSparkles size={18} stroke={1.75} aria-hidden="true" />}
+              onClick={() => handleGenerate()}
+              loading={running}
+            >
+              Generate topics
             </Button>
-          </Stack>
-        </form>
-      </Paper>
+          </FilterBand>
 
-      {ownTopics.length > 0 && (
-        <Paper withBorder radius="md" p="lg">
-          <Title order={4} mb="sm">
-            Previously Submitted Own Topics
-          </Title>
-          <Stack gap="sm">
-            {ownTopics.map((t) => (
-              <Alert key={t.id} variant="light" color="gray" p="sm">
-                <Group justify="space-between">
-                  <Text fw={600}>{t.topic_name}</Text>
-                  <Badge variant="dot" color="violet" size="sm">
-                    {t.author_name ?? "unknown"}
-                  </Badge>
-                </Group>
-                <Text size="sm" c="dimmed" mt={4}>
-                  {t.caption}
-                </Text>
-              </Alert>
-            ))}
-          </Stack>
-        </Paper>
-      )}
-    </Stack>
+          {running && (
+            <Notice tone="info">
+              A fresh run can take a few minutes. You can leave this page — you'll get a notification when it's
+              done.
+            </Notice>
+          )}
+        </SectionCard>
+
+        {showRunSkeleton ? (
+          <>
+            <SummaryBannerSkeleton icon={IconNews} eyebrow="Today's run" metricLabels={BANNER_METRICS} />
+            <section className="ui-stack-14" aria-busy="true" aria-label="Today's topics (loading)">
+              <SectionHeading title="Today's topics" />
+              <div className="ui-card-grid">
+                {Array.from({ length: VISIBLE_TOPICS }).map((_, i) => (
+                  <TopicCardSkeleton key={i} />
+                ))}
+              </div>
+            </section>
+          </>
+        ) : runState === "error" ? (
+          <Notice
+            tone="error"
+            action={
+              <Button
+                variant="default"
+                leftSection={<IconRefresh size={16} stroke={1.75} aria-hidden="true" />}
+                onClick={loadTodaysRun}
+              >
+                Retry
+              </Button>
+            }
+          >
+            Couldn't load today's run.
+          </Notice>
+        ) : runState === "none" || !result ? (
+          <EmptyPanel
+            card
+            compact
+            icon={IconNews}
+            title="No research run yet today."
+            description={`Generate topics to see today's trending topics for ${industry}.`}
+            action={
+              <Button
+                variant="default"
+                leftSection={<IconSparkles size={18} stroke={1.75} aria-hidden="true" />}
+                onClick={() => handleGenerate()}
+                loading={running}
+              >
+                Generate topics
+              </Button>
+            }
+          />
+        ) : (
+          <>
+            <SummaryBanner
+              icon={IconNews}
+              eyebrow="Today's run"
+              title={`${topics.length} ${topics.length === 1 ? "topic" : "topics"} for ${result.industry || industry}`}
+              caption="Ranked by relevance to your sources"
+              metrics={[
+                { label: "Status", value: <StatusChip kind="run" value={result.status} /> },
+                { label: "Source", value: result.from_cache ? "From cache" : "Fresh run" },
+                { label: "Web search", value: result.used_web_search ? "Used" : "Not used" },
+                { label: "Generated", value: generatedAt },
+              ]}
+              action={
+                <Button
+                  component={Link}
+                  to="/topics"
+                  variant="default"
+                  size="md"
+                  rightSection={<IconArrowRight size={16} stroke={1.75} aria-hidden="true" />}
+                >
+                  Open in Topics
+                </Button>
+              }
+            />
+
+            {warnings.length > 0 && (
+              <Notice
+                tone="warning"
+                action={
+                  <Button
+                    variant="subtle"
+                    size="compact-sm"
+                    aria-expanded={showWarnings}
+                    aria-controls="run-warnings"
+                    rightSection={
+                      showWarnings ? (
+                        <IconChevronUp size={16} stroke={1.75} aria-hidden="true" />
+                      ) : (
+                        <IconChevronDown size={16} stroke={1.75} aria-hidden="true" />
+                      )
+                    }
+                    onClick={() => setShowWarnings((v) => !v)}
+                  >
+                    {showWarnings ? "Hide" : "Show"}
+                  </Button>
+                }
+                details={
+                  showWarnings ? (
+                    <ul className="ui-notice-details" id="run-warnings">
+                      {warnings.map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                    </ul>
+                  ) : null
+                }
+              >
+                <span className="ui-tabular">
+                  {warnings.length} {warnings.length === 1 ? "warning" : "warnings"}
+                </span>
+              </Notice>
+            )}
+
+            <section className="ui-stack-14" aria-labelledby="todays-topics">
+              <SectionHeading
+                id="todays-topics"
+                title="Today's topics"
+                count={topics.length}
+                aside="Select topics on the Topics page to send them to the Content Agent"
+              />
+              {topics.length === 0 ? (
+                <EmptyPanel
+                  card
+                  compact
+                  icon={IconMoodEmpty}
+                  title="No topics came back from this run."
+                  description="Run again with a fresh web search to look for new topics."
+                  action={
+                    <Button
+                      variant="default"
+                      leftSection={<IconRefresh size={16} stroke={1.75} aria-hidden="true" />}
+                      onClick={() => handleGenerate(true)}
+                      loading={running}
+                    >
+                      Run again
+                    </Button>
+                  }
+                />
+              ) : (
+                <>
+                  <div className="ui-card-grid">
+                    {shownTopics.map((t, i) => (
+                      <TopicCard
+                        key={`${t.rank ?? "x"}-${i}`}
+                        rank={t.rank ?? i + 1}
+                        sourceType={t.source_type}
+                        score={t.score}
+                        title={t.topic_name}
+                        caption={t.caption}
+                        link={t.source_link}
+                        dateLabel="Today"
+                      />
+                    ))}
+                  </div>
+                  {topics.length > VISIBLE_TOPICS && (
+                    <div className="ui-center-row">
+                      <Button
+                        variant="subtle"
+                        aria-expanded={showAllTopics}
+                        rightSection={
+                          showAllTopics ? (
+                            <IconChevronUp size={16} stroke={1.75} aria-hidden="true" />
+                          ) : (
+                            <IconChevronDown size={16} stroke={1.75} aria-hidden="true" />
+                          )
+                        }
+                        onClick={() => setShowAllTopics((v) => !v)}
+                      >
+                        {showAllTopics ? "Show fewer" : `Show all ${topics.length} topics`}
+                      </Button>
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+          </>
+        )}
+
+        <div className="ui-split">
+          <SectionCard title="Add your own topic" caption={`Saved for ${industry} and listed with the Research Agent's topics.`}>
+            <form onSubmit={handleSubmitOwnTopic}>
+              <div className="ui-form-grid">
+                <TextInput
+                  label="Topic name"
+                  placeholder="e.g. AI adoption in retail banking"
+                  required
+                  value={topicName}
+                  onChange={(e) => setTopicName(e.currentTarget.value)}
+                />
+                <TextInput
+                  label={
+                    <>
+                      Source link<span className="ui-label-optional">optional</span>
+                    </>
+                  }
+                  placeholder="https://"
+                  value={sourceLink}
+                  onChange={(e) => setSourceLink(e.currentTarget.value)}
+                />
+                <div className="ui-counted">
+                  <Textarea
+                    label="Caption"
+                    placeholder="The one-line hook for the post"
+                    rows={3}
+                    value={caption}
+                    onChange={(e) => setCaption(e.currentTarget.value)}
+                    required
+                  />
+                  <span className="ui-field-count" aria-hidden="true">
+                    {caption.length}
+                  </span>
+                </div>
+                <div className="ui-counted">
+                  <Textarea
+                    label="Short brief"
+                    placeholder="What the post should cover"
+                    rows={3}
+                    value={shortBrief}
+                    onChange={(e) => setShortBrief(e.currentTarget.value)}
+                    required
+                  />
+                  <span className="ui-field-count" aria-hidden="true">
+                    {shortBrief.length}
+                  </span>
+                </div>
+              </div>
+              <div className="ui-form-footer">
+                <p className="ui-form-note">
+                  Fields marked <span className="ui-field-required">*</span> are required.
+                </p>
+                <Button
+                  type="submit"
+                  size="md"
+                  loading={submittingTopic}
+                  leftSection={<IconPencilPlus size={18} stroke={1.75} aria-hidden="true" />}
+                >
+                  Add topic
+                </Button>
+              </div>
+            </form>
+          </SectionCard>
+
+          <SectionCard
+            title="Your submitted topics"
+            count={ownState === "ready" ? ownTopics.length : undefined}
+            caption="Topics you added by hand, newest first."
+            busy={ownState === "loading"}
+            actions={<SearchField value={ownQuery} onChange={setOwnQuery} placeholder="Search topics" />}
+          >
+            {ownState === "loading" ? (
+              <ListBox label="Your submitted topics (loading)" busy>
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <ListBoxRowSkeleton key={i} />
+                ))}
+              </ListBox>
+            ) : ownState === "error" ? (
+              <Notice
+                tone="error"
+                action={
+                  <Button
+                    variant="default"
+                    leftSection={<IconRefresh size={16} stroke={1.75} aria-hidden="true" />}
+                    onClick={retryOwnTopics}
+                  >
+                    Retry
+                  </Button>
+                }
+              >
+                Couldn't load your topics.
+              </Notice>
+            ) : ownTopics.length === 0 ? (
+              <EmptyPanel compact icon={IconPencilPlus} title="You haven't added any topics yet." />
+            ) : visibleOwnTopics.length === 0 ? (
+              <EmptyPanel compact icon={IconSearch} title={`No submitted topics match "${ownQuery.trim()}".`} />
+            ) : (
+              <ListBox label="Your submitted topics">
+                {visibleOwnTopics.map((t) => (
+                  <ListBoxRow
+                    key={t.id}
+                    title={t.topic_name}
+                    caption={t.caption}
+                    author={t.author_name}
+                    date={formatDate(t.created_at, "")}
+                    link={t.source_link}
+                  />
+                ))}
+              </ListBox>
+            )}
+          </SectionCard>
+        </div>
+      </PageBody>
+    </>
   );
 }

@@ -1,0 +1,340 @@
+/* Data display: Chip, StatusChip, ScoreMeter, Avatar, TopicCard, ListBox rows, SearchField,
+   LinkText, character counter. Tokens only. */
+
+/* ---- Chip: small label for counts, ranks and kinds ---- */
+.ui-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background-color: var(--surface-field);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ui-chip svg {
+  flex: none;
+}
+.ui-chip[data-tone='rank'] {
+  background-color: color-mix(in srgb, var(--action-primary) 12%, var(--surface-raised));
+  color: var(--action-primary-strong);
+}
+[data-mantine-color-scheme='dark'] .ui-chip[data-tone='rank'] {
+  background-color: color-mix(in srgb, var(--action-primary) 22%, var(--surface-raised));
+  color: var(--text-link);
+}
+
+/* ---- StatusChip: label + tone, optional icon ---- */
+.ui-status-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background-color: var(--status-neutral-bg);
+  box-shadow: inset 0 0 0 1px var(--status-neutral-border);
+  color: var(--status-neutral-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 22px;
+  white-space: nowrap;
+}
+.ui-status-chip svg {
+  flex: none;
+}
+.ui-status-chip[data-tone='success'] {
+  background-color: var(--status-success-bg);
+  box-shadow: inset 0 0 0 1px var(--status-success-border);
+  color: var(--status-success-text);
+}
+.ui-status-chip[data-tone='warning'] {
+  background-color: var(--status-warning-bg);
+  box-shadow: inset 0 0 0 1px var(--status-warning-border);
+  color: var(--status-warning-text);
+}
+.ui-status-chip[data-tone='danger'] {
+  background-color: var(--status-danger-bg);
+  box-shadow: inset 0 0 0 1px var(--status-danger-border);
+  color: var(--status-danger-text);
+}
+.ui-status-chip[data-tone='info'] {
+  background-color: var(--status-info-bg);
+  box-shadow: inset 0 0 0 1px var(--status-info-border);
+  color: var(--status-info-text);
+}
+/* On an info-tinted banner the chip sits on the raised surface so its tint stays readable. */
+.ui-summary-banner .ui-status-chip {
+  background-color: color-mix(in srgb, var(--surface-raised) 55%, transparent);
+}
+.ui-summary-banner .ui-status-chip[data-tone='success'] {
+  background-color: color-mix(in srgb, var(--status-success-bg) 70%, var(--surface-raised));
+}
+
+/* ---- ScoreMeter: number + 48x6 track ---- */
+.ui-score {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+.ui-score-value {
+  min-width: 2ch;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+.ui-score-track {
+  position: relative;
+  overflow: hidden;
+  width: 48px;
+  height: 6px;
+  border-radius: 999px;
+  background-color: var(--surface-field);
+}
+.ui-score-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--score, 0%);
+  border-radius: 999px;
+  background-color: var(--series-score);
+}
+
+/* ---- Avatar: initials in a navy circle ---- */
+.ui-avatar {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background-color: var(--surface-brand);
+  color: var(--text-on-accent);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  user-select: none;
+}
+.ui-avatar[data-size='xs'] {
+  width: 20px;
+  height: 20px;
+  font-size: 10px;
+  font-weight: 700;
+}
+.ui-avatar[data-size='sm'] {
+  width: 24px;
+  height: 24px;
+  font-size: 11px;
+}
+
+/* ---- Link text with a trailing external icon ---- */
+.ui-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 4px;
+  color: var(--text-link);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.ui-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ui-link[data-size='sm'] {
+  font-size: 12px;
+  line-height: 16px;
+}
+.ui-link svg {
+  flex: none;
+}
+
+/* ---- TopicCard ---- */
+.ui-topic-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 16px 12px;
+  border-radius: 16px;
+  background-color: var(--surface-raised);
+  box-shadow: var(--elevation-card);
+  color: var(--text-primary);
+}
+.ui-topic-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+}
+.ui-topic-card-top .ui-score {
+  margin-left: auto;
+}
+.ui-topic-card-title {
+  display: -webkit-box;
+  overflow: hidden;
+  min-height: 40px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.ui-topic-card-caption {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+.ui-topic-card-footer {
+  display: flex;
+  margin-top: auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 29px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-default);
+}
+.ui-topic-card-date {
+  margin-left: auto;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- ListBox: a boxed list with hairlines between rows ---- */
+.ui-listbox {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  max-height: 560px;
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+}
+.ui-listbox-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+}
+.ui-listbox-row + .ui-listbox-row {
+  border-top: 1px solid var(--border-default);
+}
+.ui-listbox-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 19px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.ui-listbox-caption {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.ui-listbox-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+  font-size: 12px;
+  line-height: 16px;
+}
+.ui-listbox-author {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.ui-listbox-sep {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background-color: var(--text-tertiary);
+}
+.ui-listbox-date {
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-listbox-meta .ui-link {
+  margin-left: auto;
+}
+
+/* ---- SearchField: 32px pill ---- */
+.ui-search {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 220px;
+  max-width: 100%;
+}
+.ui-search-icon {
+  position: absolute;
+  left: 11px;
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+.ui-search-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 12px 0 33px;
+  border: 0;
+  border-radius: 999px;
+  background-color: var(--surface-field);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 20px;
+  outline: none;
+  transition: box-shadow 0.15s ease;
+}
+.ui-search-input::placeholder {
+  color: var(--text-tertiary);
+  opacity: 1;
+}
+.ui-search-input:hover {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.ui-search-input:focus-visible {
+  box-shadow:
+    inset 0 0 0 1px var(--border-focus),
+    var(--focus-ring);
+}
+.ui-search-input::-webkit-search-cancel-button {
+  cursor: pointer;
+}
+@media (max-width: 520px) {
+  .ui-search {
+    width: 100%;
+  }
+}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Title, Text, Paper, Stack, Table, Select, Skeleton } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
+import { notify } from "../lib/notify";
 import { IconUsers } from "@tabler/icons-react";
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
@@ -26,10 +26,9 @@ export default function Admin() {
       const list = await api.listUsers(token);
       setUsers(list);
     } catch (err) {
-      notifications.show({
+      notify.error({
         title: "Could not load users",
         message: err instanceof ApiError ? err.message : "Please try again.",
-        color: "red",
       });
     } finally {
       setLoading(false);
@@ -48,13 +47,12 @@ export default function Admin() {
     setSavingId(userId);
     try {
       await api.updateUserRole(token, userId, role);
-      notifications.show({ title: "Role updated", message: "Takes effect on their next refresh.", color: "green" });
+      notify.success({ title: "Role updated", message: "Takes effect on their next refresh." });
     } catch (err) {
       setUsers(previous);
-      notifications.show({
+      notify.error({
         title: "Could not update this role",
         message: err instanceof ApiError ? err.message : "Please try again.",
-        color: "red",
       });
     } finally {
       setSavingId(null);

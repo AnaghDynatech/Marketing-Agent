@@ -1,0 +1,393 @@
+/* TableCard, FilterPills, ConfirmDialog body, clickable table rows. Tokens only. */
+
+/* ---- TableCard ---- */
+.ui-table-card {
+  overflow: hidden;
+  min-width: 0;
+  border-radius: 16px;
+  background-color: var(--surface-raised);
+  box-shadow: var(--elevation-card);
+  color: var(--text-primary);
+}
+.ui-table-card-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border-default);
+}
+.ui-table-card-heading {
+  flex: 1;
+  min-width: 180px;
+}
+.ui-table-card-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+.ui-table-card-summary {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-table-card-filters,
+.ui-table-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ui-table-card-body {
+  position: relative; /* contains .sr-only cells so they can't widen the page */
+  overflow-x: auto;
+}
+.ui-table-card-body .ui-table {
+  min-width: 720px;
+}
+.ui-table-card-body .ui-empty {
+  min-height: 260px;
+  justify-content: center;
+}
+.ui-table-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--border-default);
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Clickable rows: the whole row opens the item; the first cell holds the real link ---- */
+.ui-row-link {
+  cursor: pointer;
+}
+.ui-row-title {
+  display: -webkit-box;
+  overflow: hidden;
+  max-width: 520px;
+  border-radius: 4px;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 19px;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.ui-row-link:hover .ui-row-title {
+  color: var(--text-link);
+}
+.ui-row-title[data-missing] {
+  font-weight: 500;
+  font-style: italic;
+  color: var(--text-tertiary);
+}
+.ui-row-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ui-platform {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.ui-platform svg {
+  color: var(--preview-link);
+}
+.ui-cell-muted {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ui-cell-actions {
+  width: 1%;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* ---- FilterPills ---- */
+.ui-filter-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ui-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 6px 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background-color: var(--surface-field);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.ui-filter-pill:not([data-selected]):hover:not(:disabled) {
+  background-color: var(--surface-hover-strong);
+  color: var(--text-primary);
+}
+.ui-filter-pill[data-selected] {
+  background: var(--action-primary-gradient);
+  color: var(--text-on-accent);
+  box-shadow:
+    0 0 0 1px var(--action-primary),
+    inset 0 1px 0 0 var(--on-accent-highlight);
+}
+.ui-filter-pill:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.ui-filter-pill-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background-color: var(--surface-raised);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ui-filter-pill[data-selected] .ui-filter-pill-count {
+  background-color: var(--on-accent-glass);
+  color: var(--text-on-accent);
+}
+
+/* ---- ConfirmDialog ---- */
+.ui-confirm-text {
+  margin: 0 0 20px;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--text-secondary);
+}
+.ui-confirm-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0 -24px -20px;
+  padding: 14px 24px;
+  border-top: 1px solid var(--border-default);
+  background-color: var(--surface-subtle);
+}
+.ui-table-card-pad {
+  padding: 16px 18px;
+}
+
+/* ---- Content board: one column per post status ---- */
+.ui-view-switch .mantine-SegmentedControl-root {
+  min-width: 0;
+}
+.ui-board-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ui-board-summary {
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-board {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+  gap: 14px;
+}
+.ui-board-col {
+  --board-tone: var(--status-neutral-solid);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border-default);
+  border-top: 3px solid var(--board-tone);
+  border-radius: 16px;
+  background-color: var(--surface-subtle);
+}
+.ui-board-col[data-tone='warning'] {
+  --board-tone: var(--status-warning-solid);
+}
+.ui-board-col[data-tone='success'] {
+  --board-tone: var(--status-success-solid);
+}
+.ui-board-col-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 2px 4px 4px;
+}
+.ui-board-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--board-tone);
+}
+.ui-board-col-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--text-primary);
+}
+.ui-board-col-hint {
+  flex-basis: 100%;
+  padding-left: 16px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+.ui-board-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ui-board-empty {
+  margin: 0;
+  padding: 18px 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 18px;
+  text-align: center;
+  color: var(--text-tertiary);
+}
+.ui-board-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 10px;
+  border-radius: 12px;
+  background-color: var(--surface-raised);
+  box-shadow: var(--elevation-card);
+  transition:
+    box-shadow 0.15s ease,
+    transform 0.15s ease;
+}
+.ui-board-card:hover {
+  box-shadow: var(--elevation-card-hover);
+  transform: translateY(-1px);
+}
+.ui-board-card:focus-within {
+  box-shadow:
+    var(--elevation-card-hover),
+    var(--focus-ring);
+}
+.ui-board-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-height: 22px;
+}
+.ui-board-card-title {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+.ui-board-card-link {
+  color: inherit;
+  text-decoration: none;
+  outline: none;
+}
+/* Stretch the title link over the whole card so any click opens the post. */
+.ui-board-card-link::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.ui-board-card-link[data-missing] {
+  color: var(--text-tertiary);
+}
+.ui-board-card:hover .ui-board-card-link {
+  color: var(--text-link);
+}
+.ui-board-card-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-default);
+}
+.ui-board-card-date {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+/* Above the stretched link, so it deletes instead of opening the post. */
+.ui-board-card-delete {
+  position: relative;
+  z-index: 1;
+  margin-right: -6px;
+}
+@media (max-width: 1024px) {
+  .ui-board {
+    grid-template-columns: repeat(3, minmax(260px, 1fr));
+    overflow-x: auto;
+    padding-bottom: 6px;
+    scroll-snap-type: x mandatory;
+  }
+  .ui-board-col {
+    scroll-snap-align: start;
+  }
+}
+@media (max-width: 780px) {
+  .ui-board {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-x: visible;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-board-card,
+  .ui-board-card:hover {
+    transform: none;
+    transition: none;
+  }
+}

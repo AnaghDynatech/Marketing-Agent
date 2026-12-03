@@ -16,7 +16,7 @@ import {
   Divider,
   TextInput,
 } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
+import { notify } from "../lib/notify";
 import {
   IconMoodEmpty,
   IconBrandLinkedin,
@@ -49,10 +49,9 @@ export default function Approved() {
       setItems(await api.listSelectedContent("IT"));
     } catch (err) {
       if (!silent) {
-        notifications.show({
+        notify.error({
           title: "Could not load approved content",
           message: err instanceof ApiError ? err.message : "Failed to load.",
-          color: "red",
         });
       }
     } finally {

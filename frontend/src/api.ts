@@ -12,6 +12,49 @@ export class ApiError extends Error {
   }
 }
 
+// Plain-sentence messages for the cases every screen shares.
+export const NETWORK_ERROR_MESSAGE = "Can't reach the server. Check your connection and try again.";
+export const FORBIDDEN_MESSAGE = "You don't have permission to do this.";
+export const SESSION_EXPIRED_MESSAGE = "Your session expired. Sign in again.";
+
+// Called when any request except sign-in comes back 401. AuthProvider
+// registers this to clear the token (which sends the user to /login).
+let unauthorizedHandler: (() => void) | null = null;
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  unauthorizedHandler = handler;
+}
+
+// "image_text" -> "Image text"
+function fieldLabel(loc: unknown): string | null {
+  if (!Array.isArray(loc)) return null;
+  const field = [...loc].reverse().find((part) => typeof part === "string" && !["body", "query", "path"].includes(part));
+  if (typeof field !== "string") return null;
+  const words = field.replace(/_/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+// FastAPI `detail` -> plain text: a string as is (no JSON quotes); a 422
+// list as one line per problem ("Caption: field required").
+function detailToMessage(detail: unknown): string | null {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const lines = detail.map((item) => {
+      if (item && typeof item === "object" && "msg" in item) {
+        const msg = String((item as { msg: unknown }).msg);
+        const field = fieldLabel((item as { loc?: unknown }).loc);
+        return field ? `${field}: ${msg.charAt(0).toLowerCase()}${msg.slice(1)}` : msg;
+      }
+      return typeof item === "string" ? item : JSON.stringify(item);
+    });
+    return lines.length ? lines.join("\n") : null;
+  }
+  if (detail && typeof detail === "object") {
+    const message = (detail as { message?: unknown }).message;
+    return typeof message === "string" ? message : JSON.stringify(detail);
+  }
+  return null;
+}
+
 async function request<T>(
   path: string,
   options: RequestInit = {},
@@ -23,16 +66,29 @@ async function request<T>(
   };
   if (token) headers["Authorization"] = `Bearer ${token}`;
 
-  const res = await fetch(`${API_BASE_URL}${path}`, { ...options, headers });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE_URL}${path}`, { ...options, headers });
+  } catch {
+    // Network failure, server down, or the request was cut off (e.g. by
+    // navigating away). Status 0: never treated as a sign-out.
+    throw new ApiError(0, NETWORK_ERROR_MESSAGE);
+  }
   if (!res.ok) {
-    let detail = res.statusText;
+    let detail: unknown = undefined;
     try {
       const body = await res.json();
-      detail = body.detail ? JSON.stringify(body.detail) : detail;
+      detail = body?.detail;
     } catch {
       // response wasn't JSON - fall back to statusText
     }
-    throw new ApiError(res.status, detail);
+    let message = detailToMessage(detail) ?? (res.statusText || `Request failed (${res.status}).`);
+    if (res.status === 403) message = FORBIDDEN_MESSAGE;
+    if (res.status === 401 && path !== "/auth/login") {
+      message = SESSION_EXPIRED_MESSAGE;
+      unauthorizedHandler?.();
+    }
+    throw new ApiError(res.status, message);
   }
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
@@ -557,6 +613,25 @@ export function editVersionManual(
         staged_background_image_link: staged?.backgroundImageLink ?? null,
         staged_layers: staged?.layers ?? null,
       }),
+    },
+    token,
+  );
+}
+
+// Replaces one version's hashtags in place - no new version, so the image
+// stays. The backend refuses it (409) for a chosen or pending version.
+export function updateVersionHashtags(
+  token: string,
+  postId: number,
+  platform: string,
+  versionNumber: number,
+  hashtags: string[],
+): Promise<ContentPostDetail> {
+  return request<ContentPostDetail>(
+    `/content/posts/${postId}/update-version-hashtags`,
+    {
+      method: "POST",
+      body: JSON.stringify({ platform, version_number: versionNumber, hashtags }),
     },
     token,
   );

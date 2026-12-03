@@ -1,0 +1,186 @@
+/* Overlays: Modal, Popover (incl. Select/DatePicker dropdowns), Menu, Tooltip, Notifications.
+   Tokens only. */
+
+/* ---- Modal: radius 16 (theme), scrim + 2px blur, 180ms enter (theme), title 18/600 ---- */
+.ui-modal-overlay {
+  background: var(--overlay-scrim);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+}
+.ui-modal-content {
+  background-color: var(--surface-raised);
+  box-shadow: var(--elevation-modal);
+}
+.ui-modal-header {
+  background-color: var(--surface-raised);
+  border-bottom: 1px solid var(--border-default);
+  padding: 16px 20px 14px 24px;
+}
+.ui-modal-title {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 26px;
+  letter-spacing: -0.01em;
+}
+.ui-modal-body {
+  padding: 20px 24px;
+}
+.ui-modal-close {
+  color: var(--text-secondary);
+}
+
+/* ---- Popover / dropdowns: radius 12 (theme), popover shadow, ui-pop ---- */
+.ui-popover {
+  background-color: var(--surface-raised);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+  box-shadow: var(--elevation-popover);
+  transform-origin: top left;
+  animation: ui-pop 0.16s ease-out;
+}
+
+/* ---- Menu: radius 10 (theme), 6px padding, 34px items radius 8 ---- */
+.ui-menu {
+  padding: 6px;
+}
+.ui-menu-item {
+  min-height: 34px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 500;
+}
+.ui-menu-item[data-hovered]:not([data-disabled]) {
+  background-color: var(--menu-item-hover, var(--surface-field));
+}
+.ui-menu-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-tertiary);
+}
+.ui-menu-divider {
+  border-color: var(--border-default);
+}
+
+/* ---- Tooltip: light card, radius 8, 12px/500, ring + popover shadow ---- */
+.ui-tooltip {
+  --tooltip-bg: var(--surface-raised);
+  --tooltip-color: var(--text-primary);
+  background-color: var(--tooltip-bg);
+  color: var(--tooltip-color);
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  box-shadow: var(--ring-hairline), var(--elevation-popover);
+  animation: ui-pop 0.14s ease-out;
+}
+
+/* ---- Notifications: radius 12, raised, popover shadow, 3px tone bar on the left ---- */
+.ui-toast {
+  background-color: var(--surface-raised);
+  box-shadow: var(--elevation-popover);
+  padding-inline-start: 18px;
+}
+.ui-toast::before {
+  width: 3px;
+  top: 0;
+  bottom: 0;
+  inset-inline-start: 0;
+  border-radius: 0;
+}
+.ui-toast-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--text-primary);
+}
+.ui-toast-description {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.ui-toast-close {
+  color: var(--text-tertiary);
+}
+
+/* ---- Image lightbox: full screen, the whole picture always fits, no scrollbars ---- */
+.ui-lightbox-overlay {
+  background: var(--overlay-immersive);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+.ui-lightbox {
+  overflow: hidden;
+  background: transparent;
+  box-shadow: none;
+}
+.ui-lightbox-body {
+  height: 100%;
+  padding: 0;
+}
+.ui-lightbox-stage {
+  display: grid;
+  place-items: center;
+  width: 100vw;
+  height: 100dvh;
+  padding: 64px 24px 24px;
+  box-sizing: border-box;
+  overflow: hidden;
+  cursor: zoom-out;
+}
+.ui-lightbox-img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100dvh - 88px);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 12px;
+  box-shadow: var(--elevation-modal);
+  cursor: default;
+}
+.ui-lightbox-bar {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ui-lightbox-action,
+.ui-lightbox-close {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  border: 1px solid var(--on-dark-line);
+  border-radius: 999px;
+  background-color: var(--on-dark-faint);
+  color: var(--on-dark-primary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+.ui-lightbox-action {
+  padding: 0 14px;
+}
+.ui-lightbox-close {
+  justify-content: center;
+  width: 36px;
+  padding: 0;
+}
+.ui-lightbox-action:hover,
+.ui-lightbox-close:hover {
+  background-color: var(--on-dark-subtle);
+}
+.ui-lightbox-action:focus-visible,
+.ui-lightbox-close:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}

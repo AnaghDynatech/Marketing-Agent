@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ActionIcon, Indicator, Menu, Stack, Text, Group, Button, ScrollArea, Box } from "@mantine/core";
+import { Button, Menu, ScrollArea } from "@mantine/core";
 import { IconBell, IconBellRinging } from "@tabler/icons-react";
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
+import { IconButton } from "./ui/IconButton";
+import { EmptyPanel } from "./ui/EmptyPanel";
+import { formatDateTime, formatRelative } from "../lib/format";
 
 const POLL_INTERVAL_MS = 20_000;
 
@@ -62,66 +65,63 @@ export function NotificationBell() {
     }
   }
 
+  const bellLabel = unreadCount > 0 ? `Notifications, ${unreadCount} unread` : "Notifications";
+
   return (
-    <Menu shadow="md" width={340} position="bottom-end" opened={opened} onChange={handleOpen}>
-      <Menu.Target>
-        <Indicator
-          label={unreadCount > 9 ? "9+" : unreadCount}
-          size={16}
-          color="red"
-          disabled={unreadCount === 0}
-          offset={4}
-        >
-          <ActionIcon variant="subtle" color="gray" aria-label="Notifications">
-            {unreadCount > 0 ? <IconBellRinging size={18} /> : <IconBell size={18} />}
-          </ActionIcon>
-        </Indicator>
-      </Menu.Target>
-      <Menu.Dropdown p={0}>
-        <Group justify="space-between" p="sm" style={{ borderBottom: "1px solid var(--border-default)" }}>
-          <Text size="sm" fw={600}>
-            Notifications
-          </Text>
-          {unreadCount > 0 && (
-            <Button size="compact-xs" variant="subtle" onClick={handleMarkAllRead}>
-              Mark all read
-            </Button>
-          )}
-        </Group>
-        <ScrollArea.Autosize mah={360}>
-          {items.length === 0 ? (
-            <Box p="md">
-              <Text size="sm" c="dimmed" ta="center">
-                No notifications yet.
-              </Text>
-            </Box>
-          ) : (
-            <Stack gap={0}>
-              {items.map((n) => (
-                <Box
+    <span className="ui-bell">
+      <Menu width={360} position="bottom-end" opened={opened} onChange={handleOpen}>
+        <Menu.Target>
+          <IconButton label={bellLabel} noTooltip>
+            {unreadCount > 0 ? (
+              <IconBellRinging size={20} stroke={1.75} aria-hidden="true" />
+            ) : (
+              <IconBell size={20} stroke={1.75} aria-hidden="true" />
+            )}
+          </IconButton>
+        </Menu.Target>
+        <Menu.Dropdown className="ui-notif-dropdown">
+          <div className="ui-notif-head">
+            <span className="ui-notif-title">Notifications</span>
+            {unreadCount > 0 && (
+              <Button size="compact-sm" variant="subtle" onClick={handleMarkAllRead}>
+                Mark all read
+              </Button>
+            )}
+          </div>
+          <ScrollArea.Autosize mah={360}>
+            {items.length === 0 ? (
+              <EmptyPanel compact icon={IconBell} title="No notifications yet." />
+            ) : (
+              items.map((n) => (
+                <Menu.Item
                   key={n.id}
-                  p="sm"
+                  className="ui-notif-item"
+                  data-unread={!n.is_read || undefined}
                   onClick={() => handleClick(n)}
-                  style={{
-                    cursor: "pointer",
-                    backgroundColor: n.is_read ? undefined : "var(--mantine-primary-color-light)",
-                    borderBottom: "1px solid var(--border-default)",
-                  }}
                 >
-                  <Text size="sm" fw={n.is_read ? 400 : 600}>
-                    {n.message}
-                  </Text>
-                  {n.created_at && (
-                    <Text size="xs" c="dimmed" mt={2} className="ui-tabular">
-                      {new Date(n.created_at).toLocaleString()}
-                    </Text>
-                  )}
-                </Box>
-              ))}
-            </Stack>
-          )}
-        </ScrollArea.Autosize>
-      </Menu.Dropdown>
-    </Menu>
+                  <span className="ui-notif-dot" aria-hidden="true" />
+                  <span className="ui-notif-body">
+                    <span className="ui-notif-message">
+                      {!n.is_read && <span className="sr-only">Unread: </span>}
+                      {n.message}
+                    </span>
+                    {n.created_at && (
+                      <span className="ui-notif-time" title={formatDateTime(n.created_at)}>
+                        {formatRelative(n.created_at)}
+                      </span>
+                    )}
+                  </span>
+                </Menu.Item>
+              ))
+            )}
+          </ScrollArea.Autosize>
+        </Menu.Dropdown>
+      </Menu>
+      {unreadCount > 0 && (
+        <span className="ui-count-badge" aria-hidden="true">
+          {unreadCount > 9 ? "9+" : unreadCount}
+        </span>
+      )}
+    </span>
   );
 }

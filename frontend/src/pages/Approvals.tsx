@@ -12,7 +12,7 @@ import {
   Textarea,
   Skeleton,
 } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
+import { notify } from "../lib/notify";
 import { IconCheck, IconX, IconClipboardCheck } from "@tabler/icons-react";
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
@@ -35,10 +35,9 @@ export default function Approvals() {
       setRequests(list);
     } catch (err) {
       if (!silent) {
-        notifications.show({
+        notify.error({
           title: "Could not load approval requests",
           message: err instanceof ApiError ? err.message : "Please try again.",
-          color: "red",
         });
       }
     } finally {
@@ -59,17 +58,15 @@ export default function Approvals() {
     setActingOn(id);
     try {
       await api.approveRequest(token, id);
-      notifications.show({
+      notify.success({
         title: "Approved",
         message: "That version now shows up in Approved Content.",
-        color: "green",
       });
       await refresh();
     } catch (err) {
-      notifications.show({
+      notify.error({
         title: "Could not approve this request",
         message: err instanceof ApiError ? err.message : "Please try again.",
-        color: "red",
       });
     } finally {
       setActingOn(null);
@@ -81,19 +78,17 @@ export default function Approvals() {
     setActingOn(id);
     try {
       await api.rejectRequest(token, id, rejectNote.trim() || undefined);
-      notifications.show({
+      notify.neutral({
         title: "Rejected",
         message: "The requester can submit this version again later.",
-        color: "gray",
       });
       setRejectingId(null);
       setRejectNote("");
       await refresh();
     } catch (err) {
-      notifications.show({
+      notify.error({
         title: "Could not reject this request",
         message: err instanceof ApiError ? err.message : "Please try again.",
-        color: "red",
       });
     } finally {
       setActingOn(null);

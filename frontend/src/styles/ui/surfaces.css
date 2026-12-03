@@ -1,0 +1,110 @@
+/* Surfaces and data display: AppShell, Card, Paper, Badge, Alert, Divider, Accordion,
+   Skeleton, Table. Tokens only. */
+
+/* ---- App shell ---- */
+.ui-appshell {
+  --app-shell-border-color: var(--border-default);
+}
+.ui-appshell-main {
+  background-color: var(--surface-page);
+}
+.ui-appshell-header,
+.ui-appshell-navbar {
+  background-color: var(--surface-raised);
+}
+
+/* ---- Card and Paper withBorder: radius 16, hairline ring shadow, no border ---- */
+.ui-paper {
+  background-color: var(--surface-raised);
+  color: var(--text-primary);
+}
+.ui-paper[data-with-border] {
+  border-color: transparent;
+  border-radius: 16px;
+  box-shadow: var(--paper-shadow, var(--elevation-card));
+}
+.ui-card {
+  border-radius: 16px;
+  box-shadow: var(--elevation-card);
+}
+.ui-card[data-with-border] {
+  border-color: transparent;
+}
+
+/* ---- Badge: chip look (pages use it through StatusChip from Phase 2 on) ---- */
+.ui-badge {
+  height: auto;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  letter-spacing: 0;
+  text-transform: none;
+  font-variant-numeric: tabular-nums;
+}
+.ui-badge-section svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* ---- Alert (becomes Notice in Phase 2): tinted, radius 12, 1px border, 13px ---- */
+.ui-alert {
+  padding: 10px 14px;
+  border-radius: 12px;
+}
+.ui-alert-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+}
+.ui-alert-message {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-primary);
+}
+.ui-alert-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* ---- Divider / Accordion ---- */
+.ui-divider {
+  --divider-color: var(--border-default);
+}
+.ui-accordion-item {
+  border-color: var(--border-default);
+}
+.ui-accordion-control:hover {
+  background-color: var(--surface-hover);
+}
+
+/* ---- Skeleton: field-grey block with the skill's shimmer sweep ---- */
+.ui-skeleton[data-visible]::before {
+  background-color: var(--surface-field);
+}
+.ui-skeleton[data-visible]::after {
+  background: linear-gradient(90deg, transparent, var(--shimmer-highlight), transparent);
+  transform: translateX(-100%);
+  animation: ui-skeleton-sweep 1.35s ease-in-out infinite;
+}
+
+/* ---- Table: subtle head 12px/500 secondary, cells 13px 10x14, row hover, tabular ---- */
+.ui-table {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-table-thead {
+  background-color: var(--surface-subtle);
+}
+.ui-table-th {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.ui-table-td {
+  font-size: 13px;
+}

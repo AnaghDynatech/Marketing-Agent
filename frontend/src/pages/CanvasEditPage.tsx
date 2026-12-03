@@ -1,14 +1,16 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Box, Group, Title, Text, Button, Stack, Tabs, Modal } from "@mantine/core";
-import { IconX, IconWand, IconStack2 } from "@tabler/icons-react";
-import { notifications } from "@mantine/notifications";
+import { IconPhotoOff, IconStack2, IconWand } from "@tabler/icons-react";
+import { notify } from "../lib/notify";
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
 import { ApiError } from "../api";
 import type { ImageLayer } from "../api";
 import ImageInpaintEditor from "../components/ImageInpaintEditor";
 import LayerEditor from "../components/LayerEditor";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog";
+import { EmptyPanel } from "../components/ui/EmptyPanel";
+import { PanelTabs } from "../components/canvas/CanvasChrome";
 
 interface PendingResult {
   imageLink: string;
@@ -17,18 +19,18 @@ interface PendingResult {
   layers?: ImageLayer[];
 }
 
-// A dedicated browser window/tab (opened via window.open from
-// EditVersionModal, never a route the sidebar links to) so the canvas gets
-// real screen space and room to grow further tools, instead of being
-// cramped into a modal. "Use this image" asks for a yes/no confirmation
-// here, then - on yes - saves the result as a new version directly (no
-// extra trip back to the Edit dialog), tells the opener via postMessage to
-// refresh and close itself, then closes itself.
+// A dedicated browser window (opened via window.open from EditVersionModal, never a
+// sidebar route) so the canvas gets real screen space. "Save as new version" asks for a
+// yes/no confirmation, then saves the result as a new version directly, tells the opener
+// via postMessage to refresh, and closes itself.
 export default function CanvasEditPage() {
   const { token } = useAuth();
   const [params] = useSearchParams();
   const [pendingResult, setPendingResult] = useState<PendingResult | null>(null);
   const [saving, setSaving] = useState(false);
+  const [tab, setTab] = useState<"ai" | "layers">("ai");
+  const [confirmClose, setConfirmClose] = useState(false);
+  const [topicName, setTopicName] = useState<string | null>(null);
 
   const postId = Number(params.get("postId"));
   const imageLink = params.get("imageLink") ?? "";
@@ -46,125 +48,144 @@ export default function CanvasEditPage() {
   }
   const hasLayers = !!backgroundImageLink && initialLayers.length > 0;
 
+  // Topic name for the header line (read-only lookup).
+  useEffect(() => {
+    if (!postId) return;
+    api
+      .getContentPost(postId)
+      .then((post) => setTopicName(post.topic_name))
+      .catch(() => setTopicName(null));
+  }, [postId]);
+
+  useEffect(() => {
+    document.title = `Edit image · Post #${postId}`;
+  }, [postId]);
+
   if (!token || !postId || !imageLink || !imageUrl) {
     return (
-      <Stack align="center" justify="center" h="100vh" p="xl">
-        <Text c="dimmed">This window needs to be opened from an existing post version's Edit dialog.</Text>
-      </Stack>
+      <div className="ui-cv-missing">
+        <EmptyPanel
+          card
+          icon={IconPhotoOff}
+          title="Open this window from a version's Edit dialog."
+          description="It needs a post and an image to edit."
+        />
+      </div>
     );
   }
 
-  // "Use this image" only opens the yes/no confirmation - nothing is saved
-  // until the user confirms.
-  function postAIResult(imageLink: string, imageUrl: string) {
-    setPendingResult({ imageLink, imageUrl });
+  const meta = [`Post #${postId}`, platform, versionNumber && `Version ${versionNumber}`, topicName]
+    .filter(Boolean)
+    .join(" · ");
+  const fullImageUrl = imageUrl.startsWith("http") ? imageUrl : api.imageUrl(imageUrl);
+
+  // Saving only opens the yes/no confirmation - nothing is saved until the user confirms.
+  function postAIResult(link: string, url: string) {
+    setPendingResult({ imageLink: link, imageUrl: url });
   }
 
   // Layers result: same background, new positions - stays layer-editable.
-  function postLayersResult(imageLink: string, imageUrl: string, newLayers: ImageLayer[]) {
-    setPendingResult({ imageLink, imageUrl, backgroundImageLink, layers: newLayers });
+  function postLayersResult(link: string, url: string, newLayers: ImageLayer[]) {
+    setPendingResult({ imageLink: link, imageUrl: url, backgroundImageLink, layers: newLayers });
   }
 
-  function cancelSave() {
-    setPendingResult(null);
+  function requestClose(dirty: boolean) {
+    if (dirty) setConfirmClose(true);
+    else window.close();
   }
 
   async function confirmSave() {
     if (!pendingResult || !token || !platform) return;
     setSaving(true);
     try {
-      await api.editVersionManual(
-        token,
-        postId,
-        platform,
-        Number(versionNumber),
-        {},
-        false,
-        {
-          imageLink: pendingResult.imageLink,
-          backgroundImageLink: pendingResult.backgroundImageLink ?? null,
-          layers: pendingResult.layers ?? null,
-        },
-      );
+      await api.editVersionManual(token, postId, platform, Number(versionNumber), {}, false, {
+        imageLink: pendingResult.imageLink,
+        backgroundImageLink: pendingResult.backgroundImageLink ?? null,
+        layers: pendingResult.layers ?? null,
+      });
       window.opener?.postMessage({ type: "image-canvas-version-saved", postId, platform }, window.location.origin);
       window.opener?.focus();
       window.close();
     } catch (err) {
       setSaving(false);
-      notifications.show({
+      notify.error({
         title: "Could not save this as a new version",
         message: err instanceof ApiError ? err.message : "Please try again.",
-        color: "red",
       });
     }
   }
 
+  const tabs = (
+    <PanelTabs
+      value={tab}
+      onChange={setTab}
+      layersCount={initialLayers.length}
+      layersAvailable={hasLayers}
+      aiIcon={IconWand}
+      layersIcon={IconStack2}
+    />
+  );
+
   return (
-    <Box h="100vh" style={{ display: "flex", flexDirection: "column" }}>
-      <Group justify="space-between" px="lg" py="sm" style={{ borderBottom: "1px solid var(--border-default)" }}>
-        <div>
-          <Title order={4}>Edit image</Title>
-          <Text size="xs" c="dimmed">
-            Post #{postId}
-            {platform ? ` · ${platform}` : ""}
-            {versionNumber ? ` · version ${versionNumber}` : ""}
-          </Text>
-        </div>
-        <Button variant="subtle" color="gray" leftSection={<IconX size={16} />} onClick={() => window.close()}>
-          Close window
-        </Button>
-      </Group>
-
-      <Tabs defaultValue="ai" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-        <Tabs.List px="lg">
-          <Tabs.Tab value="ai" leftSection={<IconWand size={14} />}>
-            AI Edit
-          </Tabs.Tab>
-          <Tabs.Tab value="layers" leftSection={<IconStack2 size={14} />} disabled={!hasLayers}>
-            Layers {!hasLayers && "(unavailable for this image)"}
-          </Tabs.Tab>
-        </Tabs.List>
-
-        <Tabs.Panel value="ai" style={{ flex: 1, minHeight: 0 }}>
-          <ImageInpaintEditor
+    <>
+      <div className="ui-cv-host" hidden={tab !== "ai"}>
+        <ImageInpaintEditor
+          token={token}
+          postId={postId}
+          initialImageUrl={fullImageUrl}
+          initialImageLink={imageLink}
+          meta={meta}
+          versionNumber={versionNumber}
+          active={tab === "ai" && !pendingResult && !confirmClose}
+          tabs={tabs}
+          layersAvailable={hasLayers}
+          onOpenLayers={() => setTab("layers")}
+          saving={saving}
+          onApply={postAIResult}
+          onClose={requestClose}
+        />
+      </div>
+      {hasLayers && (
+        <div className="ui-cv-host" hidden={tab !== "layers"}>
+          <LayerEditor
             token={token}
             postId={postId}
-            initialImageUrl={imageUrl.startsWith("http") ? imageUrl : api.imageUrl(imageUrl)}
-            initialImageLink={imageLink}
-            onApply={postAIResult}
-            onClose={() => window.close()}
+            backgroundImageLink={backgroundImageLink}
+            backgroundImageUrl={api.imageUrl(`/content/images/${backgroundImageLink}`)}
+            initialLayers={initialLayers}
+            compareImageUrl={fullImageUrl}
+            meta={meta}
+            versionNumber={versionNumber}
+            active={tab === "layers" && !pendingResult && !confirmClose}
+            tabs={tabs}
+            saving={saving}
+            onApply={postLayersResult}
+            onClose={requestClose}
           />
-        </Tabs.Panel>
+        </div>
+      )}
 
-        <Tabs.Panel value="layers" style={{ flex: 1, minHeight: 0 }}>
-          {hasLayers && (
-            <LayerEditor
-              token={token}
-              postId={postId}
-              backgroundImageLink={backgroundImageLink}
-              backgroundImageUrl={api.imageUrl(`/content/images/${backgroundImageLink}`)}
-              initialLayers={initialLayers}
-              onApply={postLayersResult}
-              onClose={() => window.close()}
-            />
-          )}
-        </Tabs.Panel>
-      </Tabs>
+      <ConfirmDialog
+        opened={!!pendingResult}
+        title="Save as a new version?"
+        confirmLabel="Yes, save as new version"
+        loading={saving}
+        onClose={() => !saving && setPendingResult(null)}
+        onConfirm={confirmSave}
+      >
+        The edited image becomes a new version. Version {versionNumber} stays exactly as it is.
+      </ConfirmDialog>
 
-      <Modal opened={!!pendingResult} onClose={cancelSave} title="Save as a new version?" centered>
-        <Text size="sm" mb="lg">
-          Do you want to save this edited image as a new version? Version {versionNumber} stays exactly
-          as it is either way.
-        </Text>
-        <Group justify="flex-end">
-          <Button variant="default" onClick={cancelSave} disabled={saving}>
-            No
-          </Button>
-          <Button onClick={confirmSave} loading={saving}>
-            Yes, save as new version
-          </Button>
-        </Group>
-      </Modal>
-    </Box>
+      <ConfirmDialog
+        opened={confirmClose}
+        title="Close without saving?"
+        confirmLabel="Close without saving"
+        danger
+        onClose={() => setConfirmClose(false)}
+        onConfirm={() => window.close()}
+      >
+        Your edits to this image haven't been saved as a version yet. They'll be lost.
+      </ConfirmDialog>
+    </>
   );
 }

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Modal, Stack, Text, Select, NumberInput, Group, Button } from "@mantine/core";
 import { IconSparkles } from "@tabler/icons-react";
-import { notifications } from "@mantine/notifications";
+import { notify } from "../lib/notify";
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
 import { ApiError } from "../api";
@@ -70,13 +70,10 @@ export default function GenerateContentModal({ topicIds, opened, onClose, onGene
     if (jobs.length === 0) return;
 
     const notifId = `content-images-${Date.now()}`;
-    notifications.show({
+    notify.loading({
       id: notifId,
       title: "Generating images...",
       message: `0 of ${jobs.length} done. Feel free to keep working - this runs in the background.`,
-      loading: true,
-      autoClose: false,
-      withCloseButton: false,
     });
 
     let done = 0;
@@ -88,18 +85,16 @@ export default function GenerateContentModal({ topicIds, opened, onClose, onGene
       } catch {
         failed++;
       }
-      notifications.update({
+      notify.update({
         id: notifId,
-        loading: true,
         message: `${done + failed} of ${jobs.length} done${failed ? ` (${failed} failed)` : ""}.`,
       });
     }
 
-    notifications.update({
+    notify.update({
       id: notifId,
-      loading: false,
+      tone: done === 0 ? "danger" : failed > 0 ? "warning" : "success",
       autoClose: failed > 0 ? false : 6000,
-      color: done === 0 ? "red" : failed > 0 ? "yellow" : "green",
       title: done > 0 ? "Images ready" : "Image generation failed",
       message: (
         <Stack gap={8}>
@@ -129,15 +124,12 @@ export default function GenerateContentModal({ topicIds, opened, onClose, onGene
     onClose();
 
     const notifId = `content-generate-${Date.now()}`;
-    notifications.show({
+    notify.loading({
       id: notifId,
       title: "Generating content...",
       message: `Writing ${count} post${count === 1 ? "" : "s"} for ${platform} (${requestedVersions} version${
         requestedVersions === 1 ? "" : "s"
       } each). Feel free to keep working - this runs in the background.`,
-      loading: true,
-      autoClose: false,
-      withCloseButton: false,
     });
 
     api
@@ -146,11 +138,10 @@ export default function GenerateContentModal({ topicIds, opened, onClose, onGene
         const okCount = results.filter((r) => r.ok).length;
         const failCount = results.length - okCount;
 
-        notifications.update({
+        notify.update({
           id: notifId,
-          loading: false,
+          tone: okCount === 0 ? "danger" : failCount > 0 ? "warning" : "success",
           autoClose: failCount > 0 ? false : 6000,
-          color: okCount === 0 ? "red" : failCount > 0 ? "yellow" : "green",
           title: okCount > 0 ? "Content ready" : "Content generation failed",
           message: (
             <Stack gap={8}>
@@ -173,11 +164,10 @@ export default function GenerateContentModal({ topicIds, opened, onClose, onGene
         generateImagesInBackground(results);
       })
       .catch((err) => {
-        notifications.update({
+        notify.update({
           id: notifId,
-          loading: false,
+          tone: "danger",
           autoClose: false,
-          color: "red",
           title: "Could not reach the Content Agent",
           message: err instanceof ApiError ? err.message : "Please try again.",
         });

@@ -16,7 +16,7 @@ import {
   Skeleton,
   Box,
 } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
+import { notify } from "../lib/notify";
 import { IconUpload, IconFile, IconDatabase } from "@tabler/icons-react";
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
@@ -41,10 +41,9 @@ export default function Sources() {
       const list = await api.listSources(industry);
       setSources(list);
     } catch (err) {
-      notifications.show({
+      notify.error({
         title: "Could not load sources",
         message: err instanceof ApiError ? err.message : "Failed to load sources.",
-        color: "red",
       });
     } finally {
       setLoading(false);
@@ -59,38 +58,34 @@ export default function Sources() {
   async function handleUpload(e: FormEvent) {
     e.preventDefault();
     if (!token || !file) {
-      notifications.show({
+      notify.warning({
         title: "No file selected",
         message: "Please choose a file to upload.",
-        color: "yellow",
       });
       return;
     }
     if (!category.trim()) {
-      notifications.show({
+      notify.warning({
         title: "Category required",
         message: "Please enter a category for this source.",
-        color: "yellow",
       });
       return;
     }
     setUploading(true);
     try {
       await api.uploadSource(token, industry, file, category.trim(), note || undefined);
-      notifications.show({
+      notify.success({
         title: "Source uploaded",
         message: file.name,
-        color: "green",
       });
       setFile(null);
       setCategory("");
       setNote("");
       await refresh();
     } catch (err) {
-      notifications.show({
+      notify.error({
         title: "Upload failed",
         message: err instanceof ApiError ? err.message : "Upload failed.",
-        color: "red",
       });
     } finally {
       setUploading(false);

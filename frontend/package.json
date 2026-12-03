@@ -7,11 +7,14 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "check:colors": "node scripts/check-colors.mjs",
+    "check:mantine": "node scripts/check-mantine-props.mjs",
     "preview": "vite preview",
     "ui-audit:before": "node scripts/ui-audit-screenshot.mjs before",
     "ui-audit:after": "node scripts/ui-audit-screenshot.mjs after"
   },
   "dependencies": {
+    "@fontsource/outfit": "^5.3.0",
     "@mantine/core": "^9.8.2",
     "@mantine/dates": "^9.8.2",
     "@mantine/form": "^9.8.2",

@@ -1,43 +1,25 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import {
-  Title,
-  Text,
-  Group,
-  Stack,
-  SimpleGrid,
-  Card,
-  Badge,
-  Skeleton,
-  Tabs,
-  Box,
-  Button,
-  CopyButton,
-  ActionIcon,
-  Tooltip,
-  Divider,
-  Switch,
-  SegmentedControl,
-  Popover,
-  VisuallyHidden,
-  Paper,
-  Spoiler,
-  List,
-} from "@mantine/core";
-import { notifications } from "@mantine/notifications";
+import { Button, Menu, SegmentedControl, Switch, Tabs, Tooltip } from "@mantine/core";
+import { notify } from "../lib/notify";
 import {
   IconArrowLeft,
-  IconCheck,
-  IconCopy,
-  IconCircleCheck,
-  IconRefresh,
-  IconEdit,
-  IconWand,
-  IconPhoto,
-  IconTrash,
-  IconTag,
-  IconLayoutGrid,
   IconBan,
+  IconBrandLinkedin,
+  IconCircleCheck,
+  IconDeviceDesktop,
+  IconDeviceMobile,
+  IconDots,
+  IconEdit,
+  IconFileText,
+  IconHourglassHigh,
+  IconMoodEmpty,
+  IconPhoto,
+  IconRefresh,
+  IconTrash,
+  IconWand,
+  IconWorld,
+  type Icon,
 } from "@tabler/icons-react";
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
@@ -45,8 +27,18 @@ import { ApiError } from "../api";
 import LinkedInPostPreview, { splitCaptionAndLink, hookFits } from "../components/LinkedInPostPreview";
 import ImageLightbox from "../components/ImageLightbox";
 import EditVersionModal from "../components/EditVersionModal";
-import { NeedsAttention } from "../components/NeedsAttention";
-import { CONTENT_STATUS_COLOR, CHOSEN_BADGE_COLOR, hookFitsColor } from "../lib/statusColors";
+import { hookStatusValue, versionStatusValue } from "../lib/status";
+import { formatTime } from "../lib/format";
+import { PageBody, PageHeader } from "../components/ui/PageHeader";
+import { FreshnessIndicator } from "../components/ui/FreshnessIndicator";
+import { StatusChip } from "../components/ui/StatusChip";
+import { Notice } from "../components/ui/Notice";
+import { EmptyPanel } from "../components/ui/EmptyPanel";
+import { IconButton } from "../components/ui/IconButton";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog";
+import { Disclosure } from "../components/ui/Disclosure";
+import { Chip } from "../components/ui/Chip";
+import { CopyCaptionButton } from "../components/ui/CopyCaptionButton";
 
 const FALLBACK_CONFIG: api.ContentConfig = {
   fold_desktop_chars: 200,
@@ -83,7 +75,13 @@ function graphicText(g: api.Graphic): string[] {
   return lines;
 }
 
-function GraphicAndVisualDirection({
+const PLATFORM_ICON: Record<string, Icon> = {
+  LinkedIn: IconBrandLinkedin,
+};
+
+// What the generated image should contain: layout, the text on it, and the
+// visual direction. Collapsed by default.
+function ImageContent({
   layout,
   graphic,
   visualDirection,
@@ -98,51 +96,34 @@ function GraphicAndVisualDirection({
   if (!layout && lines.length === 0 && !hasVisualDirection) return null;
 
   return (
-    <Box mt={8}>
-      <Spoiler maxHeight={0} showLabel="Show image content" hideLabel="Hide">
-        <Stack gap={6}>
-          {layout && (
-            <Badge size="xs" variant="light" color="gray" leftSection={<IconLayoutGrid size={12} />}>
-              {LAYOUT_LABELS[layout] ?? layout}
-            </Badge>
+    <Disclosure title="Image content" meta={layout ? <Chip>{LAYOUT_LABELS[layout] ?? layout}</Chip> : undefined}>
+      {lines.length > 0 && (
+        <div>
+          <h4>Text on the image</h4>
+          <ul>
+            {lines.map((line, i) => (
+              <li key={i}>{line}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {hasVisualDirection && (
+        <div>
+          <h4>What the image should show</h4>
+          {visualDirection.eye_catcher_needed && visualDirection.eye_catcher_text && (
+            <p>
+              Eye-catcher: <strong>{visualDirection.eye_catcher_text}</strong>
+            </p>
           )}
-
-          {lines.length > 0 && (
-            <List size="xs" spacing={2}>
-              {lines.map((line, i) => (
-                <List.Item key={i}>{line}</List.Item>
-              ))}
-            </List>
+          {visualDirection.primary_visual && <p>Picture: {visualDirection.primary_visual}</p>}
+          {visualDirection.avoid?.length > 0 && (
+            <p>
+              <IconBan size={12} stroke={1.75} aria-hidden="true" /> Avoid: {visualDirection.avoid.join("; ")}
+            </p>
           )}
-
-          {hasVisualDirection && (
-            <Stack gap={2} mt={4}>
-              <Text size="xs" fw={600} c="dimmed">
-                What the image should show
-              </Text>
-              {visualDirection.eye_catcher_needed && visualDirection.eye_catcher_text && (
-                <Badge size="xs" variant="outline" color="violet" leftSection={<IconTag size={10} />} w="fit-content">
-                  {visualDirection.eye_catcher_text}
-                </Badge>
-              )}
-              {visualDirection.primary_visual && (
-                <Text size="xs" c="dimmed">
-                  Picture: {visualDirection.primary_visual}
-                </Text>
-              )}
-              {visualDirection.avoid?.length > 0 && (
-                <Group gap={4} wrap="wrap">
-                  <IconBan size={12} style={{ opacity: 0.6 }} />
-                  <Text size="xs" c="dimmed">
-                    Avoid: {visualDirection.avoid.join("; ")}
-                  </Text>
-                </Group>
-              )}
-            </Stack>
-          )}
-        </Stack>
-      </Spoiler>
-    </Box>
+        </div>
+      )}
+    </Disclosure>
   );
 }
 
@@ -161,7 +142,11 @@ export default function ContentPostDetail() {
   const [regenerating, setRegenerating] = useState<number | null>(null);
   const [generatingImage, setGeneratingImage] = useState<number | null>(null);
   const [deletingVersion, setDeletingVersion] = useState<number | null>(null);
-  const [confirmDeleteVersion, setConfirmDeleteVersion] = useState<number | null>(null);
+  const [confirmDeleteVersion, setConfirmDeleteVersion] = useState<{ platform: string; versionNumber: number } | null>(
+    null,
+  );
+  const [confirmRevoke, setConfirmRevoke] = useState<{ platform: string; versionNumber: number } | null>(null);
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [liveMessage, setLiveMessage] = useState("");
 
   const [device, setDevice] = useState<"desktop" | "mobile">("desktop");
@@ -172,7 +157,7 @@ export default function ContentPostDetail() {
     null,
   );
 
-  const cardRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const cardRefs = useRef<Record<number, HTMLElement | null>>({});
   const foldChars = device === "desktop" ? config.fold_desktop_chars : config.fold_mobile_chars;
 
   function load(silent = false) {
@@ -182,6 +167,7 @@ export default function ContentPostDetail() {
       .getContentPost(Number(postId))
       .then((post) => {
         setDetail(post);
+        setUpdatedAt(new Date());
         setActiveTab((prev) => prev ?? post.platforms[0]?.platform ?? null);
         if (!silent) {
           const count = post.platforms[0]?.versions.length ?? 0;
@@ -190,10 +176,9 @@ export default function ContentPostDetail() {
       })
       .catch((err) => {
         if (!silent) {
-          notifications.show({
+          notify.error({
             title: "Could not open post",
             message: err instanceof ApiError ? err.message : "Failed to load this post.",
-            color: "red",
           });
         }
       })
@@ -220,10 +205,9 @@ export default function ContentPostDetail() {
       if (e.data?.type !== "image-canvas-version-saved" || e.data.postId !== Number(postId)) return;
       setEditingVersion(null);
       load();
-      notifications.show({
+      notify.success({
         title: "New version saved",
         message: "Your canvas edit was saved as a new version.",
-        color: "green",
       });
     }
     window.addEventListener("message", handleMessage);
@@ -241,16 +225,14 @@ export default function ContentPostDetail() {
       const updated = await api.requestApproval(token, detail.id, platform, versionNumber);
       setDetail(updated);
       setLiveMessage(`Version ${versionNumber} submitted for approval.`);
-      notifications.show({
+      notify.info({
         title: "Submitted for approval",
         message: `Version ${versionNumber} is now awaiting review by Marketing Head/Admin.`,
-        color: "violet",
       });
     } catch (err) {
-      notifications.show({
+      notify.error({
         title: "Could not submit this version for approval",
         message: err instanceof ApiError ? err.message : "Please try again.",
-        color: "red",
       });
     } finally {
       setChoosing(null);
@@ -266,16 +248,15 @@ export default function ContentPostDetail() {
       const updated = await api.chooseVersion(token, detail.id, platform, versionNumber);
       setDetail(updated);
       setLiveMessage(`Version ${versionNumber} un-chosen.`);
-      notifications.show({
+      setConfirmRevoke(null);
+      notify.neutral({
         title: "Version un-chosen",
         message: `Version ${versionNumber} is no longer approved - removed from Approved Content.`,
-        color: "gray",
       });
     } catch (err) {
-      notifications.show({
+      notify.error({
         title: "Could not un-choose this version",
         message: err instanceof ApiError ? err.message : "Please try again.",
-        color: "red",
       });
     } finally {
       setChoosing(null);
@@ -290,33 +271,28 @@ export default function ContentPostDetail() {
     if (!token || !detail) return;
     setRegenerating(versionNumber);
     const notifId = `regenerate-${Date.now()}`;
-    notifications.show({
+    notify.loading({
       id: notifId,
       title: "Generating a new version...",
       message: "Feel free to keep working - this runs in the background.",
-      loading: true,
-      autoClose: false,
-      withCloseButton: false,
     });
     try {
       const updated = await api.regenerateVersion(token, detail.id, platform, versionNumber);
       setDetail(updated);
       const newest = updated.platforms.find((p) => p.platform === platform)?.versions.at(-1);
       setLiveMessage(`New version ${newest?.version_number ?? ""} generated.`);
-      notifications.update({
+      notify.update({
         id: notifId,
-        loading: false,
+        tone: "success",
         autoClose: 6000,
-        color: "green",
         title: "New version generated",
         message: `Added as version ${newest?.version_number ?? "?"} - the original was kept.`,
       });
     } catch (err) {
-      notifications.update({
+      notify.update({
         id: notifId,
-        loading: false,
+        tone: "danger",
         autoClose: false,
-        color: "red",
         title: "Could not regenerate",
         message: err instanceof ApiError ? err.message : "Please try again.",
       });
@@ -329,32 +305,27 @@ export default function ContentPostDetail() {
     if (!token || !detail) return;
     setGeneratingImage(versionNumber);
     const notifId = `generate-image-${Date.now()}`;
-    notifications.show({
+    notify.loading({
       id: notifId,
       title: "Generating image...",
       message: "Feel free to keep working - this runs in the background.",
-      loading: true,
-      autoClose: false,
-      withCloseButton: false,
     });
     try {
       const updated = await api.generateImage(token, detail.id, platform, versionNumber);
       setDetail(updated);
       setLiveMessage(`Image generated for version ${versionNumber}.`);
-      notifications.update({
+      notify.update({
         id: notifId,
-        loading: false,
+        tone: "success",
         autoClose: 6000,
-        color: "green",
         title: "Image generated",
         message: `Version ${versionNumber} now has an image.`,
       });
     } catch (err) {
-      notifications.update({
+      notify.update({
         id: notifId,
-        loading: false,
+        tone: "danger",
         autoClose: false,
-        color: "red",
         title: "Could not generate an image",
         message: err instanceof ApiError ? err.message : "Please try again.",
       });
@@ -377,15 +348,12 @@ export default function ContentPostDetail() {
     setEditingVersion(null);
 
     const notifId = `edit-manual-${Date.now()}`;
-    notifications.show({
+    notify.loading({
       id: notifId,
       title: "Saving your edit...",
       message: regenerateImage
         ? "Applying your changes and generating a new image. Feel free to keep working."
         : "Applying your changes. Feel free to keep working.",
-      loading: true,
-      autoClose: false,
-      withCloseButton: false,
     });
 
     api
@@ -402,78 +370,53 @@ export default function ContentPostDetail() {
         setDetail(updated);
         const newest = updated.platforms.find((p) => p.platform === platform)?.versions.at(-1);
         setLiveMessage(`New version ${newest?.version_number ?? ""} created from your edit.`);
-        notifications.update({
+        notify.update({
           id: notifId,
-          loading: false,
+          tone: "success",
           autoClose: 6000,
-          color: "green",
           title: "Edit saved",
           message: `Added as version ${newest?.version_number ?? "?"}.`,
         });
       })
       .catch((err) => {
-        notifications.update({
+        notify.update({
           id: notifId,
-          loading: false,
+          tone: "danger",
           autoClose: false,
-          color: "red",
           title: "Could not save this edit",
           message: err instanceof ApiError ? err.message : "Please try again.",
         });
       });
   }
 
-  function handleAIEdit(
-    changeRequest: string,
-    regenerateImage: boolean,
-    stagedImageLink: api.StagedImage | null,
-  ) {
+  // Hashtag-only change kept on the same version (no new version, image stays).
+  function handleSaveHashtags(hashtags: string[]) {
     if (!token || !detail || !editingVersion) return;
     const { platform, version } = editingVersion;
     setEditingVersion(null);
 
-    const notifId = `edit-ai-${Date.now()}`;
-    notifications.show({
-      id: notifId,
-      title: "Edit Agent is working...",
-      message: regenerateImage
-        ? "Rewriting this version and generating a new image. Feel free to keep working."
-        : "Rewriting this version. Feel free to keep working.",
-      loading: true,
-      autoClose: false,
-      withCloseButton: false,
-    });
+    const notifId = `edit-hashtags-${Date.now()}`;
+    notify.loading({ id: notifId, title: "Saving hashtags...", message: `Updating version ${version.version_number}.` });
 
     api
-      .editVersionAI(
-        token,
-        detail.id,
-        platform,
-        version.version_number,
-        changeRequest,
-        regenerateImage,
-        stagedImageLink,
-      )
+      .updateVersionHashtags(token, detail.id, platform, version.version_number, hashtags)
       .then((updated) => {
         setDetail(updated);
-        const newest = updated.platforms.find((p) => p.platform === platform)?.versions.at(-1);
-        setLiveMessage(`New version ${newest?.version_number ?? ""} created by the Edit Agent.`);
-        notifications.update({
+        setLiveMessage(`Version ${version.version_number} hashtags updated.`);
+        notify.update({
           id: notifId,
-          loading: false,
-          autoClose: 6000,
-          color: "green",
-          title: "Edit applied",
-          message: `Added as version ${newest?.version_number ?? "?"}.`,
+          tone: "success",
+          autoClose: 5000,
+          title: "Hashtags saved",
+          message: `Version ${version.version_number} updated. Its image is unchanged.`,
         });
       })
       .catch((err) => {
-        notifications.update({
+        notify.update({
           id: notifId,
-          loading: false,
+          tone: "danger",
           autoClose: false,
-          color: "red",
-          title: "Could not apply this edit",
+          title: "Could not save the hashtags",
           message: err instanceof ApiError ? err.message : "Please try again.",
         });
       });
@@ -486,17 +429,15 @@ export default function ContentPostDetail() {
       const updated = await api.deleteVersion(token, detail.id, platform, versionNumber);
       setDetail(updated);
       setLiveMessage(`Version ${versionNumber} deleted.`);
-      notifications.show({
+      notify.neutral({
         title: "Version deleted",
         message: `Version ${versionNumber} was removed.`,
-        color: "gray",
       });
       setConfirmDeleteVersion(null);
     } catch (err) {
-      notifications.show({
+      notify.error({
         title: "Could not delete this version",
         message: err instanceof ApiError ? err.message : "Please try again.",
-        color: "red",
       });
     } finally {
       setDeletingVersion(null);
@@ -512,114 +453,182 @@ export default function ContentPostDetail() {
     });
   }
 
+  // Turning Compare on opens every version of the platform, so the highlighted
+  // hook and closing line are visible without clicking "see more" on each.
+  function handleCompareChange(on: boolean) {
+    setCompareMode(on);
+    if (on && detail) {
+      const pp = detail.platforms.find((p) => p.platform === activeTab) ?? detail.platforms[0];
+      if (pp) setExpanded(new Set(pp.versions.map((v) => v.version_number)));
+    }
+  }
+
   function focusCard(versionNumbers: number[], currentIndex: number, delta: number) {
     const nextIndex = Math.max(0, Math.min(versionNumbers.length - 1, currentIndex + delta));
     cardRefs.current[versionNumbers[nextIndex]]?.focus();
   }
 
-  return (
-    <Stack gap="lg" maw={1200} mx="auto">
-      <VisuallyHidden component="div" aria-live="polite">
-        {liveMessage}
-      </VisuallyHidden>
+  let body;
+  if (loading) {
+    body = (
+      <div className="ui-version-grid" data-count={3} aria-busy="true" aria-label="Versions (loading)">
+        {Array.from({ length: 3 }).map((_, i) => (
+          <VersionCardSkeleton key={i} />
+        ))}
+      </div>
+    );
+  } else if (!detail) {
+    body = (
+      <EmptyPanel
+        card
+        icon={IconMoodEmpty}
+        title="This post doesn't exist or was deleted."
+        action={
+          <Button
+            variant="default"
+            leftSection={<IconArrowLeft size={16} stroke={1.75} aria-hidden="true" />}
+            onClick={() => navigate("/content")}
+          >
+            Back to Content
+          </Button>
+        }
+      />
+    );
+  } else if (detail.platforms.length === 0) {
+    body = <EmptyPanel card icon={IconFileText} title="This post has no versions yet." />;
+  } else {
+    body = (
+      <Tabs value={activeTab} onChange={setActiveTab}>
+        <div className="ui-view-bar">
+          <Tabs.List className="ui-view-bar-tabs">
+            {detail.platforms.map((pp) => {
+              const PlatformIcon = PLATFORM_ICON[pp.platform] ?? IconWorld;
+              return (
+                <Tabs.Tab
+                  key={pp.platform}
+                  value={pp.platform}
+                  leftSection={<PlatformIcon size={18} stroke={1.75} aria-hidden="true" />}
+                >
+                  <span className="ui-view-tab-label">
+                    {pp.platform}
+                    <StatusChip kind="post" value={pp.status} withIcon={false} />
+                    <span className="ui-view-tab-count">
+                      {pp.versions.length} {pp.versions.length === 1 ? "version" : "versions"}
+                    </span>
+                  </span>
+                </Tabs.Tab>
+              );
+            })}
+          </Tabs.List>
 
-      <Group gap={8}>
-        <ActionIcon variant="subtle" color="gray" onClick={() => navigate("/content")} aria-label="Back to Content">
-          <IconArrowLeft size={18} />
-        </ActionIcon>
-        <Box>
-          <Title order={3}>{detail?.topic_name ?? "Review versions"}</Title>
-          {detail?.topic_caption && (
-            <Text size="xs" c="dimmed">
-              {detail.topic_caption}
-            </Text>
-          )}
-        </Box>
-      </Group>
-
-      {loading ? (
-        <SimpleGrid cols={{ base: 1, md: 3 }} spacing="md">
-          {Array.from({ length: 3 }).map((_, i) => (
-            <Skeleton key={i} height={420} radius="md" />
-          ))}
-        </SimpleGrid>
-      ) : detail ? (
-        <Stack gap="md">
-          <Paper withBorder radius="md" p="lg">
-            <Group justify="space-between" wrap="wrap">
+          <div className="ui-view-bar-controls">
+            <div className="ui-view-control" role="group" aria-label="Preview width">
+              <span className="ui-view-control-label" aria-hidden="true">
+                Preview
+              </span>
               <SegmentedControl
-                size="xs"
                 value={device}
                 onChange={(v) => setDevice(v as "desktop" | "mobile")}
                 data={[
-                  { label: "Desktop", value: "desktop" },
-                  { label: "Mobile", value: "mobile" },
+                  {
+                    value: "desktop",
+                    label: (
+                      <span className="ui-segment-label">
+                        <IconDeviceDesktop size={16} stroke={1.75} aria-hidden="true" />
+                        Desktop
+                      </span>
+                    ),
+                  },
+                  {
+                    value: "mobile",
+                    label: (
+                      <span className="ui-segment-label">
+                        <IconDeviceMobile size={16} stroke={1.75} aria-hidden="true" />
+                        Mobile
+                      </span>
+                    ),
+                  },
                 ]}
               />
-              <Switch
-                size="sm"
-                label="Compare"
-                checked={compareMode}
-                onChange={(e) => setCompareMode(e.currentTarget.checked)}
-              />
-            </Group>
-          </Paper>
+              <span className="ui-view-fold">"see more" after {foldChars} characters</span>
+            </div>
+            <span className="ui-view-bar-sep" aria-hidden="true" />
+            <Tooltip label="Opens every version and highlights its opening hook and closing line" multiline w={240}>
+              <span>
+                <Switch
+                  label="Compare"
+                  checked={compareMode}
+                  onChange={(e) => handleCompareChange(e.currentTarget.checked)}
+                />
+              </span>
+            </Tooltip>
+          </div>
+        </div>
 
-          <Tabs value={activeTab} onChange={setActiveTab}>
-            <Tabs.List>
-              {detail.platforms.map((pp) => (
-                <Tabs.Tab key={pp.platform} value={pp.platform}>
-                  <Group gap={6}>
-                    {pp.platform}
-                    <Badge size="xs" color={CONTENT_STATUS_COLOR[pp.status] ?? "gray"} variant="light">
-                      {pp.status}
-                    </Badge>
-                  </Group>
-                </Tabs.Tab>
-              ))}
-            </Tabs.List>
+        {detail.platforms.map((pp) => {
+          const versionNumbers = pp.versions.map((v) => v.version_number);
+          return (
+            <Tabs.Panel key={pp.platform} value={pp.platform} pt={14}>
+              {pp.versions.length === 0 ? (
+                <EmptyPanel card icon={IconFileText} title="This post has no versions yet." />
+              ) : (
+                <div className="ui-version-grid" data-count={Math.min(pp.versions.length, 3)}>
+                  {pp.versions.map((v, idx) => (
+                    <VersionCard
+                      key={v.version_number}
+                      version={v}
+                      foldChars={foldChars}
+                      compareMode={compareMode}
+                      isExpanded={expanded.has(v.version_number)}
+                      onToggleExpand={() => toggleExpand(v.version_number)}
+                      choosing={choosing === v.version_number}
+                      regenerating={regenerating === v.version_number}
+                      generatingImage={generatingImage === v.version_number}
+                      deleting={deletingVersion === v.version_number}
+                      canDelete={pp.versions.length > 1}
+                      canReview={canReview}
+                      onChoose={() => handleRequestApproval(pp.platform, v.version_number)}
+                      onRevoke={() => setConfirmRevoke({ platform: pp.platform, versionNumber: v.version_number })}
+                      onRegenerate={() => handleRegenerate(pp.platform, v.version_number)}
+                      onGenerateImage={() => handleGenerateImage(pp.platform, v.version_number)}
+                      onEdit={() => setEditingVersion({ platform: pp.platform, version: v })}
+                      onDelete={() => setConfirmDeleteVersion({ platform: pp.platform, versionNumber: v.version_number })}
+                      onImageClick={() => v.image_url && setLightboxImage(api.imageUrl(v.image_url))}
+                      cardRef={(el) => {
+                        cardRefs.current[v.version_number] = el;
+                      }}
+                      onArrowNav={(delta) => focusCard(versionNumbers, idx, delta)}
+                    />
+                  ))}
+                </div>
+              )}
+            </Tabs.Panel>
+          );
+        })}
+      </Tabs>
+    );
+  }
 
-            {detail.platforms.map((pp) => {
-              const versionNumbers = pp.versions.map((v) => v.version_number);
-              return (
-                <Tabs.Panel key={pp.platform} value={pp.platform} pt="md">
-                  <SimpleGrid cols={{ base: 1, md: pp.versions.length > 1 ? 3 : 1 }} spacing="md">
-                    {pp.versions.map((v, idx) => (
-                      <VersionCard
-                        key={v.version_number}
-                        version={v}
-                        foldChars={foldChars}
-                        compareMode={compareMode}
-                        isExpanded={expanded.has(v.version_number)}
-                        onToggleExpand={() => toggleExpand(v.version_number)}
-                        choosing={choosing === v.version_number}
-                        regenerating={regenerating === v.version_number}
-                        generatingImage={generatingImage === v.version_number}
-                        deleting={deletingVersion === v.version_number}
-                        canDelete={pp.versions.length > 1}
-                        confirmingDelete={confirmDeleteVersion === v.version_number}
-                        onConfirmDeleteChange={(open) => setConfirmDeleteVersion(open ? v.version_number : null)}
-                        canReview={canReview}
-                        onChoose={() => handleRequestApproval(pp.platform, v.version_number)}
-                        onRevoke={() => handleRevoke(pp.platform, v.version_number)}
-                        onRegenerate={() => handleRegenerate(pp.platform, v.version_number)}
-                        onGenerateImage={() => handleGenerateImage(pp.platform, v.version_number)}
-                        onEdit={() => setEditingVersion({ platform: pp.platform, version: v })}
-                        onDelete={() => handleDeleteVersion(pp.platform, v.version_number)}
-                        onImageClick={() => v.image_url && setLightboxImage(api.imageUrl(v.image_url))}
-                        cardRef={(el) => (cardRefs.current[v.version_number] = el)}
-                        onArrowNav={(delta) => focusCard(versionNumbers, idx, delta)}
-                      />
-                    ))}
-                  </SimpleGrid>
-                </Tabs.Panel>
-              );
-            })}
-          </Tabs>
-        </Stack>
-      ) : (
-        <Text c="dimmed">Post not found.</Text>
-      )}
+  return (
+    <>
+      <div className="sr-only" aria-live="polite">
+        {liveMessage}
+      </div>
+
+      <PageHeader
+        back={{ label: "Back to Content", onClick: () => navigate("/content") }}
+        icon={IconFileText}
+        eyebrow="Content"
+        title={detail?.topic_name ?? (loading ? "Loading post…" : "Review versions")}
+        description={detail?.topic_caption ?? undefined}
+        meta={
+          updatedAt ? (
+            <FreshnessIndicator state="fresh">Updated {formatTime(updatedAt, { seconds: true })}</FreshnessIndicator>
+          ) : undefined
+        }
+      />
+
+      <PageBody>{body}</PageBody>
 
       <ImageLightbox src={lightboxImage} onClose={() => setLightboxImage(null)} />
 
@@ -631,9 +640,35 @@ export default function ContentPostDetail() {
         postId={detail?.id ?? 0}
         platform={editingVersion?.platform}
         onManualSubmit={handleManualEdit}
-        onAISubmit={handleAIEdit}
+        onSaveInPlace={handleSaveHashtags}
       />
-    </Stack>
+
+      <ConfirmDialog
+        opened={confirmDeleteVersion !== null}
+        title="Delete version"
+        confirmLabel="Delete version"
+        danger
+        loading={deletingVersion !== null}
+        onClose={() => deletingVersion === null && setConfirmDeleteVersion(null)}
+        onConfirm={() =>
+          confirmDeleteVersion && handleDeleteVersion(confirmDeleteVersion.platform, confirmDeleteVersion.versionNumber)
+        }
+      >
+        Delete version {confirmDeleteVersion?.versionNumber}? This can't be undone.
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        opened={confirmRevoke !== null}
+        title="Un-choose version"
+        confirmLabel="Un-choose"
+        danger
+        loading={choosing !== null}
+        onClose={() => choosing === null && setConfirmRevoke(null)}
+        onConfirm={() => confirmRevoke && handleRevoke(confirmRevoke.platform, confirmRevoke.versionNumber)}
+      >
+        Un-choose version {confirmRevoke?.versionNumber}? It will be removed from Approved Content.
+      </ConfirmDialog>
+    </>
   );
 }
 
@@ -648,8 +683,6 @@ function VersionCard({
   generatingImage,
   deleting,
   canDelete,
-  confirmingDelete,
-  onConfirmDeleteChange,
   canReview,
   onChoose,
   onRevoke,
@@ -671,8 +704,6 @@ function VersionCard({
   generatingImage: boolean;
   deleting: boolean;
   canDelete: boolean;
-  confirmingDelete: boolean;
-  onConfirmDeleteChange: (open: boolean) => void;
   canReview: boolean;
   onChoose: () => void;
   onRevoke: () => void;
@@ -681,7 +712,7 @@ function VersionCard({
   onEdit: () => void;
   onDelete: () => void;
   onImageClick: () => void;
-  cardRef: (el: HTMLDivElement | null) => void;
+  cardRef: (el: HTMLElement | null) => void;
   onArrowNav: (delta: number) => void;
 }) {
   const { body, link } = splitCaptionAndLink(version.caption);
@@ -689,75 +720,107 @@ function VersionCard({
   const needsAttention =
     version.grounding_warning || version.validation_warnings.length > 0 || version.missing_info.length > 0;
   const fits = hookFits(body, foldChars);
+  const status = versionStatusValue(version);
+  const canChoose = !version.is_chosen && !version.pending_approval;
+  const busy = regenerating || generatingImage;
 
-  function handleKeyDown(e: React.KeyboardEvent) {
+  // Only when the card itself has focus, so Enter/arrows on a button inside keep their own meaning.
+  function handleKeyDown(e: KeyboardEvent<HTMLElement>) {
+    if (e.target !== e.currentTarget) return;
     if (e.key === "ArrowRight") {
       e.preventDefault();
       onArrowNav(1);
     } else if (e.key === "ArrowLeft") {
       e.preventDefault();
       onArrowNav(-1);
-    } else if (e.key === "Enter") {
+    } else if (e.key === "Enter" && canChoose && !choosing) {
       e.preventDefault();
       onChoose();
     }
   }
 
+  let primary;
+  if (version.is_chosen) {
+    primary = (
+      <Tooltip label={canReview ? "Click to un-choose" : "Approved - only Marketing Head/Admin can un-choose"}>
+        <Button
+          size="md"
+          className="ui-version-primary ui-version-chosen"
+          leftSection={<IconCircleCheck size={18} stroke={1.75} aria-hidden="true" />}
+          loading={choosing}
+          disabled={!canReview}
+          onClick={onRevoke}
+        >
+          Chosen
+        </Button>
+      </Tooltip>
+    );
+  } else if (version.pending_approval) {
+    primary = (
+      <Tooltip label="Waiting for a Marketing Head or Admin">
+        <span className="ui-version-primary">
+          <Button
+            size="md"
+            fullWidth
+            disabled
+            leftSection={<IconHourglassHigh size={18} stroke={1.75} aria-hidden="true" />}
+          >
+            Pending approval
+          </Button>
+        </span>
+      </Tooltip>
+    );
+  } else {
+    primary = (
+      <Button size="md" className="ui-version-primary" loading={choosing} onClick={onChoose}>
+        Choose this version
+      </Button>
+    );
+  }
+
   return (
-    <Card
-      withBorder
-      radius="md"
-      padding={0}
-      style={{ overflow: "hidden" }}
+    <article
       ref={cardRef}
+      className="ui-version-card"
+      data-status={status}
       tabIndex={0}
-      role="group"
-      aria-label={`Version ${version.version_number}${version.is_chosen ? ", chosen" : ""}`}
+      aria-label={`Version ${version.version_number}${version.is_chosen ? ", chosen" : version.pending_approval ? ", pending approval" : ""}`}
       onKeyDown={handleKeyDown}
-      styles={{ root: { outlineOffset: 2 } }}
     >
-      <Box
-        p="sm"
-        style={{
-          background: version.is_chosen ? "var(--mantine-color-green-light)" : "var(--mantine-color-gray-light)",
-        }}
-      >
-        <Group justify="space-between">
-          <Badge variant="default" size="sm" className="ui-tabular">
-            Version {version.version_number}
-          </Badge>
-          <Group gap={6}>
-            {version.is_chosen && (
-              <Badge color={CHOSEN_BADGE_COLOR} variant="filled" size="sm" leftSection={<IconCircleCheck size={12} />}>
-                Chosen
-              </Badge>
-            )}
-          </Group>
-        </Group>
-      </Box>
+      <div className="ui-version-card-head">
+        <h3 className="ui-version-card-title">Version {version.version_number}</h3>
+        {busy ? (
+          <StatusChip tone="info" label={regenerating ? "Regenerating…" : "Generating image…"} />
+        ) : (
+          <StatusChip kind="version" value={status} />
+        )}
+        <span className="ui-version-card-chars">{charCount.toLocaleString("en-IN")} characters</span>
+      </div>
 
-      {needsAttention && (
-        <Box p="md" pb={0}>
-          <NeedsAttention tone="warning" title="Needs a look">
-            <Stack gap={4}>
-              {version.grounding_warning && (
-                <Text size="xs">
-                  <strong>Unverified claim(s):</strong> these snippets weren't found in the source
-                  material: {version.unsupported_snippets.join("; ")}
-                </Text>
-              )}
-              {version.validation_warnings.map((w, i) => (
-                <Text size="xs" key={i}>
-                  {w}
-                </Text>
-              ))}
-              {version.missing_info.length > 0 && <Text size="xs">Needs: {version.missing_info.join(" ")}</Text>}
-            </Stack>
-          </NeedsAttention>
-        </Box>
-      )}
+      <div className="ui-version-card-body">
+        {needsAttention && (
+          <Notice
+            tone="warning"
+            title="Needs a look"
+            details={
+              <ul className="ui-notice-list">
+                {version.grounding_warning && (
+                  <li>
+                    <strong>Unverified claim(s):</strong> these snippets weren't found in the source material:{" "}
+                    {version.unsupported_snippets.join("; ")}
+                  </li>
+                )}
+                {version.validation_warnings.map((w, i) => (
+                  <li key={i}>{w}</li>
+                ))}
+                {version.missing_info.length > 0 && <li>Needs: {version.missing_info.join(" ")}</li>}
+              </ul>
+            }
+          >
+            {null}
+          </Notice>
+        )}
 
-      <Box p="md">
         <LinkedInPostPreview
           body={body}
           link={link}
@@ -771,142 +834,110 @@ function VersionCard({
           onImageClick={onImageClick}
         />
 
-        {version.image_brief && (
-          <Tooltip label={version.image_brief} multiline w={280}>
-            <Text size="xs" mt={4} fs="italic" lineClamp={1} style={{ cursor: "help" }}>
-              Image brief: {version.image_brief}
-            </Text>
-          </Tooltip>
+        <div className="ui-version-meta">
+          <StatusChip kind="hook" value={hookStatusValue(fits)} />
+          {version.image_brief && (
+            <Tooltip label={version.image_brief} multiline w={300}>
+              <p className="ui-version-brief" tabIndex={0}>
+                <strong>Image brief:</strong> {version.image_brief}
+              </p>
+            </Tooltip>
+          )}
+        </div>
+
+        <ImageContent layout={version.layout} graphic={version.graphic} visualDirection={version.visual_direction} />
+
+        {version.post_description && (
+          <p className="ui-version-angle">
+            <span className="ui-version-angle-label">About this version</span>
+            {version.post_description}
+          </p>
         )}
+      </div>
 
-        <GraphicAndVisualDirection
-          layout={version.layout}
-          graphic={version.graphic}
-          visualDirection={version.visual_direction}
-        />
-
-        <Group justify="space-between" mt={8}>
-          <Badge size="xs" color={hookFitsColor(fits)} variant="light">
-            {fits ? "Hook fits" : "Hook too long"}
-          </Badge>
-          <Text size="xs" fw={500} className="ui-tabular">
-            {charCount} chars
-          </Text>
-        </Group>
-
-        <Text size="xs" mt={8} style={{ whiteSpace: "normal" }}>
-          {version.post_description}
-        </Text>
-      </Box>
-
-      <Divider />
-
-      <Box p="sm">
-        <Group justify="space-between" wrap="wrap" gap={6}>
-          <Group gap={8}>
-            <Group gap={2}>
-              <CopyButton value={version.caption} timeout={1500}>
-                {({ copied, copy }) => (
-                  <Tooltip label={copied ? "Copied" : "Copy caption"}>
-                    <ActionIcon variant="subtle" color={copied ? "green" : "gray"} onClick={copy} aria-label="Copy caption">
-                      {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
-                    </ActionIcon>
-                  </Tooltip>
-                )}
-              </CopyButton>
-              <Tooltip label="Regenerate (adds a new version, keeps the others)">
-                <ActionIcon
-                  variant="subtle"
-                  color="violet"
-                  onClick={onRegenerate}
-                  loading={regenerating}
-                  aria-label="Regenerate"
-                >
-                  <IconRefresh size={16} />
-                </ActionIcon>
-              </Tooltip>
-              <Tooltip label={version.image_url ? "Regenerate image" : "Generate image"}>
-                <ActionIcon
-                  variant="subtle"
-                  color="violet"
-                  onClick={onGenerateImage}
-                  loading={generatingImage}
-                  aria-label="Generate image"
-                >
-                  <IconPhoto size={16} />
-                </ActionIcon>
-              </Tooltip>
-              <Tooltip label="Edit this version (adds a new version)">
-                <ActionIcon variant="subtle" color="violet" onClick={onEdit} aria-label="Edit">
-                  <IconEdit size={16} />
-                </ActionIcon>
-              </Tooltip>
-              <Tooltip label="Coming soon - the Enhance agent isn't built yet">
-                <ActionIcon variant="subtle" color="gray" disabled aria-label="Enhance (coming soon)">
-                  <IconWand size={16} />
-                </ActionIcon>
-              </Tooltip>
-            </Group>
-            <Divider orientation="vertical" />
-            <Popover opened={confirmingDelete} onChange={onConfirmDeleteChange} withArrow position="bottom-start">
-              <Popover.Target>
-                <Tooltip label={canDelete ? "Delete this version" : "Can't delete the only version"}>
-                  <ActionIcon
-                    variant="subtle"
-                    color="red"
-                    disabled={!canDelete}
-                    loading={deleting}
-                    onClick={() => onConfirmDeleteChange(true)}
-                    aria-label="Delete version"
-                  >
-                    <IconTrash size={16} />
-                  </ActionIcon>
-                </Tooltip>
-              </Popover.Target>
-              <Popover.Dropdown>
-                <Text size="sm" mb={8}>
-                  Delete version {version.version_number}? This can't be undone.
-                </Text>
-                <Group gap={6} justify="flex-end">
-                  <Button size="xs" variant="default" onClick={() => onConfirmDeleteChange(false)}>
-                    Cancel
-                  </Button>
-                  <Button size="xs" color="red" onClick={onDelete}>
-                    Delete
-                  </Button>
-                </Group>
-              </Popover.Dropdown>
-            </Popover>
-          </Group>
-          <Tooltip
-            label={
-              version.is_chosen
-                ? canReview
-                  ? "Click to un-choose"
-                  : "Approved - only Marketing Head/Admin can un-choose"
-                : version.pending_approval
-                  ? "Awaiting review by Marketing Head/Admin"
-                  : "Submit this version for approval"
-            }
+      <div className="ui-version-card-footer">
+        {primary}
+        <Tooltip label="Edit this version (adds a new version)">
+          <Button
+            size="md"
+            variant="default"
+            leftSection={<IconEdit size={18} stroke={1.75} aria-hidden="true" />}
+            onClick={onEdit}
           >
-            <Button
-              size="xs"
-              variant={version.is_chosen ? "light" : "filled"}
-              color={version.is_chosen ? "green" : "violet"}
-              loading={choosing}
-              disabled={version.pending_approval || (version.is_chosen && !canReview)}
-              onClick={version.is_chosen ? onRevoke : onChoose}
-              leftSection={version.is_chosen ? <IconCircleCheck size={14} /> : undefined}
+            Edit
+          </Button>
+        </Tooltip>
+        <CopyCaptionButton value={version.caption} />
+        <Menu position="bottom-end" width={260}>
+          <Menu.Target>
+            <IconButton label="More actions" noTooltip loading={busy || deleting}>
+              <IconDots size={18} stroke={1.75} aria-hidden="true" />
+            </IconButton>
+          </Menu.Target>
+          <Menu.Dropdown>
+            <Menu.Item
+              leftSection={<IconRefresh size={16} stroke={1.75} aria-hidden="true" />}
+              disabled={regenerating}
+              onClick={onRegenerate}
             >
-              {version.is_chosen
-                ? "Chosen"
-                : version.pending_approval
-                  ? "Pending approval..."
-                  : "Choose this version"}
-            </Button>
-          </Tooltip>
-        </Group>
-      </Box>
-    </Card>
+              {regenerating ? "Regenerating…" : "Regenerate"}
+              <span className="ui-menu-hint">Adds a new version, keeps this one</span>
+            </Menu.Item>
+            <Menu.Item
+              leftSection={<IconPhoto size={16} stroke={1.75} aria-hidden="true" />}
+              disabled={generatingImage}
+              onClick={onGenerateImage}
+            >
+              {generatingImage ? "Generating image…" : version.image_url ? "Regenerate image" : "Generate image"}
+            </Menu.Item>
+            <Menu.Item leftSection={<IconWand size={16} stroke={1.75} aria-hidden="true" />} disabled>
+              Enhance
+              <span className="ui-menu-hint">Coming soon</span>
+            </Menu.Item>
+            <Menu.Divider />
+            <Menu.Item
+              data-danger
+              leftSection={<IconTrash size={16} stroke={1.75} aria-hidden="true" />}
+              disabled={!canDelete}
+              onClick={onDelete}
+            >
+              Delete version
+              {!canDelete && <span className="ui-menu-hint">Can't delete the only version</span>}
+            </Menu.Item>
+          </Menu.Dropdown>
+        </Menu>
+      </div>
+    </article>
+  );
+}
+
+// Same shape as a VersionCard while the post loads.
+function VersionCardSkeleton() {
+  return (
+    <div className="ui-version-card" aria-hidden="true">
+      <div className="ui-version-card-head">
+        <span className="ui-sk ui-sk-text ui-version-card-title">Version 1</span>
+        <span className="ui-sk ui-sk-text">Pending approval</span>
+      </div>
+      <div className="ui-version-card-body">
+        <div className="ui-li-post">
+          <div className="ui-li-author">
+            <span className="ui-sk ui-avatar" />
+            <span className="ui-sk ui-sk-text">Dynatech Consultancy · Company page</span>
+          </div>
+          <p className="ui-li-body">
+            <span className="ui-sk ui-sk-text">
+              A first paragraph of the post that runs a couple of lines long before the fold, about this much text.
+            </span>
+          </p>
+          <span className="ui-sk ui-sk-block" />
+        </div>
+        <span className="ui-sk ui-sk-text">Hook fits · Image brief</span>
+      </div>
+      <div className="ui-version-card-footer">
+        <span className="ui-sk ui-sk-button ui-version-primary">Choose this version</span>
+        <span className="ui-sk ui-sk-button">Edit</span>
+      </div>
+    </div>
   );
 }

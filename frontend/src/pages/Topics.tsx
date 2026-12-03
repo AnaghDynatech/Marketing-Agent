@@ -27,7 +27,7 @@ import {
 } from "@mantine/core";
 import { DatePickerInput } from "@mantine/dates";
 import { useDebouncedValue, useDisclosure } from "@mantine/hooks";
-import { notifications } from "@mantine/notifications";
+import { notify } from "../lib/notify";
 import {
   IconSearch,
   IconExternalLink,
@@ -116,10 +116,9 @@ export default function Topics() {
       })
       .catch((err) => {
         if (cancelled) return;
-        notifications.show({
+        notify.error({
           title: "Could not load topics",
           message: err instanceof ApiError ? err.message : "Failed to load topics.",
-          color: "red",
         });
       })
       .finally(() => !cancelled && setLoading(false));

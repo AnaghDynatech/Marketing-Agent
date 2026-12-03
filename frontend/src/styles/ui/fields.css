@@ -1,0 +1,254 @@
+/* Fields and choice controls: Input (TextInput, PasswordInput, NumberInput, Textarea, Select,
+   TagsInput, DatePickerInput), InputWrapper labels, Combobox options, Checkbox, Switch, Slider,
+   SegmentedControl. Tokens only. Heights/font sizes are set by vars in theme.ts. */
+
+/* ---- Inputs: 40px, radius 10, hairline, hover strong border, focus blue + ring ---- */
+.ui-input {
+  --input-bg: var(--surface-raised);
+  --input-bd: var(--border-default);
+  --input-bd-focus: var(--border-focus);
+  --input-color: var(--text-primary);
+  --input-placeholder-color: var(--text-tertiary);
+  --input-section-color: var(--text-tertiary);
+  --input-disabled-bg: var(--surface-subtle);
+  --input-disabled-color: var(--text-tertiary);
+  box-shadow: var(--elevation-control);
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.ui-input:hover:not(:focus, :focus-within, :disabled, [data-disabled], [data-error]) {
+  --input-bd: var(--border-strong);
+}
+.ui-input:focus,
+.ui-input:focus-within {
+  --input-bd: var(--border-focus);
+  box-shadow: var(--focus-ring);
+  outline: none;
+}
+.ui-input[data-error] {
+  --input-bd: var(--status-danger-solid);
+  --input-color: var(--status-danger-text);
+}
+textarea.ui-input {
+  min-height: 72px;
+  line-height: 20px;
+}
+.ui-input-section {
+  color: var(--text-tertiary);
+}
+
+/* ---- Labels ---- */
+.ui-field-label {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+.ui-field-description {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-tertiary);
+}
+.ui-field-error {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--status-danger-text);
+}
+.ui-field-required {
+  color: var(--status-danger-solid);
+}
+
+/* ---- Select / TagsInput / DatePicker dropdown options ---- */
+.ui-combobox {
+  padding: 6px;
+}
+.ui-option {
+  min-height: 34px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+.ui-option:hover:not([data-combobox-disabled]),
+.ui-option[data-combobox-selected] {
+  background-color: var(--surface-field);
+  color: var(--text-primary);
+}
+.ui-option svg {
+  color: var(--action-primary);
+}
+.ui-tag-pill {
+  border-radius: 4px;
+  background-color: var(--surface-field);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+/* ---- Checkbox: 16px, accent fill ---- */
+.ui-checkbox-input {
+  border-color: var(--border-strong);
+  background-color: var(--surface-raised);
+}
+.ui-checkbox-input:checked,
+.ui-checkbox-input[data-indeterminate] {
+  background-color: var(--action-primary);
+  border-color: var(--action-primary);
+}
+.ui-checkbox-label {
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+/* ---- Switch: 36x20 track, grey off, blue gradient on, white thumb ---- */
+.ui-switch-track {
+  background-color: var(--surface-field-strong);
+  border-color: transparent;
+  cursor: pointer;
+  transition: background-color 0.2s ease;
+}
+.ui-switch-input:checked + .ui-switch-track {
+  background: var(--action-primary-gradient);
+  border-color: transparent;
+}
+.ui-switch-thumb {
+  background-color: var(--text-on-accent);
+  border: 0;
+  box-shadow: var(--elevation-control);
+}
+.ui-switch-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+/* ---- Slider ---- */
+.ui-slider-track::before {
+  background-color: var(--surface-field);
+}
+.ui-slider-thumb {
+  background-color: var(--surface-raised);
+  border-color: var(--action-primary);
+  box-shadow: var(--elevation-control);
+}
+.ui-slider-label {
+  background-color: var(--surface-brand);
+  color: var(--text-on-accent);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- SegmentedControl: grey track, white sliding thumb ---- */
+.ui-segmented {
+  --separator-color: transparent;
+  background-color: var(--surface-field);
+  padding: 3px;
+  border-radius: 10px;
+}
+.ui-segmented-indicator {
+  background-color: var(--surface-raised);
+  border-radius: 8px;
+  box-shadow: var(--elevation-control), var(--ring-hairline);
+}
+.ui-segmented-label {
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition: color 0.2s ease;
+}
+.ui-segmented-label:hover,
+.ui-segmented-label[data-active] {
+  color: var(--text-primary);
+}
+
+/* ---- Unit inside a field, after a hairline ("10 | topics") ---- */
+.ui-field-unit {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border-default);
+  color: var(--text-tertiary);
+  font-size: 13px;
+  line-height: 20px;
+  pointer-events: none;
+}
+
+/* ---- "optional" tag next to a label ---- */
+.ui-label-optional {
+  margin-left: 6px;
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+
+/* ---- Textarea with a live character count bottom-right ---- */
+.ui-counted {
+  position: relative;
+}
+.ui-counted textarea.ui-input {
+  min-height: 92px;
+  padding-bottom: 26px;
+}
+.ui-field-count {
+  position: absolute;
+  right: 12px;
+  bottom: 7px;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+/* ---- Switch with a label and a one-line hint ---- */
+.ui-switch-field .ui-switch-label {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--text-primary);
+}
+.ui-switch-hint {
+  margin-top: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+.ui-switch-field {
+  align-self: center;
+  padding-top: 18px;
+}
+@media (max-width: 780px) {
+  .ui-switch-field {
+    padding-top: 0;
+  }
+}
+
+/* ---- Form grid: 2 columns, 1 at <=780px; footer with a hairline ---- */
+.ui-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+@media (max-width: 780px) {
+  .ui-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.ui-form-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-default);
+}
+.ui-form-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+.ui-form-note .ui-field-required {
+  font-weight: 600;
+}
