@@ -15,24 +15,40 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 
 from app.auth import CurrentUser, get_current_user
 from app.db.models import Asset, AuditLog
 from app.db.session import get_session
 from app.storage import resolve_asset_path, save_asset_file
+from visual_agent.asset_description_client import AssetDescriptionError, write_description
+from visual_agent.asset_descriptions import (
+    MAX_DESCRIPTION_LENGTH,
+    NEEDS_WORK_BELOW,
+    AssetRef,
+    assess,
+    refs_from,
+    trim_to_limit,
+)
 from visual_agent.compositor import RASTER_EXTENSIONS
+from visual_agent.config import load_image_prompt_config
 
 router = APIRouter(prefix="/assets", tags=["assets"])
 
 # Curated suggestions only - asset_type stays free text in the DB so a new
 # kind of asset never needs a migration.
-SUGGESTED_ASSET_TYPES = ["logo", "badge", "icon", "background", "font", "voice_guide", "other"]
+SUGGESTED_ASSET_TYPES = ["logo", "badge", "icon", "person", "background", "font", "voice_guide", "other"]
 
 MIN_NAME_LENGTH = 3
 
 
 def _file_extension(filename: str) -> str:
     return Path(filename).suffix.lstrip(".").lower()
+
+
+def _library_refs() -> list[AssetRef]:
+    with get_session() as session:
+        return refs_from(session.query(Asset).order_by(Asset.created_at.desc()).all())
 
 
 def _asset_dict(a: Asset) -> dict:
@@ -60,6 +76,7 @@ def get_assets_config() -> dict:
     return {
         "suggested_asset_types": SUGGESTED_ASSET_TYPES,
         "raster_extensions": sorted(RASTER_EXTENSIONS),
+        "max_description_length": MAX_DESCRIPTION_LENGTH,
         "naming_guidance": (
             "Use a short, specific name the Visual Agent can recognize later - e.g. "
             "\"Microsoft Solutions Partner Badge\", not \"badge1\" or \"final_v2\". "
@@ -69,6 +86,65 @@ def get_assets_config() -> dict:
             "may get picked for posts it doesn't belong on."
         ),
     }
+
+
+class CheckDescriptionRequest(BaseModel):
+    name: str = ""
+    asset_type: str = ""
+    description: str = ""
+
+
+@router.post("/check-description")
+def check_description(body: CheckDescriptionRequest, current_user: CurrentUser = Depends(get_current_user)) -> dict:
+    """How strong a description is, and whether its name or wording collides with another asset.
+    Same rules the upload enforces, so the form can show them while the user types."""
+    return assess(body.name, body.description, _library_refs(), body.asset_type).to_dict()
+
+
+class SuggestDescriptionRequest(BaseModel):
+    name: str
+    asset_type: str = ""
+    filename: str | None = None
+    # What the user has typed so far; the AI keeps its facts and improves it.
+    draft: str | None = None
+
+
+@router.post("/suggest-description")
+def suggest_description(body: SuggestDescriptionRequest, current_user: CurrentUser = Depends(get_current_user)) -> dict:
+    """The AI writes a usage note from the asset's name, type and file name (never the file itself),
+    checked against the library: it must be strong and different from every other asset's note.
+    One retry with the problems spelled out; the best attempt is returned with its assessment."""
+    clean_name = (body.name or "").strip()
+    if len(clean_name) < MIN_NAME_LENGTH:
+        raise HTTPException(status_code=400, detail="Add a name first. The AI writes the description from it.")
+
+    others = _library_refs()
+    config = load_image_prompt_config().azure
+    problems: list[str] = []
+    best: tuple[str, dict] | None = None
+    for _attempt in range(2):
+        try:
+            raw = write_description(
+                config,
+                name=clean_name,
+                asset_type=body.asset_type,
+                filename=body.filename,
+                draft=body.draft,
+                others=others,
+                problems=problems,
+            )
+        except AssetDescriptionError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        text = trim_to_limit(raw)
+        assessment = assess(clean_name, text, others, body.asset_type)
+        if best is None or assessment.score > best[1]["score"]:
+            best = (text, assessment.to_dict())
+        if not assessment.blocking and assessment.score >= NEEDS_WORK_BELOW:
+            break
+        problems = assessment.blocking + [c.hint for c in assessment.checks if not c.passed]
+
+    assert best is not None
+    return {"description": best[0], "assessment": best[1]}
 
 
 @router.post("/upload")
@@ -101,6 +177,13 @@ async def upload_asset(
             detail="Description is required - say when this asset should be used, "
             "see /assets/config for naming guidance.",
         )
+
+    # Same rule the form shows live: names and descriptions must be unique across the library and
+    # the description must say when to use the asset, or the agents can't tell assets apart.
+    assessment = assess(clean_name, clean_description, _library_refs(), clean_type)
+    if assessment.blocking:
+        conflict = bool(assessment.name_conflict or assessment.duplicate_description)
+        raise HTTPException(status_code=409 if conflict else 400, detail=" ".join(assessment.blocking))
 
     content = await file.read()
     if not content:

@@ -10,18 +10,23 @@ export interface ChoiceOption<T extends string> {
   ariaLabel?: string;
 }
 
-// Joined outlined buttons for one choice among a few ("Any time | Today | 7 days ..."). The
-// selected one gets a soft blue tint and a check mark. Arrow keys move between options.
+// One choice among a few. "joined" (default): outlined buttons side by side ("Any time | Today | 7 days").
+// "pills": separate rounded pills that wrap (asset types, library filters). The selected one gets a
+// soft blue tint and, unless `showCheck` is off, a check mark. Arrow keys move between options.
 export function ChoiceBar<T extends string>({
   options,
   value,
   onChange,
   label,
+  variant = "joined",
+  showCheck = true,
 }: {
   options: ChoiceOption<T>[];
   value: T;
   onChange: (value: T) => void;
   label: string;
+  variant?: "joined" | "pills";
+  showCheck?: boolean;
 }) {
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
 
@@ -35,7 +40,7 @@ export function ChoiceBar<T extends string>({
   }
 
   return (
-    <div className="ui-choice-bar" role="radiogroup" aria-label={label} onKeyDown={onKeyDown}>
+    <div className="ui-choice-bar" data-variant={variant} role="radiogroup" aria-label={label} onKeyDown={onKeyDown}>
       {options.map((o, i) => {
         const selected = o.value === value;
         return (
@@ -53,7 +58,7 @@ export function ChoiceBar<T extends string>({
             data-selected={selected || undefined}
             onClick={() => onChange(o.value)}
           >
-            {selected ? <IconCheck size={16} stroke={1.75} aria-hidden="true" /> : o.icon}
+            {selected && showCheck ? <IconCheck size={16} stroke={1.75} aria-hidden="true" /> : o.icon}
             {o.label}
           </button>
         );

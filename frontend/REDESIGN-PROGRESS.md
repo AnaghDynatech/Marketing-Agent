@@ -215,6 +215,40 @@ Built from the user's mock-up (everything except the "Run research" button).
   clean, `check:mantine` clean for these files. Screenshots at 1440 light/dark and 390 light; empty state, custom
   range, details dialog, generate dialog and page 2 clicked through with Playwright.
 
+## Brand assets page (4g) (2026-12-04, user design)
+Built from the user's mock-up.
+- `Assets.tsx` rewritten on `PageHeader` / `PageBody` / `SectionCard`. Left: "Upload an asset" with a drop area (after
+  choosing a file: thumbnail, name, "PNG · 600 × 600 · 84 KB", remove button), Name with a live hint ("Specific and easy
+  for the Visual Agent to match" / "Too generic" for names like badge1 or final_v2), Type as pills, "When should it be
+  used?" with an "n / 300" counter, a Good / Avoid naming notice, required-fields note and "Upload asset".
+  Right: "Library" with a count, search, filter pills with counts per type, and a card grid. Each card: preview on a
+  checkerboard with a file-type tag, name, type chip, Auto-placement / Reference only chip (tooltip explains it),
+  2-line description, "Added {date}", Preview (or Open file) and Delete. Fonts show "Aa" drawn in the uploaded font
+  itself; PDFs show a PDF tile.
+- New shared parts: `FileDropzone`, `ChoiceBar` `variant="pills"` and `showCheck`; CSS in `styles/ui/assets.css`.
+- Delete now asks in a `ConfirmDialog` (was a small popover). Empty and no-match states use `EmptyPanel`.
+- Behaviour kept: accepted file types, the validation toasts (the form is `noValidate` so they show instead of the
+  browser's bubbles), upload and delete calls. Added to match the mock: a 10 MB client-side limit (the backend has none)
+  and a 300-character limit on the description.
+- Checked: tsc 0, oxlint 12 warnings, `check:colors` clean, `check:mantine` clean for these files. Screenshots at 1440
+  light/dark and 390; with a mocked list of six assets (PNG, SVG, font, PDF) the filter pills, search no-match, preview,
+  delete dialog and empty state were clicked through with Playwright. Nothing was uploaded or deleted.
+
+### Brand assets: description strength, uniqueness and "Write with AI" (2026-12-04, user request)
+- Backend (`visual_agent/asset_descriptions.py`, tested in `tests/test_asset_descriptions.py`): scores a description
+  0-100 on six checks (long enough, says when to use it, names a topic, adds more than the name, says when not to,
+  different from the other assets), banded Too vague / Needs work / Good / Strong. Compares it to every other asset's
+  note (shared meaningful words + wording; >= 0.8 is a duplicate, >= 0.5 a warning) and checks the name for a
+  duplicate (ignoring case and punctuation).
+- `POST /assets/check-description` (live check), `POST /assets/suggest-description` (AI writer: text only, from the
+  name, type, file name, any draft and the other assets' notes; one retry with the problems spelled out) and
+  `POST /assets/upload`, which now refuses a duplicate name or description (409), a description under 35 points or
+  over 300 characters (400). The AI never sees the file, so the "pixels never reach a model" rule still holds.
+  Thresholds are constants at the top of the module.
+- Frontend: strength meter under the description (`DescriptionStrength`), name hint turns into a warning when the
+  name is taken, "Write with AI" / "Improve with AI" with an Undo, textarea grows with its text.
+- Note: uvicorn's `--reload` hung on reload while the browser held connections; restart the backend after backend edits.
+
 ## Phase 2 — Shared components (`src/components/ui/`)
 - [x] PageHeader
 - [x] SectionCard
@@ -253,7 +287,7 @@ Built from the user's mock-up (everything except the "Run research" button).
 - [x] 4d Post detail (header + version cards, EditVersionModal, ImageLightbox) (`/content/posts/:id`, EditVersionModal, LinkedInPostPreview, ImageLightbox)
 - [ ] 4e Approvals (`/approvals`)
 - [ ] 4f Approved (`/approved`)
-- [ ] 4g Brand Assets (`/assets`)
+- [x] 4g Brand Assets (`/assets`)
 - [ ] 4h Sources (`/sources`)
 - [ ] 4i Security Roles (`/admin`)
 - [x] 4j Canvas window (`/canvas-edit`)

@@ -800,6 +800,58 @@ export function uploadAsset(
   return request<AssetItem>("/assets/upload", { method: "POST", body: form }, token);
 }
 
+export type DescriptionLevel = "vague" | "needs_work" | "good" | "strong";
+
+export interface DescriptionCheck {
+  id: string;
+  label: string;
+  passed: boolean;
+  hint: string;
+}
+
+export interface SimilarAsset {
+  id: number;
+  name: string;
+  asset_type: string;
+  description: string;
+  similarity: number;
+}
+
+/** How well a description tells the agents when to use an asset, and whether it collides with another asset. */
+export interface DescriptionAssessment {
+  score: number;
+  level: DescriptionLevel;
+  checks: DescriptionCheck[];
+  similar: SimilarAsset[];
+  name_conflict: { id: number; name: string } | null;
+  duplicate_description: { id: number; name: string } | null;
+  /** Plain-sentence reasons the upload would be refused. */
+  blocking: string[];
+  max_length: number;
+}
+
+export function checkAssetDescription(
+  token: string,
+  body: { name: string; asset_type: string; description: string },
+): Promise<DescriptionAssessment> {
+  return request<DescriptionAssessment>(
+    "/assets/check-description",
+    { method: "POST", body: JSON.stringify(body) },
+    token,
+  );
+}
+
+export function suggestAssetDescription(
+  token: string,
+  body: { name: string; asset_type: string; filename: string | null; draft: string | null },
+): Promise<{ description: string; assessment: DescriptionAssessment }> {
+  return request<{ description: string; assessment: DescriptionAssessment }>(
+    "/assets/suggest-description",
+    { method: "POST", body: JSON.stringify(body) },
+    token,
+  );
+}
+
 export function deleteAsset(token: string, assetId: number): Promise<void> {
   return request<void>(`/assets/${assetId}`, { method: "DELETE" }, token);
 }

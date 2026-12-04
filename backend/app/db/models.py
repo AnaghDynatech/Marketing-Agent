@@ -289,8 +289,8 @@ class Asset(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(200))
-    # Free-text, curated by the UI (logo | badge | icon | background | font |
-    # voice_guide | other) but not DB-constrained, so a new kind of asset
+    # Free-text, curated by the UI (logo | badge | icon | person | background |
+    # font | voice_guide | other) but not DB-constrained, so a new kind of asset
     # never needs a migration.
     asset_type: Mapped[str] = mapped_column(String(30))
     # Guidance for when/how this asset should be used (e.g. "Microsoft
