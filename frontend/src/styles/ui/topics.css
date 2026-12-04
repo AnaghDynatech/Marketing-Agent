@@ -1,0 +1,424 @@
+/* Topics screen: filter band with labelled fields, ChoiceBar, origin / created cells, selected rows,
+   SelectionBar, topic dialog, search key hint. Tokens only. */
+
+/* ---- SearchField key hint ("/") ---- */
+.ui-search[data-has-shortcut] {
+  width: 300px;
+}
+.ui-search[data-has-shortcut] .ui-search-input {
+  padding-right: 40px;
+}
+.ui-search-kbd {
+  position: absolute;
+  right: 8px;
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border: 1px solid var(--border-default);
+  border-radius: 5px;
+  background-color: var(--surface-raised);
+  color: var(--text-tertiary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  pointer-events: none;
+}
+@media (max-width: 520px) {
+  .ui-search[data-has-shortcut] {
+    width: 100%;
+  }
+}
+
+/* ---- Toolbar heading: title + count chip, then the one-line summary ---- */
+.ui-table-card-title .ui-chip {
+  margin-left: 8px;
+  vertical-align: 1px;
+}
+.ui-summary-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-summary-dot {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background-color: var(--text-tertiary);
+}
+.ui-clear-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-link);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ui-clear-filters:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* ---- Filter row: fields with their label above, on the subtle band ---- */
+.ui-topics-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 14px 20px;
+  padding: 14px 18px 16px;
+  border-bottom: 1px solid var(--border-default);
+}
+.ui-topics-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.ui-topics-field .ui-field-label {
+  margin-bottom: 0;
+}
+.ui-topics-filters .ui-input {
+  background-color: var(--surface-raised);
+}
+.ui-topics-filters .ui-segmented {
+  background-color: var(--surface-field);
+}
+/* Same 40px height as the selects next to it. */
+.ui-topics-filters .ui-segmented-label {
+  padding: 0 12px;
+  line-height: 34px;
+}
+
+/* ---- ChoiceBar: joined outlined options ---- */
+.ui-choice-bar {
+  display: inline-flex;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-radius: 10px;
+  background-color: var(--surface-raised);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+}
+.ui-choice-bar::-webkit-scrollbar {
+  display: none;
+}
+.ui-choice {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-left: 1px solid var(--border-default);
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+.ui-choice:first-child {
+  border-left: 0;
+}
+.ui-choice:hover:not([data-selected]) {
+  background-color: var(--surface-hover);
+  color: var(--text-primary);
+}
+.ui-choice[data-selected] {
+  background-color: color-mix(in srgb, var(--action-primary) 10%, var(--surface-raised));
+  color: var(--action-primary-strong);
+  font-weight: 600;
+}
+[data-mantine-color-scheme='dark'] .ui-choice[data-selected] {
+  background-color: color-mix(in srgb, var(--action-primary) 22%, var(--surface-raised));
+  color: var(--text-link);
+}
+.ui-choice:focus-visible {
+  position: relative;
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+.ui-choice svg {
+  flex: none;
+}
+
+/* ---- Custom date range popover ---- */
+.ui-range-popover {
+  padding: 12px;
+}
+
+/* ---- Table cells ---- */
+.ui-topics-table .ui-table-th:first-child,
+.ui-topics-table .ui-table-td:first-child {
+  width: 44px;
+  padding-right: 0;
+}
+.ui-topics-table .ui-table-td {
+  vertical-align: middle;
+}
+.ui-topics-table .ui-table-tr[data-selected] {
+  background-color: color-mix(in srgb, var(--action-primary) 7%, var(--surface-raised));
+}
+.ui-topics-table .ui-table-tr[data-selected]:hover {
+  background-color: color-mix(in srgb, var(--action-primary) 10%, var(--surface-raised));
+}
+.ui-topic-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  max-width: 400px;
+}
+.ui-topic-title,
+.ui-topic-caption {
+  overflow: hidden;
+  margin: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-topic-title {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+}
+.ui-topic-title:hover {
+  color: var(--text-link);
+}
+.ui-topic-caption {
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text-secondary);
+}
+.ui-origin {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.ui-origin-tile {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background-color: color-mix(in srgb, var(--action-primary) 10%, var(--surface-raised));
+  color: var(--action-primary);
+}
+.ui-created {
+  display: flex;
+  flex-direction: column;
+  white-space: nowrap;
+  line-height: 20px;
+}
+.ui-created-time {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.ui-topics-table .ui-cell-actions {
+  width: 1%;
+}
+.ui-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.ui-topics-table .ui-table-th.ui-cell-actions {
+  text-align: right;
+}
+
+/* ---- Footer: range text left, pagination right ---- */
+.ui-topics-footer-range {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+/* ---- SelectionBar: sticks to the bottom of the window under the table ---- */
+.ui-selection-bar-wrap {
+  position: sticky;
+  bottom: 20px;
+  z-index: 20;
+  display: flex;
+  justify-content: center;
+  margin-top: 4px;
+  pointer-events: none;
+}
+.ui-selection-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 100%;
+  padding: 8px 8px 8px 16px;
+  border-radius: 999px;
+  background-color: var(--surface-raised);
+  box-shadow:
+    var(--elevation-popover),
+    var(--ring-hairline);
+  color: var(--text-primary);
+  pointer-events: auto;
+  animation: ui-pop 0.18s ease-out;
+  transform-origin: bottom center;
+}
+.ui-selection-bar-count {
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ui-selection-bar-sep {
+  width: 1px;
+  height: 22px;
+  background-color: var(--border-default);
+}
+.ui-selection-bar-clear {
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.ui-selection-bar-clear:hover {
+  color: var(--text-primary);
+  background-color: var(--surface-hover);
+}
+@media (max-width: 520px) {
+  .ui-selection-bar {
+    flex-wrap: wrap;
+    justify-content: center;
+    border-radius: 16px;
+  }
+}
+
+/* ---- Topic dialog ---- */
+.ui-topic-dialog-lede {
+  margin: -4px 0 16px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-topic-dialog-summary {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.ui-topic-dialog-summary-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+.ui-topic-dialog-summary-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.ui-topic-dialog-origin {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ui-topic-block {
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background-color: var(--surface-subtle);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+}
+.ui-topic-block-title {
+  margin: 0 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+.ui-topic-block-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.ui-dialog-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 8px -24px -20px;
+  padding: 14px 24px;
+  border-top: 1px solid var(--border-default);
+  background-color: var(--surface-subtle);
+}
+.ui-dialog-footer-note {
+  flex: 1;
+  min-width: 180px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+.ui-dialog-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ui-dialog-lede {
+  margin: 0 0 16px;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--text-secondary);
+}
+
+/* ---- Bigger chips inside the topics table; dim rows while a new page loads ---- */
+.ui-topics-table .ui-chip {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.ui-topics-table[data-loading] tbody {
+  opacity: 0.55;
+  transition: opacity 0.15s ease;
+}
+
+/* The topics table and dialog show score as a blue bar (as in the design). */
+.ui-topics-table .ui-score-fill,
+.ui-topic-dialog-summary .ui-score-fill {
+  background-color: var(--action-primary);
+}

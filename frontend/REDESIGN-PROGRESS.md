@@ -193,6 +193,28 @@ state (`centered-page`); AccessDenied for the wrong role.
   light and dark, with the AI call mocked (no images generated, nothing saved): area select, prompt, review, arrow
   switch, keep -> "1 unsaved edit", Save opens the confirm (cancelled), shortcuts dialog, Layers tab.
 
+## Topics page (4b) (2026-12-04, user design)
+Built from the user's mock-up (everything except the "Run research" button).
+- `Topics.tsx` rewritten on `PageHeader` / `PageBody` / `TableCard`: toolbar "All topics" + count chip, a summary line
+  ("IT · created in the last 7 days · newest first · Clear filters") and a search pill with a "/" key hint (focuses it).
+  A filter row with labelled fields: Industry, Source (labels from `lib/sourceType.ts`), Origin (All / Research Agent /
+  Manual) and Created (Any time / Today / 7 days / 30 days / Custom range in a popover). Table: checkbox, Topic
+  (title opens the details dialog, full caption in a tooltip), Source chip, `ScoreMeter` (blue bar here), Run chip,
+  Origin (Research Agent tile, or avatar + author), Created (date + IST time), View details / Open source buttons.
+  Footer "Showing 1-8 of N topics" + numbered pagination. Selected rows get a blue tint.
+- New shared parts: `SelectionBar` (floating "{n} topics selected / Clear / Send to Content Agent"), `ChoiceBar`
+  (joined option buttons with a check mark), `SearchField` `shortcut` prop, `TableCard` `count` and `band` props.
+  CSS in `styles/ui/topics.css`.
+- Topic details dialog (no gradient header) and `GenerateContentModal` restyled with plain classes; the toast buttons no
+  longer use `size="xs"`.
+- Behaviour kept: same `listTopics` query parameters, 350 ms search debounce, selection across pages, generate call and
+  both background toasts. Changes the mock implies: page size 12 -> 8, the date filter now starts at "7 days" (it
+  started at today, which was usually empty), and "Custom" replaces the Single/Range switch (pick one day twice for a
+  single date). The ID column was dropped, as in the mock.
+- Checked: tsc 0, oxlint 12 warnings (was 14; the old `setPage` and `setLoading` effects are gone), `check:colors`
+  clean, `check:mantine` clean for these files. Screenshots at 1440 light/dark and 390 light; empty state, custom
+  range, details dialog, generate dialog and page 2 clicked through with Playwright.
+
 ## Phase 2 — Shared components (`src/components/ui/`)
 - [x] PageHeader
 - [x] SectionCard
@@ -226,7 +248,7 @@ state (`centered-page`); AccessDenied for the wrong role.
 
 ## Phase 4 — Screens
 - [x] 4a Research Agent (`/`)
-- [ ] 4b Topics (`/topics`, GenerateContentModal)
+- [x] 4b Topics (`/topics`, GenerateContentModal)
 - [x] 4c Content (`/content`)
 - [x] 4d Post detail (header + version cards, EditVersionModal, ImageLightbox) (`/content/posts/:id`, EditVersionModal, LinkedInPostPreview, ImageLightbox)
 - [ ] 4e Approvals (`/approvals`)

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Modal, Stack, Text, Select, NumberInput, Group, Button } from "@mantine/core";
-import { IconSparkles } from "@tabler/icons-react";
+import { Modal, Stack, Text, Select, NumberInput, Button } from "@mantine/core";
+import { IconSelector, IconSend } from "@tabler/icons-react";
 import { notify } from "../lib/notify";
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
@@ -104,7 +104,7 @@ export default function GenerateContentModal({ topicIds, opened, onClose, onGene
               : "No images could be generated."}
           </Text>
           {done > 0 && (
-            <Button size="xs" variant="white" color="dark" onClick={() => navigate("/content")}>
+            <Button size="sm" variant="default" onClick={() => navigate("/content")}>
               View in Content
             </Button>
           )}
@@ -153,7 +153,7 @@ export default function GenerateContentModal({ topicIds, opened, onClose, onGene
                   : results[0]?.error ?? "No posts could be generated."}
               </Text>
               {okCount > 0 && (
-                <Button size="xs" variant="white" color="dark" onClick={() => navigate("/content")}>
+                <Button size="sm" variant="default" onClick={() => navigate("/content")}>
                   View in Content
                 </Button>
               )}
@@ -175,60 +175,53 @@ export default function GenerateContentModal({ topicIds, opened, onClose, onGene
   }
 
   return (
-    <Modal
-      opened={opened}
-      onClose={onClose}
-      title={
-        <Group gap={8}>
-          <IconSparkles size={18} color="var(--mantine-color-violet-6)" />
-          <Text fw={700}>Send to Content Agent</Text>
-        </Group>
-      }
-      centered
-      overlayProps={{ backgroundOpacity: 0.55, blur: 6 }}
-    >
-      <Stack>
-        <Text size="sm" c="dimmed">
-          {topicIds.length} topic{topicIds.length === 1 ? "" : "s"} selected. The Content Agent will
-          write a caption, hashtags, image text and a short internal description for each.
-        </Text>
+    <Modal opened={opened} onClose={onClose} title="Send to Content Agent" size={520} centered>
+      <p className="ui-dialog-lede">
+        {topicIds.length} topic{topicIds.length === 1 ? "" : "s"} selected. The Content Agent will write a caption,
+        hashtags, image text and a short internal description for each.
+      </p>
 
+      <div className="ui-dialog-fields">
         <Select
           label="Platform"
           data={PLATFORMS}
           value={platform}
           onChange={(v) => v && setPlatform(v)}
           allowDeselect={false}
+          rightSection={<IconSelector size={16} stroke={1.75} aria-hidden="true" />}
         />
 
         <NumberInput
-          label="Versions to generate per topic"
+          label="Versions per topic"
           description={`Pick ${minVersions} to ${maxVersions}`}
           min={minVersions}
           max={maxVersions}
           clampBehavior="strict"
+          allowDecimal={false}
           value={versionCount}
           onChange={setVersionCount}
         />
 
         <Select
           label="Post layout"
-          description="What the graphic looks like - boxes, a carousel, a one-page explainer, or an event announcement"
+          description="What the graphic looks like: boxes, a carousel, a one-page explainer, or an event announcement."
           data={layoutData}
           value={layout}
           onChange={(v) => v && setLayout(v)}
           allowDeselect={false}
+          rightSection={<IconSelector size={16} stroke={1.75} aria-hidden="true" />}
         />
+      </div>
 
-        <Group justify="flex-end" mt="xs">
-          <Button variant="default" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button leftSection={<IconSparkles size={16} />} onClick={handleGenerate}>
-            Generate
-          </Button>
-        </Group>
-      </Stack>
+      <div className="ui-dialog-footer">
+        <p className="ui-dialog-footer-note">Runs in the background — you can keep working.</p>
+        <Button variant="default" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button leftSection={<IconSend size={18} stroke={1.75} aria-hidden="true" />} onClick={handleGenerate}>
+          Generate
+        </Button>
+      </div>
     </Modal>
   );
 }
