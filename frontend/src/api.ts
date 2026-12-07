@@ -262,8 +262,8 @@ export interface ContentVersion {
   image_layers: ImageLayer[];
   is_chosen: boolean;
   is_approved: boolean;
-  // True while a request to choose this exact version is awaiting review -
-  // see requestApproval/listApprovalRequests below.
+  // True while this exact version is in review (Marketing or Director) -
+  // see submitForReview/listApprovalRequests below.
   pending_approval: boolean;
   layout: string | null;
   graphic: Graphic;
@@ -299,18 +299,49 @@ export interface ContentPostSummary {
   topic_id: number | null;
   topic_name: string | null;
   status: string;
+  /** A reviewer sent it back with comments and it is waiting in Drafting for the creator to fix. */
+  changes_requested: boolean;
   created_at: string | null;
   platforms: { platform: string; status: string }[];
 }
 
+/** One review step: Marketing's or the Director's, with the reviewer's comment if they sent it back. */
+export interface ReviewEntry {
+  id: number;
+  stage: "marketing" | "director";
+  status: "pending" | "approved" | "rejected";
+  version_number: number;
+  requested_by: string | null;
+  requested_at: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  comment: string | null;
+}
+
+export interface ContentPlatformDetail {
+  platform: string;
+  status: string;
+  changes_requested: boolean;
+  /** "marketing" or "director" while a review is open, else null. */
+  pending_stage: "marketing" | "director" | null;
+  scheduled_for: string | null;
+  scheduled_by: string | null;
+  posted_at: string | null;
+  posted_by: string | null;
+  post_url: string | null;
+  reviews: ReviewEntry[];
+  versions: ContentVersion[];
+}
+
 export interface ContentPostDetail {
   id: number;
+  owner_id: number | null;
   topic_id: number | null;
   topic_name: string | null;
   topic_caption: string | null;
   status: string;
   created_at: string | null;
-  platforms: { platform: string; status: string; versions: ContentVersion[] }[];
+  platforms: ContentPlatformDetail[];
 }
 
 export interface SelectedContentItem {
@@ -327,6 +358,11 @@ export interface SelectedContentItem {
   image_url: string | null;
   chosen_by: string | null;
   chosen_at: string | null;
+  /** Ready to post | Scheduled | Posted */
+  status: string;
+  scheduled_for: string | null;
+  posted_at: string | null;
+  post_url: string | null;
 }
 
 export interface GenerateContentResultItem {
@@ -470,18 +506,16 @@ export function chooseVersion(
   );
 }
 
-// "Choose this version" calls this now, for every user - it creates a
-// pending request instead of choosing directly. Only a marketing_head/admin
-// approving it from the Approvals page (approveRequest) actually makes it
-// show up in Approved Content.
-export function requestApproval(
+// Sends the chosen version to Marketing for review; Marketing approves it on to the Director, and the
+// Director's approval makes it ready to post (approveRequest). Nothing is posted by this call.
+export function submitForReview(
   token: string,
   postId: number,
   platform: string,
   versionNumber: number,
 ): Promise<ContentPostDetail> {
   return request<ContentPostDetail>(
-    `/content/posts/${postId}/request-approval`,
+    `/content/posts/${postId}/submit-for-review`,
     {
       method: "POST",
       body: JSON.stringify({ platform, version_number: versionNumber }),
@@ -493,8 +527,10 @@ export function requestApproval(
 export interface ApprovalRequestItem {
   id: number;
   post_id: number;
+  stage: "marketing" | "director";
   topic_name: string | null;
   caption: string | null;
+  image_url: string | null;
   platform: string | null;
   version_number: number;
   status: string;
@@ -504,20 +540,65 @@ export interface ApprovalRequestItem {
   reviewed_by: string | null;
   reviewed_at: string | null;
   review_note: string | null;
+  /** Why the signed-in user can't review this one (their own post), or null if they can. */
+  review_blocked: string | null;
 }
 
-export function listApprovalRequests(token: string, status: string = "pending"): Promise<ApprovalRequestItem[]> {
-  return request<ApprovalRequestItem[]>(`/content/approval-requests?status=${status}`, {}, token);
+export function listApprovalRequests(
+  token: string,
+  status: string = "pending",
+  stage?: "marketing" | "director",
+): Promise<ApprovalRequestItem[]> {
+  const params = new URLSearchParams({ status });
+  if (stage) params.set("stage", stage);
+  return request<ApprovalRequestItem[]>(`/content/approval-requests?${params}`, {}, token);
 }
 
 export function approveRequest(token: string, requestId: number): Promise<ContentPostDetail> {
   return request<ContentPostDetail>(`/content/approval-requests/${requestId}/approve`, { method: "POST" }, token);
 }
 
-export function rejectRequest(token: string, requestId: number, note?: string): Promise<ContentPostDetail> {
+/** Sends the post back to its creator. The comment is required: it tells them what to change. */
+export function rejectRequest(token: string, requestId: number, note: string): Promise<ContentPostDetail> {
   return request<ContentPostDetail>(
     `/content/approval-requests/${requestId}/reject`,
-    { method: "POST", body: JSON.stringify({ note: note ?? null }) },
+    { method: "POST", body: JSON.stringify({ note }) },
+    token,
+  );
+}
+
+/** Set or change the time to post (typed in IST, "2026-12-10 09:30"). Any role, once the Director approved. */
+export function schedulePost(
+  token: string,
+  postId: number,
+  platform: string,
+  scheduledAtIst: string,
+): Promise<ContentPostDetail> {
+  return request<ContentPostDetail>(
+    `/content/posts/${postId}/schedule`,
+    { method: "POST", body: JSON.stringify({ platform, scheduled_at_ist: scheduledAtIst }) },
+    token,
+  );
+}
+
+export function unschedulePost(token: string, postId: number, platform: string): Promise<ContentPostDetail> {
+  return request<ContentPostDetail>(
+    `/content/posts/${postId}/unschedule`,
+    { method: "POST", body: JSON.stringify({ platform }) },
+    token,
+  );
+}
+
+/** Someone posted it on LinkedIn and confirms it here, optionally with the link to the post. */
+export function markPosted(
+  token: string,
+  postId: number,
+  platform: string,
+  postUrl?: string,
+): Promise<ContentPostDetail> {
+  return request<ContentPostDetail>(
+    `/content/posts/${postId}/mark-posted`,
+    { method: "POST", body: JSON.stringify({ platform, post_url: postUrl ?? null }) },
     token,
   );
 }

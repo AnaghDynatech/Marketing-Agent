@@ -573,3 +573,121 @@
 .ui-asset-field .ui-counted textarea {
   padding-bottom: 26px;
 }
+
+/* ---- Approved page: post cards, actions and the Post now steps ---- */
+.ui-approved-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 14px;
+}
+.ui-approved-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 14px;
+  background-color: var(--surface-raised);
+  box-shadow: var(--elevation-card);
+}
+.ui-approved-card .ui-image-frame {
+  min-height: 0;
+  max-height: 220px;
+  border-radius: 0;
+}
+.ui-approved-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+}
+.ui-approved-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.ui-approved-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 21px;
+  color: var(--text-primary);
+}
+.ui-approved-caption {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text-secondary);
+  white-space: pre-line;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+}
+.ui-approved-tags {
+  overflow: hidden;
+  margin: 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text-link);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-approved-meta {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-approved-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px 10px 14px;
+  border-top: 1px solid var(--border-default);
+}
+.ui-approved-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.ui-approved-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.ui-postnow-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+.ui-postnow-steps li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 6px 8px 6px 12px;
+  border-radius: 12px;
+  background-color: var(--surface-subtle);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+  font-size: 14px;
+  counter-increment: step;
+}
+.ui-postnow-steps li > span::before {
+  content: counter(step) ".";
+  margin-right: 8px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}

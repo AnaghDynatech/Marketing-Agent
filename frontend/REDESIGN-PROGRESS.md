@@ -273,6 +273,32 @@ Built from the user's mock-up.
   file (3 links: 2 added, 1 skipped as a duplicate, nothing written to disk) and the three error cases; the test rows were
   removed afterwards.
 
+## Review workflow (4e, 4f; 2026-12-07, user request + architecture PDF)
+- Flow (per platform): Drafting -> Awaiting approval (version chosen, not submitted) -> Marketing approval -> Director
+  approval -> Ready to post -> Scheduled -> Posted. Defined once in `backend/app/workflow.py` (statuses, who may review at
+  each stage, own-post refusal, IST schedule parsing); applied by `_recompute_status` in `routers/content.py`.
+- Roles: new `director`. Marketing Head reviews at Marketing, Director at Director, Admin at either; nobody reviews a
+  post they created or submitted. A rejection needs a comment, clears the choice and returns the post to Drafting
+  ("Changes requested"); the creator fixes it and submits again. Every step is audited and notifies the people involved.
+- Posting: any role can Schedule (IST in, UTC stored) or Post now once the Director approved. The app does not post to
+  LinkedIn (no API access yet): `app/scheduler.py` sends a due reminder to whoever scheduled it and the owner, and a
+  person confirms with "I posted it" (optional link). A LinkedIn publisher can plug in later.
+- Backend: `ApprovalRequest.stage`; `post_platforms.scheduled_for/scheduled_by_id/posted_at/posted_by_id/post_url/
+  due_notified_at`; `choose-version` (any user, one chosen version), `submit-for-review`, stage-aware `approve`/`reject`,
+  `schedule`, `unschedule`, `mark-posted`; `GET /approval-requests?stage=` (role-filtered); `/selected` returns only
+  Ready/Scheduled/Posted. `scripts/migrate_review_workflow.py` (backs up first, idempotent) moved the 15 existing posts:
+  6 "Awaiting approval" with nothing chosen -> Drafting, 8 Approved -> Director approval (4 had several chosen versions;
+  the most recently chosen was kept).
+- Frontend: Content board with the four columns (+ "Changes requested" chip, link to the Approved page), post detail with
+  Choose -> Submit for review -> "In Marketing/Director review" -> Approved, a review panel (notices + history),
+  Approvals rebuilt as a two-stage queue (Approve, Request changes with a required comment, own posts blocked),
+  Approved rebuilt with Post now / Schedule / Cancel schedule / I posted it. Security roles lists Director.
+- Checked: 144 backend tests (25 new for the rules); an end-to-end run against the real API with throwaway users and posts
+  (50 checks: every role, every refusal, schedule, due reminder, posted, reject and resubmit), all removed afterwards;
+  tsc 0, oxlint 8, `check:colors` and `check:mantine` clean; Playwright at 1440 / 390, light and dark.
+- Not built yet (per the PDF): the LinkedIn publisher with retries and "Checking" states, review emails and the 24-hour
+  reminder, and a reviewer's direct edit. No user holds the Director role yet: assign it in Security roles.
+
 ## Phase 2 — Shared components (`src/components/ui/`)
 - [x] PageHeader
 - [x] SectionCard
@@ -309,8 +335,8 @@ Built from the user's mock-up.
 - [x] 4b Topics (`/topics`, GenerateContentModal)
 - [x] 4c Content (`/content`)
 - [x] 4d Post detail (header + version cards, EditVersionModal, ImageLightbox) (`/content/posts/:id`, EditVersionModal, LinkedInPostPreview, ImageLightbox)
-- [ ] 4e Approvals (`/approvals`)
-- [ ] 4f Approved (`/approved`)
+- [x] 4e Approvals (`/approvals`)
+- [x] 4f Approved (`/approved`)
 - [x] 4g Brand Assets (`/assets`)
 - [x] 4h Sources (`/sources`)
 - [ ] 4i Security Roles (`/admin`)

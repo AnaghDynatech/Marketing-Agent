@@ -4,12 +4,25 @@ Run with: python -m uvicorn app.main:app --reload --port 8000
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app import scheduler
 from app.routers import admin, assets, auth, content, notifications, research, sources, topics
 
-app = FastAPI(title="Marketing Agent API", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    stop_reminders = scheduler.start()  # reminds people when a scheduled post is due
+    try:
+        yield
+    finally:
+        stop_reminders.set()
+
+
+app = FastAPI(title="Marketing Agent API", version="0.1.0", lifespan=lifespan)
 
 # Permissive for local development so a frontend on any localhost port can
 # call this API while it's being built; tighten to the real frontend origin

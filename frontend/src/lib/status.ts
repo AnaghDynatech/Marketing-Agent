@@ -15,16 +15,22 @@ export type StatusKind = "post" | "version" | "run" | "approval" | "hook" | "pla
 
 const STATUS: Record<StatusKind, Record<string, StatusInfo>> = {
   // Post / platform status (backend values)
+  // Drafting -> Awaiting approval -> Marketing approval -> Director approval -> Ready to post -> Scheduled -> Posted
   post: {
     Drafting: { label: "Drafting", tone: "neutral" },
     "Awaiting approval": { label: "Awaiting approval", tone: "warning" },
-    Approved: { label: "Approved", tone: "success" },
+    "Marketing approval": { label: "Marketing approval", tone: "warning" },
+    "Director approval": { label: "Director approval", tone: "info" },
+    "Ready to post": { label: "Ready to post", tone: "success" },
+    Scheduled: { label: "Scheduled", tone: "info" },
+    Posted: { label: "Posted", tone: "success" },
   },
   // Version, derived from booleans with versionStatusValue()
   version: {
     draft: { label: "Draft", tone: "neutral" },
-    pending_approval: { label: "Pending approval", tone: "warning" },
-    chosen: { label: "Chosen", tone: "success" },
+    chosen: { label: "Chosen", tone: "info" },
+    pending_approval: { label: "In review", tone: "warning" },
+    approved: { label: "Approved", tone: "success" },
   },
   // Research run
   run: {
@@ -57,11 +63,29 @@ export function getStatus(kind: StatusKind, value: string | null | undefined): S
   return STATUS[kind][raw] ?? { label: raw || "Unknown", tone: "neutral" };
 }
 
-export function versionStatusValue(version: { is_chosen: boolean; pending_approval: boolean }): string {
-  if (version.is_chosen) return "chosen";
+export function versionStatusValue(version: { is_chosen: boolean; pending_approval: boolean; is_approved?: boolean }): string {
+  if (version.is_approved) return "approved";
   if (version.pending_approval) return "pending_approval";
+  if (version.is_chosen) return "chosen";
   return "draft";
 }
+
+/** Board columns, in order. Approved posts leave the board and show on the Approved page. */
+export const BOARD_STATUSES = ["Drafting", "Awaiting approval", "Marketing approval", "Director approval"] as const;
+/** Statuses of a post the Director approved: they live on the Approved page. */
+export const APPROVED_STATUSES = ["Ready to post", "Scheduled", "Posted"] as const;
+
+/** The review stages a role can act on (the server enforces the same rule). Admin can act at either. */
+export function reviewStagesFor(role: string | null | undefined): ("marketing" | "director")[] {
+  if (role === "admin") return ["marketing", "director"];
+  if (role === "marketing_head") return ["marketing"];
+  if (role === "director") return ["director"];
+  return [];
+}
+
+/** Review stage as people say it. */
+export const STAGE_LABELS: Record<string, string> = { marketing: "Marketing", director: "Director" };
+export const stageLabel = (stage: string | null | undefined) => (stage ? STAGE_LABELS[stage] ?? stage : "");
 
 export const hookStatusValue = (fits: boolean) => (fits ? "fits" : "too_long");
 export const placementStatusValue = (eligible: boolean) => (eligible ? "eligible" : "reference_only");
@@ -72,6 +96,7 @@ export const placementStatusValue = (eligible: boolean) => (eligible ? "eligible
 export const ROLE_LABELS: Record<string, string> = {
   user: "User",
   marketing_head: "Marketing Head",
+  director: "Director",
   admin: "Admin",
 };
 

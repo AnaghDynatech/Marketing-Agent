@@ -422,3 +422,44 @@
 .ui-topic-dialog-summary .ui-score-fill {
   background-color: var(--action-primary);
 }
+
+/* ---- Approvals: post cell and the "your own post" note ---- */
+.ui-approvals-table .ui-table-td {
+  vertical-align: middle;
+}
+.ui-review-post {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  max-width: 520px;
+}
+.ui-review-post-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--text-primary);
+  text-decoration: none;
+}
+.ui-review-post-title:hover {
+  color: var(--text-link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ui-review-post-caption {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text-secondary);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.ui-review-blocked {
+  padding: 0 10px;
+  font-size: 13px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}

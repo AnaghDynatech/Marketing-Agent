@@ -16,6 +16,7 @@ import {
   IconMoodEmpty,
   IconPhoto,
   IconRefresh,
+  IconSend,
   IconTrash,
   IconWand,
   IconWorld,
@@ -37,6 +38,7 @@ import { EmptyPanel } from "../components/ui/EmptyPanel";
 import { IconButton } from "../components/ui/IconButton";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { Disclosure } from "../components/ui/Disclosure";
+import { ReviewPanel } from "../components/ReviewPanel";
 import { Chip } from "../components/ui/Chip";
 import { CopyCaptionButton } from "../components/ui/CopyCaptionButton";
 
@@ -130,8 +132,7 @@ function ImageContent({
 export default function ContentPostDetail() {
   const { postId } = useParams<{ postId: string }>();
   const navigate = useNavigate();
-  const { token, user } = useAuth();
-  const canReview = user?.role === "marketing_head" || user?.role === "admin";
+  const { token } = useAuth();
 
   const [detail, setDetail] = useState<api.ContentPostDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -145,7 +146,6 @@ export default function ContentPostDetail() {
   const [confirmDeleteVersion, setConfirmDeleteVersion] = useState<{ platform: string; versionNumber: number } | null>(
     null,
   );
-  const [confirmRevoke, setConfirmRevoke] = useState<{ platform: string; versionNumber: number } | null>(null);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [liveMessage, setLiveMessage] = useState("");
 
@@ -215,23 +215,22 @@ export default function ContentPostDetail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [postId]);
 
-  // "Choose this version" for everyone - creates a pending request instead
-  // of choosing directly. Only a marketing_head/admin approving it from the
-  // Approvals page actually moves it into Approved Content.
-  async function handleRequestApproval(platform: string, versionNumber: number) {
+  // Choose the version that will go to review (any signed-in user). One version is chosen at a time:
+  // choosing another replaces it. Nothing is sent to anyone until the creator submits it.
+  async function handleChoose(platform: string, versionNumber: number) {
     if (!token || !detail) return;
     setChoosing(versionNumber);
     try {
-      const updated = await api.requestApproval(token, detail.id, platform, versionNumber);
+      const updated = await api.chooseVersion(token, detail.id, platform, versionNumber);
       setDetail(updated);
-      setLiveMessage(`Version ${versionNumber} submitted for approval.`);
-      notify.info({
-        title: "Submitted for approval",
-        message: `Version ${versionNumber} is now awaiting review by Marketing Head/Admin.`,
+      setLiveMessage(`Version ${versionNumber} chosen.`);
+      notify.neutral({
+        title: `Version ${versionNumber} chosen`,
+        message: "Submit it for review when you're happy with it.",
       });
     } catch (err) {
       notify.error({
-        title: "Could not submit this version for approval",
+        title: "Could not choose this version",
         message: err instanceof ApiError ? err.message : "Please try again.",
       });
     } finally {
@@ -239,23 +238,39 @@ export default function ContentPostDetail() {
     }
   }
 
-  // Un-choosing an already-approved version - restricted server-side to
-  // marketing_head/admin (the UI only offers this to those roles too).
-  async function handleRevoke(platform: string, versionNumber: number) {
+  // Un-choose a version that hasn't been submitted yet (the server refuses once it is in review).
+  async function handleUnchoose(platform: string, versionNumber: number) {
     if (!token || !detail) return;
     setChoosing(versionNumber);
     try {
       const updated = await api.chooseVersion(token, detail.id, platform, versionNumber);
       setDetail(updated);
       setLiveMessage(`Version ${versionNumber} un-chosen.`);
-      setConfirmRevoke(null);
-      notify.neutral({
-        title: "Version un-chosen",
-        message: `Version ${versionNumber} is no longer approved - removed from Approved Content.`,
-      });
     } catch (err) {
       notify.error({
         title: "Could not un-choose this version",
+        message: err instanceof ApiError ? err.message : "Please try again.",
+      });
+    } finally {
+      setChoosing(null);
+    }
+  }
+
+  // Send the chosen version to Marketing, then the Director. Nothing is posted by this.
+  async function handleSubmit(platform: string, versionNumber: number) {
+    if (!token || !detail) return;
+    setChoosing(versionNumber);
+    try {
+      const updated = await api.submitForReview(token, detail.id, platform, versionNumber);
+      setDetail(updated);
+      setLiveMessage(`Version ${versionNumber} submitted for Marketing review.`);
+      notify.success({
+        title: "Submitted for review",
+        message: `Version ${versionNumber} is with Marketing now. The Director reviews it after Marketing approves.`,
+      });
+    } catch (err) {
+      notify.error({
+        title: "Could not submit this version",
         message: err instanceof ApiError ? err.message : "Please try again.",
       });
     } finally {
@@ -569,6 +584,7 @@ export default function ContentPostDetail() {
           const versionNumbers = pp.versions.map((v) => v.version_number);
           return (
             <Tabs.Panel key={pp.platform} value={pp.platform} pt={14}>
+              <ReviewPanel platform={pp} />
               {pp.versions.length === 0 ? (
                 <EmptyPanel card icon={IconFileText} title="This post has no versions yet." />
               ) : (
@@ -586,9 +602,11 @@ export default function ContentPostDetail() {
                       generatingImage={generatingImage === v.version_number}
                       deleting={deletingVersion === v.version_number}
                       canDelete={pp.versions.length > 1}
-                      canReview={canReview}
-                      onChoose={() => handleRequestApproval(pp.platform, v.version_number)}
-                      onRevoke={() => setConfirmRevoke({ platform: pp.platform, versionNumber: v.version_number })}
+                      postStatus={pp.status}
+                      pendingStage={pp.pending_stage}
+                      onChoose={() => handleChoose(pp.platform, v.version_number)}
+                      onUnchoose={() => handleUnchoose(pp.platform, v.version_number)}
+                      onSubmit={() => handleSubmit(pp.platform, v.version_number)}
                       onRegenerate={() => handleRegenerate(pp.platform, v.version_number)}
                       onGenerateImage={() => handleGenerateImage(pp.platform, v.version_number)}
                       onEdit={() => setEditingVersion({ platform: pp.platform, version: v })}
@@ -656,18 +674,6 @@ export default function ContentPostDetail() {
       >
         Delete version {confirmDeleteVersion?.versionNumber}? This can't be undone.
       </ConfirmDialog>
-
-      <ConfirmDialog
-        opened={confirmRevoke !== null}
-        title="Un-choose version"
-        confirmLabel="Un-choose"
-        danger
-        loading={choosing !== null}
-        onClose={() => choosing === null && setConfirmRevoke(null)}
-        onConfirm={() => confirmRevoke && handleRevoke(confirmRevoke.platform, confirmRevoke.versionNumber)}
-      >
-        Un-choose version {confirmRevoke?.versionNumber}? It will be removed from Approved Content.
-      </ConfirmDialog>
     </>
   );
 }
@@ -683,9 +689,11 @@ function VersionCard({
   generatingImage,
   deleting,
   canDelete,
-  canReview,
+  postStatus,
+  pendingStage,
   onChoose,
-  onRevoke,
+  onUnchoose,
+  onSubmit,
   onRegenerate,
   onGenerateImage,
   onEdit,
@@ -704,9 +712,12 @@ function VersionCard({
   generatingImage: boolean;
   deleting: boolean;
   canDelete: boolean;
-  canReview: boolean;
+  /** The post's status on this platform: decides what the version's main button does. */
+  postStatus: string;
+  pendingStage: "marketing" | "director" | null;
   onChoose: () => void;
-  onRevoke: () => void;
+  onUnchoose: () => void;
+  onSubmit: () => void;
   onRegenerate: () => void;
   onGenerateImage: () => void;
   onEdit: () => void;
@@ -721,7 +732,9 @@ function VersionCard({
     version.grounding_warning || version.validation_warnings.length > 0 || version.missing_info.length > 0;
   const fits = hookFits(body, foldChars);
   const status = versionStatusValue(version);
-  const canChoose = !version.is_chosen && !version.pending_approval;
+  // Choosing is open only while the post is still with its creator (Drafting / Awaiting approval).
+  const postIsWithCreator = postStatus === "Drafting" || postStatus === "Awaiting approval";
+  const canChoose = !version.is_chosen && !version.pending_approval && postIsWithCreator;
   const busy = regenerating || generatingImage;
 
   // Only when the card itself has focus, so Enter/arrows on a button inside keep their own meaning.
@@ -740,24 +753,23 @@ function VersionCard({
   }
 
   let primary;
-  if (version.is_chosen) {
+  if (version.is_approved) {
     primary = (
-      <Tooltip label={canReview ? "Click to un-choose" : "Approved - only Marketing Head/Admin can un-choose"}>
+      <span className="ui-version-primary">
         <Button
           size="md"
-          className="ui-version-primary ui-version-chosen"
+          fullWidth
+          disabled
+          className="ui-version-chosen"
           leftSection={<IconCircleCheck size={18} stroke={1.75} aria-hidden="true" />}
-          loading={choosing}
-          disabled={!canReview}
-          onClick={onRevoke}
         >
-          Chosen
+          Approved
         </Button>
-      </Tooltip>
+      </span>
     );
   } else if (version.pending_approval) {
     primary = (
-      <Tooltip label="Waiting for a Marketing Head or Admin">
+      <Tooltip label={`Waiting for the ${pendingStage === "director" ? "Director" : "Marketing"} review`}>
         <span className="ui-version-primary">
           <Button
             size="md"
@@ -765,16 +777,43 @@ function VersionCard({
             disabled
             leftSection={<IconHourglassHigh size={18} stroke={1.75} aria-hidden="true" />}
           >
-            Pending approval
+            In {pendingStage === "director" ? "Director" : "Marketing"} review
           </Button>
         </span>
       </Tooltip>
     );
-  } else {
+  } else if (version.is_chosen) {
+    primary = (
+      <div className="ui-version-primary ui-version-primary-stack">
+        <Button
+          size="md"
+          fullWidth
+          loading={choosing}
+          leftSection={<IconSend size={18} stroke={1.75} aria-hidden="true" />}
+          onClick={onSubmit}
+        >
+          Submit for review
+        </Button>
+        <button type="button" className="ui-version-subaction" disabled={choosing} onClick={onUnchoose}>
+          Un-choose this version
+        </button>
+      </div>
+    );
+  } else if (postIsWithCreator) {
     primary = (
       <Button size="md" className="ui-version-primary" loading={choosing} onClick={onChoose}>
-        Choose this version
+        Request For Approval
       </Button>
+    );
+  } else {
+    primary = (
+      <Tooltip label="This post is already in review or approved. A reviewer has to send it back to change the choice.">
+        <span className="ui-version-primary">
+          <Button size="md" fullWidth disabled>
+            Request For Approval
+          </Button>
+        </span>
+      </Tooltip>
     );
   }
 
@@ -784,7 +823,7 @@ function VersionCard({
       className="ui-version-card"
       data-status={status}
       tabIndex={0}
-      aria-label={`Version ${version.version_number}${version.is_chosen ? ", chosen" : version.pending_approval ? ", pending approval" : ""}`}
+      aria-label={`Version ${version.version_number}${version.is_approved ? ", approved" : version.pending_approval ? ", in review" : version.is_chosen ? ", chosen" : ""}`}
       onKeyDown={handleKeyDown}
     >
       <div className="ui-version-card-head">
@@ -935,7 +974,7 @@ function VersionCardSkeleton() {
         <span className="ui-sk ui-sk-text">Hook fits · Image brief</span>
       </div>
       <div className="ui-version-card-footer">
-        <span className="ui-sk ui-sk-button ui-version-primary">Choose this version</span>
+        <span className="ui-sk ui-sk-button ui-version-primary">Request For Approval</span>
         <span className="ui-sk ui-sk-button">Edit</span>
       </div>
     </div>

@@ -614,3 +614,85 @@
     flex: 1 1 auto;
   }
 }
+
+/* ---- Review panel: notices and history above the version cards ---- */
+.ui-review-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.ui-review-panel:empty {
+  display: none;
+}
+.ui-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ui-review-item {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-default);
+}
+.ui-review-item:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.ui-review-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.ui-review-what {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.ui-review-version {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.ui-review-meta {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-review-comment {
+  margin: 6px 0 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background-color: var(--surface-subtle);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.ui-version-subaction {
+  margin-top: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  text-align: center;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.ui-version-subaction:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+.ui-version-primary-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}

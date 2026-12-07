@@ -25,20 +25,27 @@ import { PageBody, PageHeader } from "../components/ui/PageHeader";
 import { TableCard } from "../components/ui/TableCard";
 import { FilterPills } from "../components/ui/FilterPills";
 import { StatusChip } from "../components/ui/StatusChip";
+import { APPROVED_STATUSES } from "../lib/status";
 import { EmptyPanel } from "../components/ui/EmptyPanel";
 import { Notice } from "../components/ui/Notice";
 import { IconButton } from "../components/ui/IconButton";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { Chip } from "../components/ui/Chip";
 
-type StatusFilter = "" | "Drafting" | "Awaiting approval" | "Approved";
+// "approved" groups Ready to post / Scheduled / Posted: those posts live on the Approved page.
+type StatusFilter = "" | "Drafting" | "Awaiting approval" | "Marketing approval" | "Director approval" | "approved";
 
 const STATUS_FILTERS: { value: StatusFilter; label: string }[] = [
   { value: "", label: "All" },
   { value: "Drafting", label: "Drafting" },
   { value: "Awaiting approval", label: "Awaiting approval" },
-  { value: "Approved", label: "Approved" },
+  { value: "Marketing approval", label: "Marketing approval" },
+  { value: "Director approval", label: "Director approval" },
+  { value: "approved", label: "Approved" },
 ];
+
+const matchesFilter = (status: string, filter: StatusFilter) =>
+  !filter || (filter === "approved" ? (APPROVED_STATUSES as readonly string[]).includes(status) : status === filter);
 
 const PLATFORM_ICON: Record<string, Icon> = {
   LinkedIn: IconBrandLinkedin,
@@ -46,12 +53,14 @@ const PLATFORM_ICON: Record<string, Icon> = {
 
 type ContentView = "board" | "list";
 
-// Board columns follow the post status the approval workflow sets; posts move between
-// them on their own (choose a version -> Awaiting approval -> approved), so there is no drag.
-const BOARD_COLUMNS: { status: Exclude<StatusFilter, "">; tone: string; hint: string }[] = [
-  { status: "Drafting", tone: "neutral", hint: "No version chosen yet" },
-  { status: "Awaiting approval", tone: "warning", hint: "A version is waiting for review" },
-  { status: "Approved", tone: "success", hint: "Ready to publish" },
+// Board columns follow the post status the review workflow sets; posts move between them on their
+// own (choose -> submit -> Marketing -> Director), so there is no drag. Once the Director approves,
+// a post leaves the board and shows on the Approved page, ready to post.
+const BOARD_COLUMNS: { status: Exclude<StatusFilter, "" | "approved">; tone: string; hint: string; empty: string }[] = [
+  { status: "Drafting", tone: "neutral", hint: "No version chosen yet", empty: "No drafts." },
+  { status: "Awaiting approval", tone: "warning", hint: "Chosen, waiting to be submitted", empty: "Nothing waiting to be submitted." },
+  { status: "Marketing approval", tone: "warning", hint: "Marketing is reviewing", empty: "Nothing with Marketing." },
+  { status: "Director approval", tone: "info", hint: "The Director is reviewing", empty: "Nothing with the Director." },
 ];
 
 type PostsLoad = { posts: api.ContentPostSummary[] | null; error: string | null };
@@ -113,14 +122,15 @@ export default function Content() {
   }
 
   const allPosts = posts ?? [];
-  const filteredPosts = allPosts.filter((p) => !statusFilter || p.status === statusFilter);
-  const countFor = (value: StatusFilter) =>
-    value ? allPosts.filter((p) => p.status === value).length : allPosts.length;
+  const filteredPosts = allPosts.filter((p) => matchesFilter(p.status, statusFilter));
+  const countFor = (value: StatusFilter) => allPosts.filter((p) => matchesFilter(p.status, value)).length;
+  const approvedCount = countFor("approved");
   const filterLabel = STATUS_FILTERS.find((f) => f.value === statusFilter)?.label ?? "";
   const showSkeleton = loading && posts === null;
 
   let body;
   if (view === "board" && !(loadError && posts === null) && (showSkeleton || allPosts.length > 0)) {
+    // Approved posts are not on the board, so the board's own total is what its columns hold.
     body = (
       <div className="ui-board" aria-busy={showSkeleton || undefined}>
         {BOARD_COLUMNS.map((col) => {
@@ -145,7 +155,7 @@ export default function Content() {
                   ))}
                 </ul>
               ) : colPosts.length === 0 ? (
-                <p className="ui-board-empty">No {col.status.toLowerCase()} posts.</p>
+                <p className="ui-board-empty">{col.empty}</p>
               ) : (
                 <ul className="ui-board-list">
                   {colPosts.map((post) => (
@@ -305,6 +315,16 @@ export default function Content() {
     : statusFilter && view === "list"
       ? `${filteredPosts.length} of ${allPosts.length} posts`
       : `${allPosts.length} ${allPosts.length === 1 ? "post" : "posts"}, newest first`;
+  const approvedNote =
+    !showSkeleton && approvedCount > 0 && view === "board" ? (
+      <>
+        {" "}
+        ·{" "}
+        <Link to="/approved">
+          {approvedCount} approved {approvedCount === 1 ? "post is" : "posts are"} on the Approved page
+        </Link>
+      </>
+    ) : null;
 
   const viewSwitch = (
     <div className="ui-view-switch" role="group" aria-label="View">
@@ -349,6 +369,7 @@ export default function Content() {
           <div className="ui-board-wrap">
             <p className="ui-board-summary" aria-live="polite">
               {summary}
+              {approvedNote}
             </p>
             {body}
           </div>
@@ -411,6 +432,7 @@ function BoardCard({ post, onDelete }: { post: api.ContentPostSummary; onDelete:
   return (
     <article className="ui-board-card">
       <div className="ui-board-card-top">
+        {post.changes_requested && <StatusChip tone="danger" label="Changes requested" />}
         {post.platforms.length === 0 ? (
           <span className="ui-cell-muted">No platform</span>
         ) : (

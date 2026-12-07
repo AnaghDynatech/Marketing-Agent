@@ -192,8 +192,17 @@ class PostPlatform(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     post_id: Mapped[int] = mapped_column(ForeignKey("posts.id"))
     platform_id: Mapped[int] = mapped_column(ForeignKey("platforms.id"))
+    # Drafting | Awaiting approval | Marketing approval | Director approval | Ready to post | Scheduled | Posted
+    # (decided in one place: app/workflow.py derive_status, applied by content.py _recompute_status)
     status: Mapped[str] = mapped_column(String(30), default="Drafting")
     platform_post_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # Once the Director approves, anyone can schedule it (stored in UTC, shown in IST) or confirm it was posted.
+    scheduled_for: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    scheduled_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    posted_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    posted_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    post_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    due_notified_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (UniqueConstraint("post_id", "platform_id", name="uq_post_platform"),)
 
@@ -331,12 +340,11 @@ class SelectedContent(Base):
 
 
 class ApprovalRequest(Base):
-    """Clicking "Choose this version" creates one of these instead of
-    choosing it directly - a marketing_head/admin user has to approve it
-    (which then does the actual choosing, see content.py's _set_chosen)
-    before it shows up in Approved Content. Kept around after review
-    (status flips to approved/rejected) as the audit trail; a new request
-    can always be filed again after a rejection."""
+    """One review step for a chosen version. Submitting for review files a `marketing` request; when a
+    Marketing reviewer approves it, a `director` request follows; when the Director approves that, the version
+    is approved and the post is ready to post (see content.py and app/workflow.py). A rejection records the
+    reviewer's comment in `review_note` and returns the post to its creator. Rows are kept after review
+    (status approved/rejected) as the review history; a new request can be filed after a rejection."""
 
     __tablename__ = "approval_requests"
 
@@ -344,6 +352,7 @@ class ApprovalRequest(Base):
     post_id: Mapped[int] = mapped_column(ForeignKey("posts.id"))
     platform_id: Mapped[int] = mapped_column(ForeignKey("platforms.id"))
     version_number: Mapped[int] = mapped_column(Integer)
+    stage: Mapped[str] = mapped_column(String(20), default="marketing", server_default="marketing")  # marketing|director
     status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|approved|rejected
     requested_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     requested_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

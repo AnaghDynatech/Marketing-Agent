@@ -6,12 +6,7 @@ import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
 import { ApiError } from "../api";
 import { EmptyState } from "../components/EmptyState";
-
-const ROLE_OPTIONS = [
-  { value: "user", label: "User" },
-  { value: "marketing_head", label: "Marketing Head" },
-  { value: "admin", label: "Admin" },
-];
+import { ROLE_OPTIONS } from "../lib/status";
 
 export default function Admin() {
   const { token } = useAuth();

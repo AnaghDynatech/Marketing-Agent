@@ -52,7 +52,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
     title: "Review",
     items: [
-      { to: "/approvals", label: "Approvals", icon: IconClipboardCheck, roles: ["marketing_head", "admin"] },
+      { to: "/approvals", label: "Approvals", icon: IconClipboardCheck, roles: ["marketing_head", "director", "admin"] },
       { to: "/approved", label: "Approved", icon: IconCircleCheck },
     ],
   },

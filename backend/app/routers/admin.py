@@ -11,7 +11,7 @@ from app.db.session import get_session
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
-ROLES = ("user", "marketing_head", "admin")
+ROLES = ("user", "marketing_head", "director", "admin")
 
 
 @router.get("/users")

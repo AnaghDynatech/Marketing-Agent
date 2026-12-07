@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import and_
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 
@@ -40,6 +41,23 @@ from app.db.models import (
 from app.db.models import Topic as TopicRow
 from app.db.session import get_session
 from app.storage import resolve_asset_path, resolve_generated_image_path, save_generated_image
+from app.workflow import (
+    AWAITING,
+    CHOOSABLE_STATUSES,
+    DRAFTING,
+    POSTABLE_STATUSES,
+    POSTED,
+    SCHEDULED,
+    STAGE_DIRECTOR,
+    STAGE_MARKETING,
+    STAGE_ROLES,
+    RequestInfo,
+    changes_requested,
+    derive_status,
+    parse_ist_schedule,
+    review_refusal,
+    stages_for_role,
+)
 from content_agent import validation
 from content_agent.config import MAX_VERSIONS_PER_POST, MIN_VERSIONS_PER_POST, load_config
 from content_agent.edit_client import EditLLM, EditLLMError
@@ -491,6 +509,16 @@ def list_posts(topic_id: int | None = None, industry: str | None = None) -> list
             query = query.filter(Post.industry_id == industry_row.id)
 
         posts = query.order_by(Post.created_at.desc()).all()
+        # One query for every post's reviews, to tell which Drafting posts were sent back with comments.
+        reviews_by_pp: dict[tuple[int, int], list[RequestInfo]] = {}
+        if posts:
+            for r in (
+                session.query(ApprovalRequest)
+                .filter(ApprovalRequest.post_id.in_([p.id for p in posts]))
+                .order_by(ApprovalRequest.id)
+                .all()
+            ):
+                reviews_by_pp.setdefault((r.post_id, r.platform_id), []).append(RequestInfo(r.stage, r.status))
         out = []
         for post in posts:
             topic = session.get(TopicRow, post.topic_id) if post.topic_id else None
@@ -501,6 +529,9 @@ def list_posts(topic_id: int | None = None, industry: str | None = None) -> list
                     "topic_id": post.topic_id,
                     "topic_name": topic.topic_name if topic else None,
                     "status": post.status,
+                    "changes_requested": any(
+                        changes_requested(pp.status, reviews_by_pp.get((post.id, pp.platform_id), [])) for pp in platforms
+                    ),
                     "created_at": post.created_at.isoformat() if post.created_at else None,
                     "platforms": [
                         {
@@ -533,22 +564,57 @@ def get_post(post_id: int) -> dict:
                 .order_by(PostVersion.version_number)
                 .all()
             )
-            pending_versions = {
-                r.version_number
-                for r in session.query(ApprovalRequest).filter_by(
-                    post_id=post.id, platform_id=pp.platform_id, status="pending"
-                )
-            }
+            requests = (
+                session.query(ApprovalRequest)
+                .filter_by(post_id=post.id, platform_id=pp.platform_id)
+                .order_by(ApprovalRequest.id)
+                .all()
+            )
+            pending_versions = {r.version_number for r in requests if r.status == "pending"}
+            pending = next((r for r in requests if r.status == "pending"), None)
+            user_ids = {
+                uid
+                for r in requests
+                for uid in (r.requested_by_id, r.reviewed_by_id)
+                if uid
+            } | {uid for uid in (pp.scheduled_by_id, pp.posted_by_id) if uid}
+            names = (
+                {u.id: u.name for u in session.query(User).filter(User.id.in_(user_ids)).all()} if user_ids else {}
+            )
             platforms_out.append(
                 {
                     "platform": platform.name,
                     "status": pp.status,
+                    "changes_requested": changes_requested(
+                        pp.status, [RequestInfo(r.stage, r.status) for r in requests]
+                    ),
+                    "pending_stage": pending.stage if pending else None,
+                    "scheduled_for": pp.scheduled_for.isoformat() if pp.scheduled_for else None,
+                    "scheduled_by": names.get(pp.scheduled_by_id),
+                    "posted_at": pp.posted_at.isoformat() if pp.posted_at else None,
+                    "posted_by": names.get(pp.posted_by_id),
+                    "post_url": pp.post_url,
+                    "reviews": [
+                        {
+                            "id": r.id,
+                            "stage": r.stage,
+                            "status": r.status,
+                            "version_number": r.version_number,
+                            "requested_by": names.get(r.requested_by_id),
+                            "requested_at": r.requested_at.isoformat() if r.requested_at else None,
+                            "reviewed_by": names.get(r.reviewed_by_id),
+                            "reviewed_at": r.reviewed_at.isoformat() if r.reviewed_at else None,
+                            "comment": r.review_note,
+                        }
+                        for r in requests
+                    ],
                     "versions": [_version_dict(v, pending_versions) for v in versions],
                 }
             )
 
         return {
             "id": post.id,
+            "owner_id": post.owner_id,
             "topic_id": post.topic_id,
             "topic_name": topic.topic_name if topic else None,
             "topic_caption": topic.caption if topic else None,
@@ -591,112 +657,129 @@ class ChooseVersionRequest(BaseModel):
     version_number: int
 
 
-def _set_chosen(
-    session,
-    post: Post,
-    platform: Platform,
-    versions: list[PostVersion],
-    chosen_version: PostVersion,
-    current_user: CurrentUser,
-    chosen: bool,
-) -> None:
-    """What choosing/un-choosing a version actually does: flip the flags,
-    upsert/delete its SelectedContent snapshot (what Approved Content reads
-    from), recompute the post/platform's status. Shared by the direct
-    choose_version endpoint (the marketing_head/admin revoke path) and
-    approve_request below (the only way a plain `user`'s pick takes
-    effect) - one definition of "chosen" for both."""
-    chosen_version.is_chosen = chosen
-    chosen_version.is_approved = chosen
+def _load_post_platform(session, post_id: int, platform_name: str):
+    """(post, platform, post_platform, versions) for one post on one platform, or the matching 404."""
+    post = session.get(Post, post_id)
+    if post is None:
+        raise HTTPException(status_code=404, detail="Post not found.")
+    platform = session.query(Platform).filter_by(name=platform_name).one_or_none()
+    if platform is None:
+        raise HTTPException(status_code=404, detail=f"Platform {platform_name!r} not found.")
+    post_platform = session.query(PostPlatform).filter_by(post_id=post_id, platform_id=platform.id).one_or_none()
+    if post_platform is None:
+        raise HTTPException(status_code=404, detail="This post isn't on that platform.")
+    versions = session.query(PostVersion).filter_by(post_id=post_id, platform_id=platform.id).all()
+    return post, platform, post_platform, versions
 
-    existing_selected = (
-        session.query(SelectedContent)
-        .filter_by(post_id=post.id, platform_id=platform.id, version_number=chosen_version.version_number)
-        .one_or_none()
-    )
-    if chosen:
-        if existing_selected is not None:
-            session.delete(existing_selected)
-            session.flush()
-        session.add(
-            SelectedContent(
-                post_id=post.id,
-                topic_id=post.topic_id,
-                platform_id=platform.id,
-                version_number=chosen_version.version_number,
-                caption=chosen_version.caption,
-                hashtags=chosen_version.hashtags,
-                image_text=chosen_version.image_text,
-                image_brief=chosen_version.image_brief,
-                image_link=chosen_version.image_link,
-                chosen_by_id=current_user.id,
-            )
+
+def _find_version(versions: list[PostVersion], version_number: int) -> PostVersion:
+    version = next((v for v in versions if v.version_number == version_number), None)
+    if version is None:
+        raise HTTPException(status_code=404, detail="Version not found for this post/platform.")
+    return version
+
+
+def _clear_choice(session, post_id: int, platform_id: int, versions: list[PostVersion]) -> None:
+    """No version chosen or approved any more; the approved snapshot (what the Approved page shows) goes too."""
+    for v in versions:
+        v.is_chosen = False
+        v.is_approved = False
+    session.query(SelectedContent).filter_by(post_id=post_id, platform_id=platform_id).delete()
+
+
+def _approve_version(session, post: Post, platform: Platform, version: PostVersion, chosen_by_id: int | None) -> None:
+    """The Director's approval: the version is approved and its snapshot is written for the Approved page."""
+    version.is_approved = True
+    session.query(SelectedContent).filter_by(post_id=post.id, platform_id=platform.id).delete()
+    session.flush()
+    session.add(
+        SelectedContent(
+            post_id=post.id,
+            topic_id=post.topic_id,
+            platform_id=platform.id,
+            version_number=version.version_number,
+            caption=version.caption,
+            hashtags=version.hashtags,
+            image_text=version.image_text or "",
+            image_brief=version.image_brief,
+            image_link=version.image_link,
+            chosen_by_id=chosen_by_id,
         )
-    elif existing_selected is not None:
-        session.delete(existing_selected)
-
-    _recompute_status(session, post, platform, versions)
+    )
 
 
 def _recompute_status(session, post: Post, platform: Platform, versions: list[PostVersion]) -> None:
-    """The one place post/platform status is decided: Approved once any
-    version is chosen; Awaiting approval only while a request is genuinely
-    pending marketing_head/admin review (not just "freshly generated");
-    Drafting otherwise. Called after anything that could change either of
-    those - choosing/un-choosing, filing a request, or rejecting one."""
-    any_chosen = any(v.is_chosen for v in versions)
-    if any_chosen:
-        new_status = "Approved"
-    else:
-        has_pending = (
-            session.query(ApprovalRequest)
-            .filter_by(post_id=post.id, platform_id=platform.id, status="pending")
-            .first()
-            is not None
-        )
-        new_status = "Awaiting approval" if has_pending else "Drafting"
-
+    """The one place post/platform status is written; the rule itself is app.workflow.derive_status.
+    Call after anything that could change it. This session doesn't autoflush, so flush first when the
+    change you just made (a new request, a reviewed one) must be seen by the queries here."""
     post_platform = session.query(PostPlatform).filter_by(post_id=post.id, platform_id=platform.id).one()
+    requests = (
+        session.query(ApprovalRequest)
+        .filter_by(post_id=post.id, platform_id=platform.id)
+        .order_by(ApprovalRequest.id)
+        .all()
+    )
+    new_status = derive_status(
+        posted=post_platform.posted_at is not None,
+        scheduled=post_platform.scheduled_for is not None,
+        director_approved=any(v.is_approved for v in versions),
+        any_chosen=any(v.is_chosen for v in versions),
+        requests=[RequestInfo(r.stage, r.status) for r in requests],
+    )
     post_platform.status = new_status
     post.status = new_status
+
+
+def _topic_label(session, post: Post) -> str:
+    topic = session.get(TopicRow, post.topic_id) if post.topic_id else None
+    return f"\"{topic.topic_name}\"" if topic else f"post #{post.id}"
+
+
+def _users_with_roles(session, roles: tuple[str, ...], exclude: set[int | None]) -> list[int]:
+    return [u.id for u in session.query(User).filter(User.role.in_(roles)).all() if u.id not in exclude]
+
+
+def _notify(session, user_ids, type_: str, message: str, post_id: int) -> None:
+    """One in-app notification per distinct user, linking to the post."""
+    for user_id in dict.fromkeys(u for u in user_ids if u):
+        session.add(Notification(user_id=user_id, type=type_, message=message, link=f"/content/posts/{post_id}"))
 
 
 @router.post("/posts/{post_id}/choose-version")
 def choose_version(
     post_id: int,
     payload: ChooseVersionRequest,
-    current_user: CurrentUser = Depends(require_roles("marketing_head", "admin")),
+    current_user: CurrentUser = Depends(get_current_user),
 ) -> dict:
-    """Direct choose/un-choose, restricted to marketing_head/admin. For a
-    plain `user` this is unreachable - see request_approval below, which is
-    what "Choose this version" now calls for everyone. A reviewer uses this
-    endpoint mainly to revoke (un-choose) an already-approved version."""
+    """Choose the version that will go to review (any signed-in user). Exactly one version is chosen at a
+    time: choosing another replaces it, choosing the same one again un-chooses it. Only while the post is
+    still with its creator (Drafting / Awaiting approval); once it is submitted a reviewer has to send it back."""
     with get_session() as session:
-        post = session.get(Post, post_id)
-        if post is None:
-            raise HTTPException(status_code=404, detail="Post not found.")
+        post, platform, post_platform, versions = _load_post_platform(session, post_id, payload.platform)
+        if post_platform.status not in CHOOSABLE_STATUSES:
+            raise HTTPException(
+                status_code=409,
+                detail=f"This post is in {post_platform.status}. A reviewer has to send it back before you can choose a different version.",
+            )
+        version = _find_version(versions, payload.version_number)
 
-        platform = session.query(Platform).filter_by(name=payload.platform).one_or_none()
-        if platform is None:
-            raise HTTPException(status_code=404, detail=f"Platform {payload.platform!r} not found.")
-
-        versions = (
-            session.query(PostVersion).filter_by(post_id=post_id, platform_id=platform.id).all()
-        )
-        chosen = next((v for v in versions if v.version_number == payload.version_number), None)
-        if chosen is None:
-            raise HTTPException(status_code=404, detail="Version not found for this post/platform.")
-
-        # Toggle - a post can have more than one of its versions approved at
-        # once, so choosing one never un-chooses the others. Clicking an
-        # already-chosen version un-chooses just that one.
-        now_chosen = not chosen.is_chosen
-        _set_chosen(session, post, platform, versions, chosen, current_user, now_chosen)
+        if version.is_chosen:
+            for v in versions:
+                v.is_chosen = False
+                v.is_approved = False
+            action = "unchoose_version"
+        else:
+            for v in versions:
+                v.is_chosen = v.version_number == version.version_number
+                v.is_approved = False
+            action = "choose_version"
+        session.flush()
+        _recompute_status(session, post, platform, versions)
 
         session.add(
             AuditLog(
                 user_id=current_user.id,
-                action="choose_version" if now_chosen else "unchoose_version",
+                action=action,
                 entity_type="post",
                 entity_id=str(post_id),
                 details={"platform": payload.platform, "version_number": payload.version_number},
@@ -706,92 +789,56 @@ def choose_version(
     return get_post(post_id)
 
 
-class RequestApprovalRequest(BaseModel):
+class SubmitForReviewRequest(BaseModel):
     platform: str
     version_number: int
 
 
-@router.post("/posts/{post_id}/request-approval")
-def request_approval(
-    post_id: int, payload: RequestApprovalRequest, current_user: CurrentUser = Depends(get_current_user)
+@router.post("/posts/{post_id}/submit-for-review")
+def submit_for_review(
+    post_id: int, payload: SubmitForReviewRequest, current_user: CurrentUser = Depends(get_current_user)
 ) -> dict:
-    """What "Choose this version" calls for every user, including
-    marketing_head/admin - one consistent, audited path. Creates a pending
-    ApprovalRequest; nothing about the version itself changes until a
-    marketing_head/admin reviewer approves it from the Approvals page
-    (approve_request below)."""
+    """Send the chosen version to Marketing. Nothing is posted: Marketing reviews it, then the Director."""
     with get_session() as session:
-        post = session.get(Post, post_id)
-        if post is None:
-            raise HTTPException(status_code=404, detail="Post not found.")
-
-        platform = session.query(Platform).filter_by(name=payload.platform).one_or_none()
-        if platform is None:
-            raise HTTPException(status_code=404, detail=f"Platform {payload.platform!r} not found.")
-
-        version = (
-            session.query(PostVersion)
-            .filter_by(post_id=post_id, platform_id=platform.id, version_number=payload.version_number)
-            .one_or_none()
-        )
-        if version is None:
-            raise HTTPException(status_code=404, detail="Version not found for this post/platform.")
-
-        existing_pending = (
-            session.query(ApprovalRequest)
-            .filter_by(
-                post_id=post_id,
-                platform_id=platform.id,
-                version_number=payload.version_number,
-                status="pending",
-            )
-            .one_or_none()
-        )
-        if existing_pending is not None:
-            raise HTTPException(status_code=400, detail="This version already has a pending approval request.")
+        post, platform, post_platform, versions = _load_post_platform(session, post_id, payload.platform)
+        if post_platform.status == DRAFTING:
+            raise HTTPException(status_code=409, detail="Choose a version first, then submit it for review.")
+        if post_platform.status != AWAITING:
+            raise HTTPException(status_code=409, detail=f"This post is already in {post_platform.status}.")
+        version = _find_version(versions, payload.version_number)
+        if not version.is_chosen:
+            raise HTTPException(status_code=409, detail="Only the chosen version can be submitted for review.")
 
         session.add(
             ApprovalRequest(
                 post_id=post_id,
                 platform_id=platform.id,
-                version_number=payload.version_number,
+                version_number=version.version_number,
+                stage=STAGE_MARKETING,
                 requested_by_id=current_user.id,
             )
         )
         session.add(
             AuditLog(
                 user_id=current_user.id,
-                action="request_approval",
+                action="submit_for_review",
                 entity_type="post",
                 entity_id=str(post_id),
-                details={"platform": payload.platform, "version_number": payload.version_number},
+                details={"platform": payload.platform, "version_number": version.version_number},
             )
         )
-        # This session doesn't autoflush - without this, _recompute_status's
-        # own query below wouldn't see the pending request just added above.
         session.flush()
+        _recompute_status(session, post, platform, versions)
 
-        all_versions = (
-            session.query(PostVersion).filter_by(post_id=post_id, platform_id=platform.id).all()
+        reviewers = _users_with_roles(session, STAGE_ROLES[STAGE_MARKETING], {current_user.id})
+        _notify(
+            session,
+            reviewers,
+            "review_requested",
+            f"{current_user.name} submitted {_topic_label(session, post)} ({payload.platform}, version "
+            f"{version.version_number}) for Marketing review.",
+            post_id,
         )
-        _recompute_status(session, post, platform, all_versions)
-
-        topic = session.get(TopicRow, post.topic_id) if post.topic_id else None
-        topic_label = topic.topic_name if topic else f"post #{post_id}"
-        message = (
-            f"{current_user.name} requested approval for \"{topic_label}\" "
-            f"({payload.platform}, version {payload.version_number})."
-        )
-        reviewers = session.query(User).filter(User.role.in_(("marketing_head", "admin"))).all()
-        for reviewer in reviewers:
-            session.add(
-                Notification(
-                    user_id=reviewer.id,
-                    type="approval_request",
-                    message=message,
-                    link=f"/content/posts/{post_id}",
-                )
-            )
 
     return get_post(post_id)
 
@@ -799,12 +846,18 @@ def request_approval(
 @router.get("/approval-requests")
 def list_approval_requests(
     status: str = "pending",
-    current_user: CurrentUser = Depends(require_roles("marketing_head", "admin")),
+    stage: str | None = None,
+    current_user: CurrentUser = Depends(require_roles("marketing_head", "director", "admin")),
 ) -> list[dict]:
+    """Review requests. A Marketing Head sees the Marketing stage, a Director the Director stage, an Admin both;
+    `stage` narrows it. Each pending row says whether the current user may act on it (not on their own post)."""
+    allowed = stages_for_role(current_user.role)
+    if stage is not None and stage not in allowed:
+        raise HTTPException(status_code=403, detail="You can't see reviews for that stage.")
     with get_session() as session:
         requests = (
             session.query(ApprovalRequest)
-            .filter_by(status=status)
+            .filter(ApprovalRequest.status == status, ApprovalRequest.stage.in_([stage] if stage else allowed))
             .order_by(ApprovalRequest.requested_at.desc())
             .all()
         )
@@ -824,8 +877,10 @@ def list_approval_requests(
                 {
                     "id": req.id,
                     "post_id": req.post_id,
+                    "stage": req.stage,
                     "topic_name": topic.topic_name if topic else None,
                     "caption": version.caption if version else None,
+                    "image_url": f"/content/images/{version.image_link}" if version and version.image_link else None,
                     "platform": platform.name if platform else None,
                     "version_number": req.version_number,
                     "status": req.status,
@@ -835,48 +890,93 @@ def list_approval_requests(
                     "reviewed_by": reviewer.name if reviewer else None,
                     "reviewed_at": req.reviewed_at.isoformat() if req.reviewed_at else None,
                     "review_note": req.review_note,
+                    "review_blocked": (
+                        review_refusal(
+                            current_user.role, req.stage, current_user.id, post.owner_id if post else None, req.requested_by_id
+                        )
+                        if req.status == "pending"
+                        else None
+                    ),
                 }
             )
         return out
 
 
 class RejectApprovalRequest(BaseModel):
-    note: str | None = None
+    note: str = ""
+
+
+def _review_context(session, request_id: int, current_user: CurrentUser):
+    """The pending request plus its post, platform and versions, after the role and own-post checks."""
+    req = session.get(ApprovalRequest, request_id)
+    if req is None:
+        raise HTTPException(status_code=404, detail="Approval request not found.")
+    if req.status != "pending":
+        raise HTTPException(status_code=400, detail=f"This request is already {req.status}.")
+    post = session.get(Post, req.post_id)
+    platform = session.get(Platform, req.platform_id)
+    if post is None or platform is None:
+        raise HTTPException(status_code=404, detail="Post not found.")
+    refusal = review_refusal(current_user.role, req.stage, current_user.id, post.owner_id, req.requested_by_id)
+    if refusal:
+        raise HTTPException(status_code=403, detail=refusal)
+    versions = session.query(PostVersion).filter_by(post_id=req.post_id, platform_id=req.platform_id).all()
+    return req, post, platform, versions
 
 
 @router.post("/approval-requests/{request_id}/approve")
 def approve_request(
-    request_id: int, current_user: CurrentUser = Depends(require_roles("marketing_head", "admin"))
+    request_id: int, current_user: CurrentUser = Depends(require_roles("marketing_head", "director", "admin"))
 ) -> dict:
+    """Marketing's approval sends the post on to the Director; the Director's approval makes it ready to post."""
     with get_session() as session:
-        req = session.get(ApprovalRequest, request_id)
-        if req is None:
-            raise HTTPException(status_code=404, detail="Approval request not found.")
-        if req.status != "pending":
-            raise HTTPException(status_code=400, detail=f"This request is already {req.status}.")
-
-        post = session.get(Post, req.post_id)
-        if post is None:
-            raise HTTPException(status_code=404, detail="Post not found.")
-        platform = session.get(Platform, req.platform_id)
-        if platform is None:
-            raise HTTPException(status_code=404, detail="Platform not found.")
-
-        versions = session.query(PostVersion).filter_by(post_id=req.post_id, platform_id=req.platform_id).all()
-        version = next((v for v in versions if v.version_number == req.version_number), None)
-        if version is None:
-            raise HTTPException(status_code=404, detail="Version not found for this post/platform.")
-
-        _set_chosen(session, post, platform, versions, version, current_user, True)
+        req, post, platform, versions = _review_context(session, request_id, current_user)
+        version = _find_version(versions, req.version_number)
+        if not version.is_chosen:
+            raise HTTPException(status_code=409, detail="This version is no longer the chosen one. Reload the page.")
 
         req.status = "approved"
         req.reviewed_by_id = current_user.id
         req.reviewed_at = datetime.now(timezone.utc)
+        label = _topic_label(session, post)
+        people = [post.owner_id, req.requested_by_id]
 
+        if req.stage == STAGE_MARKETING:
+            session.add(
+                ApprovalRequest(
+                    post_id=req.post_id,
+                    platform_id=req.platform_id,
+                    version_number=req.version_number,
+                    stage=STAGE_DIRECTOR,
+                    requested_by_id=req.requested_by_id,
+                )
+            )
+            _notify(
+                session,
+                _users_with_roles(session, STAGE_ROLES[STAGE_DIRECTOR], {current_user.id, *people}),
+                "review_requested",
+                f"Marketing approved {label} ({platform.name}, version {req.version_number}). It needs the Director's approval.",
+                req.post_id,
+            )
+            _notify(
+                session, people, "review_progress",
+                f"Marketing approved {label}. It is now with the Director.", req.post_id,
+            )
+            action = "approve_marketing"
+        else:
+            _approve_version(session, post, platform, version, req.requested_by_id)
+            _notify(
+                session, people, "review_approved",
+                f"The Director approved {label}. It is ready to post.", req.post_id,
+            )
+            action = "approve_director"
+
+        session.flush()
+        _recompute_status(session, post, platform, versions)
         session.add(
             AuditLog(
                 user_id=current_user.id,
-                action="approve_request",
+                action=action,
                 entity_type="post",
                 entity_id=str(req.post_id),
                 details={"request_id": request_id, "platform": platform.name, "version_number": req.version_number},
@@ -891,42 +991,151 @@ def approve_request(
 def reject_request(
     request_id: int,
     payload: RejectApprovalRequest,
-    current_user: CurrentUser = Depends(require_roles("marketing_head", "admin")),
+    current_user: CurrentUser = Depends(require_roles("marketing_head", "director", "admin")),
 ) -> dict:
+    """Send the post back to its creator with a comment. The creator edits it (or picks another version) and submits again."""
+    comment = (payload.note or "").strip()
+    if not comment:
+        raise HTTPException(status_code=400, detail="Add a comment so the creator knows what to change.")
     with get_session() as session:
-        req = session.get(ApprovalRequest, request_id)
-        if req is None:
-            raise HTTPException(status_code=404, detail="Approval request not found.")
-        if req.status != "pending":
-            raise HTTPException(status_code=400, detail=f"This request is already {req.status}.")
+        req, post, platform, versions = _review_context(session, request_id, current_user)
 
         req.status = "rejected"
         req.reviewed_by_id = current_user.id
         req.reviewed_at = datetime.now(timezone.utc)
-        req.review_note = payload.note
+        req.review_note = comment
+        _clear_choice(session, req.post_id, req.platform_id, versions)
 
+        stage_name = "Marketing" if req.stage == STAGE_MARKETING else "the Director"
+        _notify(
+            session,
+            [post.owner_id, req.requested_by_id],
+            "review_changes_requested",
+            f"{stage_name} asked for changes to {_topic_label(session, post)}: {comment}",
+            req.post_id,
+        )
         session.add(
             AuditLog(
                 user_id=current_user.id,
                 action="reject_request",
                 entity_type="post",
                 entity_id=str(req.post_id),
-                details={"request_id": request_id, "note": payload.note},
+                details={"request_id": request_id, "stage": req.stage, "note": comment},
             )
         )
-        # This session doesn't autoflush - without this, _recompute_status's
-        # own query below would still see this row as "pending".
         session.flush()
-
-        post = session.get(Post, req.post_id)
-        platform = session.get(Platform, req.platform_id)
-        if post is not None and platform is not None:
-            versions = (
-                session.query(PostVersion).filter_by(post_id=req.post_id, platform_id=req.platform_id).all()
-            )
-            _recompute_status(session, post, platform, versions)
+        _recompute_status(session, post, platform, versions)
         post_id = req.post_id
 
+    return get_post(post_id)
+
+
+class ScheduleRequest(BaseModel):
+    platform: str
+    scheduled_at_ist: str
+
+
+class PlatformRequest(BaseModel):
+    platform: str
+
+
+class MarkPostedRequest(BaseModel):
+    platform: str
+    post_url: str | None = None
+
+
+@router.post("/posts/{post_id}/schedule")
+def schedule_post(
+    post_id: int, payload: ScheduleRequest, current_user: CurrentUser = Depends(get_current_user)
+) -> dict:
+    """Set (or change) the time to post, in IST. Any signed-in user, once the Director has approved the post.
+    The app reminds whoever scheduled it when the time arrives; the post itself is made on LinkedIn by a person."""
+    with get_session() as session:
+        post, platform, post_platform, versions = _load_post_platform(session, post_id, payload.platform)
+        if post_platform.status not in POSTABLE_STATUSES:
+            raise HTTPException(status_code=409, detail="Only a post the Director has approved can be scheduled.")
+        try:
+            when = parse_ist_schedule(payload.scheduled_at_ist)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        post_platform.scheduled_for = when
+        post_platform.scheduled_by_id = current_user.id
+        post_platform.due_notified_at = None
+        session.flush()
+        _recompute_status(session, post, platform, versions)
+        session.add(
+            AuditLog(
+                user_id=current_user.id,
+                action="schedule_post",
+                entity_type="post",
+                entity_id=str(post_id),
+                details={"platform": payload.platform, "scheduled_for_utc": when.isoformat()},
+            )
+        )
+    return get_post(post_id)
+
+
+@router.post("/posts/{post_id}/unschedule")
+def unschedule_post(
+    post_id: int, payload: PlatformRequest, current_user: CurrentUser = Depends(get_current_user)
+) -> dict:
+    with get_session() as session:
+        post, platform, post_platform, versions = _load_post_platform(session, post_id, payload.platform)
+        if post_platform.status != SCHEDULED:
+            raise HTTPException(status_code=409, detail="This post isn't scheduled.")
+        post_platform.scheduled_for = None
+        post_platform.scheduled_by_id = None
+        post_platform.due_notified_at = None
+        session.flush()
+        _recompute_status(session, post, platform, versions)
+        session.add(
+            AuditLog(
+                user_id=current_user.id,
+                action="unschedule_post",
+                entity_type="post",
+                entity_id=str(post_id),
+                details={"platform": payload.platform},
+            )
+        )
+    return get_post(post_id)
+
+
+@router.post("/posts/{post_id}/mark-posted")
+def mark_posted(
+    post_id: int, payload: MarkPostedRequest, current_user: CurrentUser = Depends(get_current_user)
+) -> dict:
+    """Someone posted it on LinkedIn and confirms it here (optionally with the link to the post). The app never
+    marks a post as Posted by itself."""
+    url = (payload.post_url or "").strip() or None
+    if url is not None and not url.lower().startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="The link to the post should start with https://")
+    with get_session() as session:
+        post, platform, post_platform, versions = _load_post_platform(session, post_id, payload.platform)
+        if post_platform.status not in POSTABLE_STATUSES:
+            raise HTTPException(status_code=409, detail="Only a post the Director has approved can be marked as posted.")
+        post_platform.posted_at = datetime.now(timezone.utc)
+        post_platform.posted_by_id = current_user.id
+        post_platform.post_url = url
+        session.flush()
+        _recompute_status(session, post, platform, versions)
+        if post.owner_id != current_user.id:
+            _notify(
+                session,
+                [post.owner_id],
+                "post_posted",
+                f"{current_user.name} posted {_topic_label(session, post)} on {payload.platform}.",
+                post_id,
+            )
+        session.add(
+            AuditLog(
+                user_id=current_user.id,
+                action="mark_posted",
+                entity_type="post",
+                entity_id=str(post_id),
+                details={"platform": payload.platform, "post_url": url},
+            )
+        )
     return get_post(post_id)
 
 
@@ -1048,6 +1257,11 @@ def delete_version(
             raise HTTPException(
                 status_code=400,
                 detail="Can't delete the only version for this platform - delete the whole post instead.",
+            )
+        if target.is_chosen:
+            raise HTTPException(
+                status_code=409,
+                detail="This version is chosen or in review. Choose another version (or have a reviewer send the post back) before deleting it.",
             )
 
         session.query(SelectedContent).filter_by(
@@ -1756,21 +1970,37 @@ def get_generated_image(filename: str) -> FileResponse:
 
 @router.get("/selected")
 def list_selected_content(industry: str | None = None) -> list[dict]:
-    """The durable, queryable record of approved content - what was actually
-    chosen, with its image, decoupled from the live Post/PostVersion rows."""
+    """Posts the Director approved, with what was approved (caption, image) and where they are now:
+    Ready to post, Scheduled or Posted. Decoupled from the live Post/PostVersion rows."""
     with get_session() as session:
-        query = session.query(SelectedContent)
+        query = (
+            session.query(SelectedContent, PostPlatform)
+            .join(Post, SelectedContent.post_id == Post.id)
+            .join(
+                PostPlatform,
+                and_(
+                    PostPlatform.post_id == SelectedContent.post_id,
+                    PostPlatform.platform_id == SelectedContent.platform_id,
+                ),
+            )
+            .join(
+                PostVersion,
+                and_(
+                    PostVersion.post_id == SelectedContent.post_id,
+                    PostVersion.platform_id == SelectedContent.platform_id,
+                    PostVersion.version_number == SelectedContent.version_number,
+                ),
+            )
+            .filter(PostPlatform.status.in_((*POSTABLE_STATUSES, POSTED)), PostVersion.is_approved.is_(True))
+        )
         if industry:
             industry_row = session.query(Industry).filter_by(name=industry).one_or_none()
             if industry_row is None:
                 return []
-            query = query.join(Post, SelectedContent.post_id == Post.id).filter(
-                Post.industry_id == industry_row.id
-            )
+            query = query.filter(Post.industry_id == industry_row.id)
 
-        rows = query.order_by(SelectedContent.chosen_at.desc()).all()
         out = []
-        for row in rows:
+        for row, pp in query.order_by(SelectedContent.chosen_at.desc()).all():
             topic = session.get(TopicRow, row.topic_id) if row.topic_id else None
             platform = session.get(Platform, row.platform_id)
             chosen_by = session.get(User, row.chosen_by_id) if row.chosen_by_id else None
@@ -1782,6 +2012,10 @@ def list_selected_content(industry: str | None = None) -> list[dict]:
                     "topic_name": topic.topic_name if topic else None,
                     "platform": platform.name if platform else None,
                     "version_number": row.version_number,
+                    "status": pp.status,
+                    "scheduled_for": pp.scheduled_for.isoformat() if pp.scheduled_for else None,
+                    "posted_at": pp.posted_at.isoformat() if pp.posted_at else None,
+                    "post_url": pp.post_url,
                     "caption": row.caption,
                     "hashtags": row.hashtags,
                     "image_text": row.image_text,
