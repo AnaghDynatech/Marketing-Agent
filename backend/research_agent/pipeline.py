@@ -19,7 +19,7 @@ from app.db.session import engine
 
 from . import cache, file_output
 from .config import ResearchConfig
-from .fetchers import fetch_blog_candidates, fetch_file_candidate, fetch_transcript, fetch_video_candidates
+from .fetchers import fetch_blog_candidates, fetch_transcript, fetch_video_candidates
 from .fetchers._http import FetchError
 from .llm_client import LLMRankingError, ResearchLLM
 from .models import Candidate, ResearchRunResult, SkippedSource, Topic
@@ -74,8 +74,6 @@ def _fetch_one(config: ResearchConfig, source) -> tuple[list[Candidate], Skipped
             items = fetch_video_candidates(
                 source, config.candidates_per_source, config.request_timeout_seconds
             )
-        elif source.source_type == "upload":
-            items = fetch_file_candidate(source)
         else:
             return [], None
         return items, None

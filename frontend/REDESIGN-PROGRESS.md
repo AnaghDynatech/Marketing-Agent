@@ -249,6 +249,30 @@ Built from the user's mock-up.
   name is taken, "Write with AI" / "Improve with AI" with an Undo, textarea grows with its text.
 - Note: uvicorn's `--reload` hung on reload while the browser held connections; restart the backend after backend edits.
 
+## Sources page (4h) (2026-12-07, user design + data rule)
+- Rule: a file uploaded to add sources is read for its links and discarded. Every link becomes its own `sources` row and
+  the file is never stored. `sources` keeps `source_type`, `category`, `url`, `created_at` plus the internal `industry_id`
+  and `auto_fetchable`; the table and the API show only Type, Category, Name / URL and Added.
+- Backend: `app/source_links.py` reads .xlsx (hyperlinks behind display text too, a "Category" column, or the old Social
+  Media Repository layout with its own types and categories), .csv, .docx, .pdf (clickable links) and .txt; old .xls/.doc
+  are refused with "save it as .xlsx/.docx". Type is worked out from the link (YouTube = video, LinkedIn = eBook and never
+  auto-fetched, anything else = blog). Links already in the list are skipped, ignoring case, a trailing slash and a #fragment.
+  A file with no links, an empty file or one over 10 MB is refused with a plain sentence. `POST /sources/upload` returns
+  `{found, added, skipped, categories, warnings}`; `GET /sources` returns newest first. Tests: `tests/test_source_links.py`.
+- Removed: the `note`, `original_filename` and `file_extension` columns (`scripts/drop_source_file_columns.py` saved a CSV of
+  the table to `backend/_backups/` first and dropped them; only one source had a note, and it is in that backup), the
+  "upload" source type, the Research Agent's stored-file reader (`file_fetcher.py`) and the upload storage helpers.
+- Frontend: `Sources.tsx` rebuilt on `PageHeader` / `TableCard`: "Add source" button, "Sources for IT" with a count, a
+  one-line summary, Industry select, search, type pills with counts (All / YouTube / eBooks / Blogs), a Category filter, 10
+  rows per page with `PaginationBar`. The "Add a source" dialog takes only a file and says the file isn't kept. The Note
+  field is gone.
+- Categories are dynamic: there is no category field in the dialog. Each link takes it from the file (a Category column, a
+  heading row, the sheet name, a Word heading or a heading line in text/PDF); links with none go under "Uncategorized".
+  The import result reports the categories found.
+- Checked: tsc 0, oxlint 10 warnings, `check:colors` and `check:mantine` clean, 94 + 17 backend tests; live upload of a text
+  file (3 links: 2 added, 1 skipped as a duplicate, nothing written to disk) and the three error cases; the test rows were
+  removed afterwards.
+
 ## Phase 2 — Shared components (`src/components/ui/`)
 - [x] PageHeader
 - [x] SectionCard
@@ -288,7 +312,7 @@ Built from the user's mock-up.
 - [ ] 4e Approvals (`/approvals`)
 - [ ] 4f Approved (`/approved`)
 - [x] 4g Brand Assets (`/assets`)
-- [ ] 4h Sources (`/sources`)
+- [x] 4h Sources (`/sources`)
 - [ ] 4i Security Roles (`/admin`)
 - [x] 4j Canvas window (`/canvas-edit`)
 

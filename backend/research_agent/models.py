@@ -5,27 +5,19 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, Optional
 
-SourceType = Literal["blog", "ebook", "video", "web_news", "own_topic", "upload"]
+SourceType = Literal["blog", "ebook", "video", "web_news", "own_topic"]
 
 
 @dataclass(frozen=True)
 class Source:
-    """One row from the `sources` table (imported from the xlsx, or uploaded directly).
-
-    `url` is the universal "where to find it" field for every source type: an
-    external URL for blog/video, or an internal storage path for an uploaded
-    file - kept as one field so every source type shares the same shape.
-    """
+    """One row from the `sources` table: a link with a type and a category."""
 
     source_type: SourceType
     category: str
     url: str
     industry: str
-    note: Optional[str] = None
     auto_fetchable: bool = True
     id: Optional[int] = None
-    original_filename: Optional[str] = None
-    file_extension: Optional[str] = None
 
 
 @dataclass

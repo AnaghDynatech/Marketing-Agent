@@ -190,16 +190,22 @@ export interface OwnTopic {
   created_at: string | null;
 }
 
+/** One link the Research Agent reads: what the Sources table shows. */
 export interface Source {
   id: number;
   source_type: string;
   category: string;
   url: string;
-  note: string | null;
-  auto_fetchable: boolean;
-  original_filename: string | null;
-  file_extension: string | null;
   created_at: string | null;
+}
+
+/** What importing a file did: links found, new ones added, ones already in the list, and the categories the file had. */
+export interface SourceImportResult {
+  found: number;
+  added: number;
+  skipped: number;
+  categories: string[];
+  warnings: string[];
 }
 
 export interface GraphicBox {
@@ -856,17 +862,10 @@ export function deleteAsset(token: string, assetId: number): Promise<void> {
   return request<void>(`/assets/${assetId}`, { method: "DELETE" }, token);
 }
 
-export function uploadSource(
-  token: string,
-  industry: string,
-  file: File,
-  category?: string,
-  note?: string,
-): Promise<Record<string, unknown>> {
+/** Reads every link in the file and adds each as a source, with the category the file gives it. The file itself is not stored. */
+export function uploadSource(token: string, industry: string, file: File): Promise<SourceImportResult> {
   const form = new FormData();
   form.append("file", file);
   form.append("industry", industry);
-  if (category) form.append("category", category);
-  if (note) form.append("note", note);
-  return request("/sources/upload", { method: "POST", body: form }, token);
+  return request<SourceImportResult>("/sources/upload", { method: "POST", body: form }, token);
 }

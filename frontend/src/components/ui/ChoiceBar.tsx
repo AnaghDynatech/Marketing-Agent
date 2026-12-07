@@ -53,7 +53,7 @@ export function ChoiceBar<T extends string>({
             role="radio"
             aria-checked={selected}
             aria-label={o.ariaLabel}
-            tabIndex={selected ? 0 : -1}
+            tabIndex={selected || (!options.some((x) => x.value === value) && i === 0) ? 0 : -1}
             className="ui-choice"
             data-selected={selected || undefined}
             onClick={() => onChange(o.value)}

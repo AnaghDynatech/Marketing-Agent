@@ -76,26 +76,17 @@ class PlatformAccount(Base):
 
 
 class Source(Base):
-    """`url` is the universal "where to find it" field for every source type:
-    an external URL for blog/video, or an internal storage path for an
-    uploaded file - one shared shape regardless of source_type, rather than
-    different columns per type."""
+    """One link the Research Agent reads: a blog, an eBook page or a video, with a category. Files uploaded
+    to add sources in bulk are read and discarded, so no file name, path or note is kept here."""
 
     __tablename__ = "sources"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    source_type: Mapped[str] = mapped_column(String(20))  # blog | ebook | video | upload
+    source_type: Mapped[str] = mapped_column(String(20))  # blog | ebook | video
     category: Mapped[str] = mapped_column(String(200))
     url: Mapped[str] = mapped_column(String(1000))
     industry_id: Mapped[int] = mapped_column(ForeignKey("industries.id"))
-    note: Mapped[str | None] = mapped_column(Text, nullable=True)
     auto_fetchable: Mapped[bool] = mapped_column(Boolean, default=True)
-    # Only meaningful for source_type="upload": the real filename to show a
-    # future frontend (url/storage path is an internal generated name), and
-    # the extension so the file reader knows how to parse it without
-    # re-deriving it every time.
-    original_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    file_extension: Mapped[str | None] = mapped_column(String(20), nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (UniqueConstraint("industry_id", "url", name="uq_source_industry_url"),)

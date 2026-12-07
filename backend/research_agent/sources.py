@@ -33,11 +33,8 @@ def load_sources(config: ResearchConfig, industry: str) -> list[Source]:
                 category=row.category,
                 url=row.url,
                 industry=industry,
-                note=row.note,
                 auto_fetchable=row.auto_fetchable,
                 id=row.id,
-                original_filename=row.original_filename,
-                file_extension=row.file_extension,
             )
             for row in rows
         ]

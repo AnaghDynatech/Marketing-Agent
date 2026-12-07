@@ -1,10 +1,10 @@
-"""Source management: upload a file (bulk xlsx or a single document) and list
-current sources. Designed as plain REST/JSON so a future frontend can call it
-directly - no server-rendered forms, no session state.
+"""Source management: list the current sources and add more from a file.
+
+A source is one link with a type and a category. A file is only a way to add many links at once: it is
+read, each link in it becomes its own `sources` row, and the file itself is never stored (see
+app.source_links). Plain REST/JSON, no server-rendered forms or session state.
 """
 from __future__ import annotations
-
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 
@@ -12,106 +12,66 @@ from app.auth import CurrentUser, get_current_user
 from app.db.models import Industry
 from app.db.models import Source as SourceRow
 from app.db.session import get_session
-from app.sources_import import import_bulk_sources, is_bulk_sources_workbook, load_workbook_from_bytes
-from app.storage import save_uploaded_file
+from app.source_links import MAX_FILE_BYTES, UNCATEGORIZED, UnsupportedFile, extract_links, insert_links
 
 router = APIRouter(prefix="/sources", tags=["sources"])
-
-_XLSX_EXTENSIONS = {"xlsx", "xls"}
-
-
-def _file_extension(filename: str) -> str:
-    return Path(filename).suffix.lstrip(".").lower()
 
 
 @router.post("/upload")
 async def upload_source(
     file: UploadFile,
     industry: str = Form(...),
-    category: str | None = Form(None),
-    note: str | None = Form(None),
     current_user: CurrentUser = Depends(get_current_user),
 ) -> dict:
-    """Accepts any file. An xlsx matching the known bulk-sources format
-    (sheets like "Carousels and One Pagers" / "E-books" / "Videos") is
-    imported as many `sources` rows, one per URL found inside it. Anything
-    else - a PDF, Word doc, text file, or a differently-shaped spreadsheet -
-    is stored as-is and registered as a single `sources` row with
-    source_type="upload", to be read directly by the Research Agent. Category
-    is required for a single-file upload (it's not used for a bulk import -
-    each row there gets its own category from the sheet it came from)."""
-    content = await file.read()
-    if not content:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    """Reads every website, eBook or video link out of the file (xlsx, csv, docx, pdf or txt) and adds each
+    as a source. Links already in the list are skipped. The file is read in memory and discarded.
 
-    extension = _file_extension(file.filename or "")
+    Categories come from the file (a Category column, a heading row, the sheet name, a Word heading or a
+    heading line); links with none go under "Uncategorized". A spreadsheet in the Social Media Repository
+    layout (sheets "Carousels and One Pagers" / "E-books" / "Videos") brings its own types as well. For
+    everything else the type is worked out from the link."""
+    content = await file.read(MAX_FILE_BYTES + 1)
+    try:
+        extraction = extract_links(file.filename or "", content)
+    except UnsupportedFile as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    if extension in _XLSX_EXTENSIONS:
-        try:
-            wb = load_workbook_from_bytes(content)
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Could not read the xlsx file: {exc}") from exc
-
-        if is_bulk_sources_workbook(wb):
-            imported, warnings = import_bulk_sources(wb, industry)
-            return {
-                "mode": "bulk_import",
-                "imported_count": imported,
-                "warnings": warnings,
-            }
-
-    clean_category = (category or "").strip()
-    if not clean_category:
-        raise HTTPException(status_code=400, detail="Category is required.")
-
-    stored_path = save_uploaded_file(industry, file.filename or "upload", content)
-
-    with get_session() as session:
-        industry_row = session.query(Industry).filter_by(name=industry).one_or_none()
-        if industry_row is None:
-            industry_row = Industry(name=industry)
-            session.add(industry_row)
-            session.flush()
-
-        source = SourceRow(
-            source_type="upload",
-            category=clean_category,
-            url=stored_path,
-            industry_id=industry_row.id,
-            note=note,
-            auto_fetchable=True,
-            original_filename=file.filename,
-            file_extension=extension or None,
+    if not extraction.links:
+        raise HTTPException(
+            status_code=400,
+            detail="No website or video links found in this file. Upload a file that lists the links.",
         )
-        session.add(source)
-        session.flush()
-        source_id = source.id
 
+    result = insert_links(industry, extraction.links, None)
+    categories = sorted({l.category or UNCATEGORIZED for l in extraction.links})
     return {
-        "mode": "single_file",
-        "source_id": source_id,
-        "original_filename": file.filename,
-        "stored_path": stored_path,
+        "found": len(extraction.links),
+        "added": result.added,
+        "skipped": result.skipped_existing,
+        "categories": categories,
+        "warnings": extraction.warnings,
     }
 
 
 @router.get("")
 def list_sources(industry: str) -> list[dict]:
+    """Newest first. Only what the Sources table shows: type, category, link and when it was added."""
     with get_session() as session:
         industry_row = session.query(Industry).filter_by(name=industry).one_or_none()
         if industry_row is None:
             return []
-        rows = session.query(SourceRow).filter_by(industry_id=industry_row.id).all()
+        rows = (
+            session.query(SourceRow)
+            .filter_by(industry_id=industry_row.id)
+            .order_by(SourceRow.created_at.desc(), SourceRow.id.desc())
+            .all()
+        )
         return [
             {
                 "id": r.id,
                 "source_type": r.source_type,
                 "category": r.category,
                 "url": r.url,
-                "note": r.note,
-                "auto_fetchable": r.auto_fetchable,
-                "original_filename": r.original_filename,
-                "file_extension": r.file_extension,
                 "created_at": r.created_at.isoformat() if r.created_at else None,
             }
             for r in rows

@@ -1,5 +1,6 @@
 """Shared logic for bulk-importing sources from an xlsx in the Social Media
-Repository format (one sheet per source type, category + url columns).
+Repository format (one sheet per source type, category + url columns). Only the
+links are kept; no note, file or other column is stored.
 
 Used by both the one-off script (scripts/import_sources_from_xlsx.py) and the
 POST /sources/upload API endpoint, so there is one place that understands this
@@ -12,8 +13,7 @@ from pathlib import Path
 
 import openpyxl
 
-from app.db.models import Industry, Source
-from app.db.session import get_session
+from app.source_links import ExtractedLink, insert_links
 
 # Sheet name -> (source_type, auto_fetchable). E-books live on LinkedIn
 # showcase pages, which the architecture explicitly forbids scraping, so they
@@ -43,56 +43,41 @@ def _is_valid_url(value: object) -> bool:
     return isinstance(value, str) and value.strip().lower().startswith("http")
 
 
-def import_bulk_sources(wb: openpyxl.Workbook, industry_name: str) -> tuple[int, list[str]]:
-    """Inserts one `sources` row per valid (category, url) pair found across
-    the known sheets. Creates the industry if it doesn't exist yet. Returns
-    (imported_count, warnings) - warnings for rows skipped as invalid."""
-    warnings: list[str] = []
-    imported = 0
+def bulk_workbook_links(wb: openpyxl.Workbook, warnings: list[str]) -> list[ExtractedLink]:
+    """One link per valid (category, url) pair across the known sheets. Each sheet fixes the source type;
+    the category comes from column B, carried down over empty cells. Rows with an invalid URL are skipped
+    and reported in `warnings`."""
+    links: list[ExtractedLink] = []
+    for sheet_name, (source_type, auto_fetchable) in BULK_SHEETS.items():
+        if sheet_name not in wb.sheetnames:
+            continue
+        current_category = ""
+        for row in wb[sheet_name].iter_rows(min_row=1, values_only=True):
+            cells = list(row) + [None] * (5 - len(row))
+            category, url = cells[1], cells[2]
 
-    with get_session() as session:
-        industry = session.query(Industry).filter_by(name=industry_name).one_or_none()
-        if industry is None:
-            industry = Industry(name=industry_name)
-            session.add(industry)
-            session.flush()
+            if category and str(category).strip():
+                current_category = str(category).strip()
 
-        existing_urls = {
-            s.url for s in session.query(Source).filter_by(industry_id=industry.id).all()
-        }
-
-        for sheet_name, (source_type, auto_fetchable) in BULK_SHEETS.items():
-            if sheet_name not in wb.sheetnames:
+            if not _is_valid_url(url):
+                if url:
+                    warnings.append(f"Skipping invalid source URL in {sheet_name!r}: {url!r}")
                 continue
-            ws = wb[sheet_name]
-            current_category = ""
-            for row in ws.iter_rows(min_row=1, values_only=True):
-                cells = list(row) + [None] * (5 - len(row))
-                category, url, note = cells[1], cells[2], cells[3]
 
-                if category and str(category).strip():
-                    current_category = str(category).strip()
-
-                if not _is_valid_url(url):
-                    if url:
-                        warnings.append(f"Skipping invalid source URL in {sheet_name!r}: {url!r}")
-                    continue
-
-                url = str(url).strip()
-                if url in existing_urls:
-                    continue
-
-                session.add(
-                    Source(
-                        source_type=source_type,
-                        category=current_category or sheet_name,
-                        url=url,
-                        industry_id=industry.id,
-                        note=str(note).strip() if note else None,
-                        auto_fetchable=auto_fetchable,
-                    )
+            links.append(
+                ExtractedLink(
+                    url=str(url).strip(),
+                    category=current_category or sheet_name,
+                    source_type=source_type,
+                    auto_fetchable=auto_fetchable,
                 )
-                existing_urls.add(url)
-                imported += 1
+            )
+    return links
 
-    return imported, warnings
+
+def import_bulk_sources(wb: openpyxl.Workbook, industry_name: str) -> tuple[int, list[str]]:
+    """Adds the links of a bulk-format workbook to `sources` (skipping ones already there). Creates the
+    industry if it doesn't exist yet. Returns (added_count, warnings)."""
+    warnings: list[str] = []
+    result = insert_links(industry_name, bulk_workbook_links(wb, warnings), default_category=None)
+    return result.added, warnings
