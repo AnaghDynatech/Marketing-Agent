@@ -1,13 +1,12 @@
-"""Videos: the Research Agent's video selection (YouTube videos and Shorts from the video sources, each with its
-subtitles, transcript and a summary). Topics never come from videos; see research_agent/video_selection.py.
+"""Video Agent: the YouTube videos and Shorts it kept (3 minutes or shorter, inside Dynatech's scope) and the button
+that runs it. Topics never come from videos; see video_agent/agent.py.
 
-Like a research run, a video run is tracked as a `jobs` row and an `audit_log` entry and runs inside the request.
+Like a research run, a Video Agent run is tracked as a `jobs` row and an `audit_log` entry and runs inside the request.
 """
 from __future__ import annotations
 
 import dataclasses
 from datetime import datetime, timezone
-from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import or_
@@ -17,12 +16,7 @@ from app.db.models import AuditLog, Industry, Job
 from app.db.models import Video as VideoRow
 from app.db.session import get_session
 from research_agent.config import load_config
-from research_agent.video_selection import (
-    DEFAULT_VIDEOS_PER_RUN,
-    MAX_VIDEOS_PER_RUN,
-    run_video_selection,
-    video_item,
-)
+from video_agent.agent import DEFAULT_VIDEOS_PER_RUN, MAX_VIDEOS_PER_RUN, run_video_agent, video_item
 
 router = APIRouter(prefix="/videos", tags=["videos"])
 
@@ -30,22 +24,19 @@ router = APIRouter(prefix="/videos", tags=["videos"])
 @router.get("")
 def list_videos(
     industry: str | None = None,
-    kind: Literal["all", "video", "short"] = "all",
     search: str | None = None,
     limit: int = Query(12, ge=1, le=100),
     offset: int = Query(0, ge=0),
     _user: CurrentUser = Depends(get_current_user),
 ) -> dict:
-    """Saved videos, newest upload first."""
+    """Kept videos, newest upload first."""
     with get_session() as session:
         query = session.query(VideoRow).join(Industry, VideoRow.industry_id == Industry.id)
         if industry:
             query = query.filter(Industry.name == industry)
-        if kind != "all":
-            query = query.filter(VideoRow.is_short == (kind == "short"))
         if search:
             like = f"%{search}%"
-            query = query.filter(or_(VideoRow.title.ilike(like), VideoRow.summary.ilike(like),
+            query = query.filter(or_(VideoRow.title.ilike(like), VideoRow.description.ilike(like),
                                      VideoRow.channel.ilike(like)))
         total = query.count()
         rows = (
@@ -58,24 +49,24 @@ def list_videos(
 
 
 @router.post("/run")
-def find_videos(
+def run_agent(
     industry: str,
     count: int = Query(
         DEFAULT_VIDEOS_PER_RUN,
         ge=1,
         le=MAX_VIDEOS_PER_RUN,
-        description="How many new videos to read, summarise and save in this run.",
+        description="How many new videos to keep in this run.",
     ),
     current_user: CurrentUser = Depends(get_current_user),
 ) -> dict:
     with get_session() as session:
         industry_row = session.query(Industry).filter_by(name=industry).one_or_none()
-        job = Job(job_type="video_selection", industry_id=industry_row.id if industry_row else None, status="running")
+        job = Job(job_type="video_agent", industry_id=industry_row.id if industry_row else None, status="running")
         session.add(job)
         session.flush()
         job_id = job.id
 
-    result = run_video_selection(load_config(), industry, count=count, user_id=current_user.id)
+    result = run_video_agent(load_config(), industry, count=count, user_id=current_user.id)
 
     with get_session() as session:
         job = session.get(Job, job_id)
@@ -84,15 +75,19 @@ def find_videos(
         session.add(
             AuditLog(
                 user_id=current_user.id,
-                action="video_selection_run",
+                action="video_agent_run",
                 entity_type="videos",
                 entity_id=industry,
                 details={
                     "status": result.status,
                     "requested": result.requested,
                     "saved": [v["video_id"] for v in result.videos],
+                    "left_out": len(result.left_out),
+                    "new_count": result.new_count,
                     "checked_count": result.checked_count,
                     "skipped_sources": len(result.skipped_sources),
+                    "log_file": result.log_file,
+                    "youtube_api_calls": result.youtube_api_calls,
                 },
             )
         )

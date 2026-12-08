@@ -24,6 +24,7 @@ backend/exports/
 backend/research_agent_output/
 backend/test_results/
 backend/_backups/
+backend/video_agent_logs/
 backend/*.log
 *.log
 

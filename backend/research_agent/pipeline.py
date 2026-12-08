@@ -1,8 +1,8 @@
 """Orchestrates one Research Agent topic run: blog sources -> fetch -> rank -> cache.
 
 Topics are made from blog sources only, in both versions (Marketing team's rule). YouTube videos and Shorts are used
-only by the Research Agent's other task, video selection (video_selection.py); nothing else (eBooks, web search)
-becomes a topic.
+only by the Video Agent (backend/video_agent); nothing else (eBooks, web search) becomes a topic. The improved
+version also passes its topics through the scope judge (scope_judge/judge.py).
 
 Mirrors the architecture: only one run per industry per IST day is allowed to actually research (others reuse the
 Topic cache); a failed run falls back to the last good cached topics with a warning.
@@ -269,8 +269,10 @@ def run_research(
 
         try:
             llm = ResearchLLM(config.azure)
-            if is_improved:
-                ranked = improved.rank_topics(llm, industry, candidates, requested_count)
+            if is_improved:  # a few spare topics, so the ones the scope judge drops can be replaced
+                ranked = improved.rank_topics(
+                    llm, industry, candidates, requested_count + improved.JUDGE_SPARE_TOPICS
+                )
             else:
                 ranked = llm.rank_topics(industry, candidates, requested_count)
         except LLMRankingError as exc:
@@ -297,8 +299,22 @@ def run_research(
                 mode=mode,
             )
 
-        if is_improved:  # top N by score; equal scores are all kept
-            ranked = improved.select_top(ranked, requested_count)
+        judged_out: list[dict] = []
+        if is_improved:
+            # The scope judge: an extra LLM check of every topic against Dynatech's scope; out-of-scope topics go.
+            try:
+                ranked, judged_out = improved.judge_topics(llm, ranked, candidates)
+            except LLMRankingError as exc:
+                return _failed_result(
+                    config, industry, ist_date, f"The scope judge failed: {exc}", len(candidates), skipped,
+                    topics_per_run=requested_count, mode=mode,
+                )
+            if not ranked:
+                return _failed_result(
+                    config, industry, ist_date, "The scope judge found no topic inside Dynatech's scope.",
+                    len(candidates), skipped, topics_per_run=requested_count, mode=mode,
+                )
+            ranked = improved.select_top(ranked, requested_count)  # top N by score; equal scores are all kept
         else:
             ranked.sort(key=lambda r: r["score"], reverse=True)
             ranked = ranked[:requested_count]
@@ -331,6 +347,7 @@ def run_research(
             generated_at_utc=_utcnow(),
             mode=mode,
             excluded_items=excluded_items,
+            judged_out=judged_out,
         )
         cache.save_run(config, result)
         file_output.save_output(result)

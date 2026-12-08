@@ -63,6 +63,16 @@ export function formatDateTime(value: DateInput, fallback = "—"): string {
   return `${dateFormat.format(date)}, ${timeFormat.format(date)} IST`;
 }
 
+/** A video's length as the player shows it: 95 -> "1:35", 3607 -> "1:00:07". */
+export function formatDuration(seconds: number | null | undefined, fallback = "—"): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return fallback;
+  const s = Math.round(seconds);
+  const hours = Math.floor(s / 3600);
+  const minutes = Math.floor((s % 3600) / 60);
+  const rest = String(s % 60).padStart(2, "0");
+  return hours > 0 ? `${hours}:${String(minutes).padStart(2, "0")}:${rest}` : `${minutes}:${rest}`;
+}
+
 /** "just now", "22m ago", "3h ago", "2d ago"; older than a week falls back to the date. */
 export function formatRelative(value: DateInput, now: number = Date.now(), fallback = "—"): string {
   const date = toDate(value);

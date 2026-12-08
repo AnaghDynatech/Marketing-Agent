@@ -38,23 +38,67 @@ be added later by inserting rows into the `sources`/`industries` tables.
   count gets its own `research_runs` row, same append-only model as above).
   Valid range: `MIN_TOPICS_PER_RUN`-`MAX_TOPICS_PER_RUN` in `config.py`
   (currently 1-50).
-- **Two Research Agent tasks (Marketing team's rule)**:
-  1. *Topic generation* reads **blog sources only**, in both versions (current
-     and improved). YouTube, eBook and web-search results never become topics;
-     if the blogs give fewer good topics than asked for, the run is `partial`
-     with a warning (no web-search fill; `llm_client.find_web_topics` is kept
-     but not called).
-  2. *Video selection* (`research_agent/video_selection.py`, `POST /videos/run`,
-     the Videos page) reads the YouTube sources' channel feeds (videos and
-     Shorts), takes the newest videos not saved yet (1-10 per run), fetches
-     each one's subtitles (via `youtube-transcript-api` - YouTube's own
-     timedtext endpoint requires a browser proof-of-origin token, so this is
-     the one dependency used instead of hand-rolled HTTP), and has the model
-     write a summary from the transcript (from the YouTube description when
-     there are no subtitles). Each video is stored in the `videos` table:
-     title, description, thumbnail, link, date, views, timed subtitles,
-     transcript and summary. Create the table once with
-     `python -m scripts.create_videos_table`.
+- **Topics from blogs, videos from the Video Agent (Marketing team's rule)**:
+  1. *Topic generation* (Research Agent) reads **blog sources only**, in both
+     versions (current and improved). YouTube, eBook and web-search results
+     never become topics; if the blogs give fewer good topics than asked for,
+     the run is `partial` with a warning (no web-search fill;
+     `llm_client.find_web_topics` is kept but not called).
+  2. *Video Agent* (`video_agent/agent.py`, `POST /videos/run`, the Video
+     Agent page) keeps the newest YouTube videos and Shorts from the YouTube
+     sources that are **3 minutes or shorter** and **inside Dynatech's
+     scope** (1-10 per run). YouTube is read through the **YouTube Data API
+     v3**: set `YOUTUBE_API_KEY` in `backend/.env` (a Google Cloud API key
+     with the YouTube Data API v3 enabled; read at run time, so no restart
+     is needed). Without a key, or when the key is refused or the daily
+     quota is used up, the run stops with a plain message. Cheapest checks
+     first: each source's channel (`channels.list`, from its `@handle`,
+     `/channel/` or `/user/` link) and its 15 newest uploads
+     (`playlistItems.list`; newest first; videos already kept or turned
+     down are skipped) -> title word check -> length and full description
+     for the batch in one call (`videos.list`; live and upcoming videos
+     wait) -> subtitles (via `youtube-transcript-api`: the Data API gives
+     captions only to a video's owner) -> the scope judge, one call per
+     batch. Each Data API call costs 1 unit of the 10,000-unit daily quota;
+     a run uses about 25. The judge reads the title, the subtitles (a
+     3-minute video's subtitles are short, so there is no summary step) and
+     the YouTube description; it is not given the source's category label.
+     A run looks at most 40 videos. The channel name is YouTube's own. The
+     `videos` table keeps only title, YouTube's description, duration,
+     channel name, link, YouTube id and upload date; subtitles are not kept.
+     Every decision (kept, too long, out of scope, with the reason) is
+     written to `audit_log` (action `video_checked`), one database write per
+     step, so no later run checks the same video again; a check that failed
+     this time (page or judge unreachable) is not written and is retried
+     next run. Create or rebuild the table with
+     `python -m scripts.create_videos_table` (an older layout is backed up
+     to `backend/_backups/` as CSV first).
+     Every run writes a step-by-step process log (channels, each check, the
+     judge's instructions, input and raw answer, each decision, the result
+     and the YouTube quota used) to
+     `backend/video_agent_logs/video_agent_<time>_<industry>.log`, so runs
+     can be compared; the run's notice on the Video Agent page names the
+     file. The folder is git-ignored; old logs are kept until deleted by
+     hand.
+- **Scope judge (LLM as a judge)**: `scope_judge/scope.py` holds Dynatech's
+  scope from the Marketing team (5 product pillars and their products, 4
+  excluded areas: hardware, pure Microsoft 365 / Office consumer apps,
+  Marketplace / procurement / partner programs, corporate news not tied to a
+  product in scope). It also tells the judge that Dynatech does not sell
+  Office or Microsoft 365 services: Word, Excel, PowerPoint, Outlook, Teams,
+  Microsoft 365 Copilot and the Copilot app are never in scope on their own,
+  and Copilot in an Office app is not Copilot Studio (`NOT_SOLD`).
+  `scope_judge/judge.py` asks the model, in one call for
+  all items, whether each one is in scope, with pillar, products, excluded
+  area and a reason (forced function call, strict schema, one retry if the
+  format breaks). Products can only be names from Marketing's list, and an
+  item is in scope only with a pillar, at least one listed product and no
+  excluded area. It is fail-closed: no clear "in scope" answer means out of
+  scope, and a title naming an excluded word is always out of scope. Used by
+  the Video Agent for every video and by the **improved** Research Agent for
+  every topic (it asks for 3 spare topics so dropped ones can be replaced;
+  dropped topics come back as `judged_out`). The current version does not
+  use it.
 - **Uploaded file sources**: `POST /sources/upload` accepts any file. An xlsx
   matching the known bulk format (`app/sources_import.py`, same sheets as
   `Social Media Repository.xlsx`) is imported as many `sources` rows at once;
@@ -202,9 +246,9 @@ verified by hand against the real local Postgres instance.)
   will need a real polling worker (`FOR UPDATE SKIP LOCKED`, as the
   architecture describes) once Content/Visual/Publisher jobs take longer.
 - A subtitle fetch that fails for environmental reasons (blocked, timeout,
-  YouTube changing its page structure) is saved as `transcript_status =
-  failed`, never as "no subtitles" - only a confirmed absence of captions is
-  permanent. The next video run tries failed videos again in its spare slots.
+  YouTube changing its page structure) is never treated as "no subtitles":
+  the judge then reads the title and YouTube description for that video.
+  Only the video's length and the judge's verdict are permanent decisions.
 - E-books (LinkedIn showcase pages) are tracked as sources but never
   auto-fetched, matching the architecture's own LinkedIn-scraping prohibition;
   they need to be uploaded as PDFs or added as links some other way.

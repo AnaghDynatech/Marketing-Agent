@@ -7,19 +7,24 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
+import openai
 import pytest
 
 from research_agent import cache, improved, pipeline
 from research_agent.config import AzureOpenAIConfig, ResearchConfig
 from research_agent.llm_client import ResearchLLM
 from research_agent.models import Candidate, ResearchRunResult, Source
+from scope_judge.scope import EXCLUSIONS
 
 NOW = datetime(2026, 12, 8, 6, 0, tzinfo=timezone.utc)
 AZURE = AzureOpenAIConfig("https://fake.example/openai/v1", "fake", "fake-deployment", None, "low")
+DOWN = openai.APIConnectionError(request=httpx.Request("POST", "https://fake.example"))  # the model can't be reached
 CONFIG = ResearchConfig(topics_per_run=10, candidates_per_source=5, max_candidates_to_llm=60,
                         request_timeout_seconds=15, transcript_excerpt_chars=1500, azure=AZURE)
 
@@ -70,6 +75,7 @@ def test_the_prompt_carries_the_marketing_rules_and_allows_equal_scores():
     for pillar in improved.PILLARS:
         assert pillar in text
     assert "Never make a topic about: hardware" in text and "corporate news" in text and "borderline=true" in text
+    assert "Dynatech does not sell Office or Microsoft 365 services" in text
     assert "may have the same score" in improved.SYSTEM_PROMPT_IMPROVED
     assert "No two items" not in improved.SYSTEM_PROMPT_IMPROVED
     assert improved.TOOL_SCHEMA["parameters"]["properties"]["topics"]["items"]["properties"]["pillar"]["enum"] == list(improved.PILLARS)
@@ -160,8 +166,20 @@ def _no_db(*_a, **_k):
     raise AssertionError("no database in these tests")
 
 
-def _run(mode, answers, sources, items_by_source):
-    calls = SimpleNamespace(fetched=[], web_searches=0, saved=None, instructions=[], inputs=[])
+def judge_response(input_text: str, out_titles=(), judge_pillar="Data & BI"):
+    """The scope judge's answer: every topic in scope (pillar `judge_pillar`) unless its title is in out_titles."""
+    verdicts = []
+    for i, title in re.findall(r"\[id: (\d+)\]\ntitle: (.*)", input_text):
+        out = title in out_titles
+        verdicts.append({"id": int(i), "in_scope": not out, "pillar": "none" if out else judge_pillar,
+                         "products": [] if out else ["Fabric"], "excluded_area": EXCLUSIONS[3] if out else "none",
+                         "reason": "A press release." if out else "About Fabric."})
+    call = SimpleNamespace(type="function_call", name="submit_verdicts", arguments=json.dumps({"verdicts": verdicts}))
+    return SimpleNamespace(output=[call])
+
+
+def _run(mode, answers, sources, items_by_source, judge_out=(), judge_down=False):
+    calls = SimpleNamespace(fetched=[], web_searches=0, saved=None, instructions=[], inputs=[], judged=[])
 
     def blog(source, limit, timeout):
         calls.fetched.append(source.url)
@@ -172,6 +190,11 @@ def _run(mode, answers, sources, items_by_source):
         if tools and tools[0].get("type") == "web_search":
             calls.web_searches += 1
             return SimpleNamespace(output=[])
+        if tools and tools[0].get("name") == "submit_verdicts":
+            if judge_down:
+                raise DOWN
+            calls.judged.append(re.findall(r"title: (.*)", kwargs["input"]))
+            return judge_response(kwargs["input"], judge_out)
         calls.instructions.append(kwargs["instructions"])
         calls.inputs.append(kwargs["input"])
         return response(answers.pop(0))
@@ -241,10 +264,51 @@ def test_an_improved_run_applies_the_rules_and_returns_sources():
     assert "type: blog | source: Microsoft Fabric" in calls.inputs[0]
 
 
+def test_the_scope_judge_checks_every_improved_topic_and_drops_the_ones_outside_the_scope():
+    answer = [topic([0], 90, name="Microsoft earnings call"), topic([1], 80, name="Fabric in Dynamics 365 reports")]
+    result, calls = _run("improved", [answer], [FABRIC, D365], ITEMS, judge_out={"Microsoft earnings call"})
+    # A few spare topics are asked for, so the ones the judge drops can be replaced: 10 + 3.
+    assert f"the {10 + improved.JUDGE_SPARE_TOPICS} best" in calls.instructions[0]
+    assert calls.judged == [["Microsoft earnings call", "Fabric in Dynamics 365 reports"]]  # one call for all topics
+    assert [t.topic_name for t in result.topics] == ["Fabric in Dynamics 365 reports"]
+    assert result.topics[0].rank == 1
+    assert result.judged_out == [{"title": "Microsoft earnings call", "url": f"{FABRIC.url}a",
+                                  "reason": f"{EXCLUSIONS[3]}: A press release."}]
+    assert calls.saved.judged_out == result.judged_out
+
+
+def test_the_judge_reads_each_topic_with_its_source_articles():
+    from scope_judge import judge as scope_judge
+
+    seen = []
+    real = scope_judge.judge
+
+    def spy(llm, items, kind):
+        seen.extend(items)
+        return real(llm, items, kind)
+
+    with patch.object(scope_judge, "judge", spy):
+        _run("improved", [[topic([0, 1], 85, name="Fabric billing")]], [FABRIC, D365], ITEMS)
+    (item,) = seen
+    assert item.title == "Fabric billing"
+    assert item.fields == [("caption", "A caption that fits. It says why."), ("brief", "Why a company audience would care."),
+                           ("source article", "Fabric billing update. A summary."),
+                           ("source article", "Fabric in Dynamics 365 reports. A summary.")]
+
+
+def test_when_the_judge_is_down_or_finds_nothing_in_scope_the_run_fails_with_a_plain_reason():
+    answer = [topic([0], 90, name="Microsoft earnings call")]
+    result, _ = _run("improved", [answer], [FABRIC, D365], ITEMS, judge_down=True)
+    assert result.status == "failed" and result.warnings[0].startswith("The scope judge failed:")
+    result, _ = _run("improved", [list(answer)], [FABRIC, D365], ITEMS, judge_out={"Microsoft earnings call"})
+    assert result.status == "failed" and result.warnings == ["The scope judge found no topic inside Dynatech's scope."]
+
+
 def test_the_current_version_keeps_its_own_prompt():
     classic_answer = [{"item_id": 0, "topic_name": "Topic", "caption": "A caption.", "short_brief": "Brief.", "score": 80}]
     result, calls = _run("classic", [classic_answer], [FABRIC, D365], ITEMS)
-    assert result.mode == "classic" and result.excluded_items == []
+    assert calls.judged == []  # the scope judge is for the improved version only
+    assert result.mode == "classic" and result.excluded_items == [] and result.judged_out == []
     assert "Marketing rules" not in calls.instructions[0]     # the original prompt
     assert "blog articles" in calls.instructions[0] and "transcript" not in calls.instructions[0]
     assert result.topics[0].pillar is None and result.topics[0].needs_review is False

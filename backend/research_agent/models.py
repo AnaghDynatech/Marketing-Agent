@@ -83,3 +83,6 @@ class ResearchRunResult:
     mode: str = "classic"
     # Improved version only: fetched items the Marketing rules kept away from the model, with the reason.
     excluded_items: list[dict] = field(default_factory=list)
+    # Improved version only: topics the scope judge left out ({title, url, reason}). Returned with a fresh run and
+    # written to its output file; not stored in the database.
+    judged_out: list[dict] = field(default_factory=list)

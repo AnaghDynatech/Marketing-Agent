@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from "react";
-import { Button, Pagination, SegmentedControl, Select } from "@mantine/core";
+import { Button, Pagination, Select, Table } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import {
   IconBrandYoutube,
@@ -12,46 +12,74 @@ import {
 import * as api from "../api";
 import { ApiError } from "../api";
 import { useAuth } from "../auth/AuthContext";
+import { formatDuration } from "../lib/format";
 import { notify, type NotifyTone } from "../lib/notify";
 import { PageBody, PageHeader } from "../components/ui/PageHeader";
 import { TableCard } from "../components/ui/TableCard";
 import { SearchField } from "../components/ui/SearchField";
 import { EmptyPanel } from "../components/ui/EmptyPanel";
-import { Notice } from "../components/ui/Notice";
-import { VideoCard, VideoCardSkeleton } from "../components/ui/VideoCard";
+import { Notice, type NoticeTone } from "../components/ui/Notice";
+import { LeftOutLine, ListNotice } from "../components/ui/ListNotice";
+import { ClampedText } from "../components/ui/ClampedText";
 
 const INDUSTRIES = ["IT"];
 const PAGE_SIZE = 12;
-const SKELETON_CARDS = 6;
 
 const COUNT_OPTIONS = Array.from({ length: api.MAX_VIDEOS_PER_RUN }, (_, i) => ({
   value: String(i + 1),
   label: i === 0 ? "1 video" : `${i + 1} videos`,
 }));
 
-const KIND_PHRASE: Record<api.VideoKind, string> = {
-  all: "videos and Shorts",
-  video: "videos only",
-  short: "Shorts only",
-};
-
 const RUN_TITLES: Record<api.VideoRunResult["status"], string> = {
-  ok: "Videos saved",
+  ok: "Videos kept",
   no_new: "No new videos",
-  failed: "Couldn't find new videos",
+  no_match: "No video kept",
+  failed: "The Video Agent couldn't run",
   in_progress: "Already running",
 };
 
-function runTone(run: api.VideoRunResult): NotifyTone {
+function runToastTone(run: api.VideoRunResult): NotifyTone {
   if (run.status === "failed") return "danger";
   if (run.status === "ok") return run.warnings.length || run.skipped_sources.length ? "warning" : "success";
   return "info";
 }
 
+function runNoticeTone(run: api.VideoRunResult): NoticeTone {
+  if (run.status === "failed") return "error";
+  if (run.status === "ok") return "success";
+  return "info";
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+// What the run looked at, under its message.
+function runSentence(run: api.VideoRunResult): string {
+  if (run.status === "failed" || run.status === "in_progress") return "Nothing was kept.";
+  if (run.status === "no_new") return "Run it again once the channels have posted something new.";
+  if (run.checked_count < run.new_count) {
+    return `Looked at ${run.checked_count} of ${plural(run.new_count, "new video", "new videos")}; the rest wait for the next run.`;
+  }
+  return `Looked at ${plural(run.checked_count, "new video", "new videos")}.`;
+}
+
+function VideosHead() {
+  return (
+    <Table.Thead>
+      <Table.Tr>
+        <Table.Th className="ui-videos-col-title">Title</Table.Th>
+        <Table.Th>Description</Table.Th>
+        <Table.Th className="ui-videos-col-duration">Duration</Table.Th>
+        <Table.Th className="ui-videos-col-channel">Channel</Table.Th>
+      </Table.Tr>
+    </Table.Thead>
+  );
+}
+
 export default function Videos() {
   const { token } = useAuth();
   const [industry, setIndustry] = useState<string>(INDUSTRIES[0]);
-  const [kind, setKind] = useState<api.VideoKind>("all");
   const [search, setSearch] = useState("");
   const [debouncedSearch] = useDebouncedValue(search, 350);
   const [page, setPage] = useState(1);
@@ -65,7 +93,7 @@ export default function Videos() {
   const [running, setRunning] = useState(false);
   const [lastRun, setLastRun] = useState<api.VideoRunResult | null>(null);
 
-  const queryKey = [industry, kind, debouncedSearch, page, reloadKey].join("|");
+  const queryKey = [industry, debouncedSearch, page, reloadKey].join("|");
   const loading = answered?.key !== queryKey;
   const loadError = answered?.error ?? null;
 
@@ -75,7 +103,6 @@ export default function Videos() {
     api
       .listVideos(token, {
         industry,
-        kind,
         search: debouncedSearch || undefined,
         limit: PAGE_SIZE,
         offset: (page - 1) * PAGE_SIZE,
@@ -94,22 +121,18 @@ export default function Videos() {
     return () => {
       cancelled = true;
     };
-  }, [token, industry, kind, debouncedSearch, page, reloadKey, queryKey]);
+  }, [token, industry, debouncedSearch, page, reloadKey, queryKey]);
 
   const total = data?.total ?? 0;
   const items = data?.items ?? [];
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const rangeFrom = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
   const rangeTo = Math.min(total, (page - 1) * PAGE_SIZE + items.length);
-  const hasActiveFilters = kind !== "all" || search !== "";
+  const hasActiveFilters = search !== "";
 
   // Every filter change starts again from the first page.
   function changeIndustry(v: string) {
     setIndustry(v);
-    setPage(1);
-  }
-  function changeKind(v: api.VideoKind) {
-    setKind(v);
     setPage(1);
   }
   function changeSearch(v: string) {
@@ -117,7 +140,6 @@ export default function Videos() {
     setPage(1);
   }
   function resetFilters() {
-    setKind("all");
     setSearch("");
     setPage(1);
   }
@@ -125,27 +147,28 @@ export default function Videos() {
     setReloadKey((k) => k + 1);
   }
 
-  async function findNewVideos() {
+  async function runAgent() {
     if (!token || running) return;
     const n = Number(count);
     setRunning(true);
+    setLastRun(null);
     const id = `video-run-${Date.now()}`;
     notify.loading({
       id,
-      title: "Finding new videos...",
-      message: `Reading your YouTube sources and summarising up to ${n} new ${n === 1 ? "video" : "videos"}. This can take a minute or two. Feel free to keep working.`,
+      title: "Video Agent is running...",
+      message: `Checking the newest videos from your YouTube sources to keep up to ${plural(n, "video", "videos")}. This can take a few minutes. Feel free to keep working.`,
     });
     try {
-      const run = await api.findVideos(token, industry, n);
+      const run = await api.runVideoAgent(token, industry, n);
       setLastRun(run);
-      notify.update({ id, tone: runTone(run), title: RUN_TITLES[run.status], message: run.message, autoClose: 6000 });
+      notify.update({ id, tone: runToastTone(run), title: RUN_TITLES[run.status], message: run.message, autoClose: 6000 });
       if (run.status === "ok") {
         setPage(1);
         reload();
       }
     } catch (err) {
-      const message = err instanceof ApiError ? err.message : "Couldn't find new videos. Try again.";
-      notify.update({ id, tone: "danger", title: "Couldn't find new videos", message, autoClose: 8000 });
+      const message = err instanceof ApiError ? err.message : "The Video Agent couldn't run. Try again.";
+      notify.update({ id, tone: "danger", title: "The Video Agent couldn't run", message, autoClose: 8000 });
     } finally {
       setRunning(false);
     }
@@ -156,11 +179,27 @@ export default function Videos() {
   let body;
   if (showSkeleton) {
     body = (
-      <div className="ui-video-grid" aria-busy="true" aria-label="Videos (loading)">
-        {Array.from({ length: SKELETON_CARDS }).map((_, i) => (
-          <VideoCardSkeleton key={i} />
-        ))}
-      </div>
+      <Table className="ui-videos-table" aria-busy="true" aria-label="Videos (loading)">
+        <VideosHead />
+        <Table.Tbody>
+          {Array.from({ length: 6 }).map((_, i) => (
+            <Table.Tr key={i} aria-hidden="true">
+              <Table.Td>
+                <span className="ui-sk ui-sk-text">Fabric capacity billing in 60 seconds</span>
+              </Table.Td>
+              <Table.Td>
+                <span className="ui-sk ui-sk-text">How capacity is billed and which settings change the cost.</span>
+              </Table.Td>
+              <Table.Td>
+                <span className="ui-sk ui-sk-text">1:35</span>
+              </Table.Td>
+              <Table.Td>
+                <span className="ui-sk ui-sk-text">Microsoft Azure</span>
+              </Table.Td>
+            </Table.Tr>
+          ))}
+        </Table.Tbody>
+      </Table>
     );
   } else if (loadError && data === null) {
     body = (
@@ -185,21 +224,21 @@ export default function Videos() {
     body = hasActiveFilters ? (
       <EmptyPanel
         icon={IconFilterOff}
-        title="No videos match these filters."
-        description="Try a different search or type, or clear the filters to see every video again."
+        title="No videos match this search."
+        description="Try another word, or clear the search to see every kept video again."
         action={
           <Button variant="default" onClick={resetFilters}>
-            Clear filters
+            Clear search
           </Button>
         }
       />
     ) : (
       <EmptyPanel
         icon={IconBrandYoutube}
-        title="No videos yet."
-        description="Find new videos reads your YouTube sources, saves the newest videos and Shorts with their subtitles, and writes a summary of each."
+        title="No videos kept yet."
+        description="Find new videos checks the newest videos and Shorts from your YouTube sources and keeps the ones that are 3 minutes or shorter and inside Dynatech's scope."
         action={
-          <Button variant="default" onClick={findNewVideos} loading={running}>
+          <Button variant="default" onClick={runAgent} loading={running}>
             Find new videos
           </Button>
         }
@@ -207,37 +246,56 @@ export default function Videos() {
     );
   } else {
     body = (
-      <div className="ui-video-grid" aria-label="Videos" data-loading={loading || undefined}>
-        {items.map((v) => (
-          <VideoCard key={v.id} video={v} />
-        ))}
-      </div>
+      <Table className="ui-videos-table" highlightOnHover aria-label="Kept videos" data-loading={loading || undefined}>
+        <VideosHead />
+        <Table.Tbody>
+          {items.map((v) => (
+            <Table.Tr key={v.id}>
+              <Table.Td className="ui-videos-col-title">
+                <a className="ui-videos-title" href={v.url} target="_blank" rel="noreferrer" title={v.title}>
+                  {v.title}
+                  <span className="sr-only"> (opens YouTube in a new tab)</span>
+                </a>
+              </Table.Td>
+              <Table.Td>
+                <ClampedText text={v.description} empty="No description on YouTube" />
+              </Table.Td>
+              <Table.Td className="ui-cell-muted ui-videos-col-duration">{formatDuration(v.duration_seconds)}</Table.Td>
+              <Table.Td className="ui-videos-col-channel">{v.channel}</Table.Td>
+            </Table.Tr>
+          ))}
+        </Table.Tbody>
+      </Table>
     );
   }
 
   const summaryParts = [
     industry,
-    KIND_PHRASE[kind],
     debouncedSearch ? `matching “${debouncedSearch}”` : null,
     "newest upload first",
   ].filter(Boolean) as string[];
 
-  const runDetails =
-    lastRun && (lastRun.warnings.length > 0 || lastRun.skipped_sources.length > 0 || lastRun.status === "failed")
-      ? lastRun
-      : null;
+  const runProblems = lastRun
+    ? [
+        ...lastRun.warnings.map((w) => ({ key: `w-${w}`, content: w })),
+        ...lastRun.skipped_sources.map((s) => ({
+          key: `s-${s.url}`,
+          content: `${s.category} couldn't be read: ${s.reason}`,
+        })),
+      ]
+    : [];
 
   return (
     <>
       <PageHeader
         icon={IconBrandYoutube}
         eyebrow="Create"
-        title="Videos"
-        description="Videos and Shorts from your YouTube sources, each with a summary written from its subtitles. Topics are made from blogs only, never from videos."
+        title="Video Agent"
+        description="Keeps the newest YouTube videos and Shorts from your YouTube sources that are 3 minutes or shorter and inside Dynatech's scope. A scope judge reads what each video says (its subtitles) and its YouTube description, and leaves out the rest."
         actions={
           <div className="ui-video-run-controls">
             <Select
-              aria-label="How many new videos to find"
+              aria-label="How many videos to keep"
               data={COUNT_OPTIONS}
               value={count}
               onChange={(v) => v && setCount(v)}
@@ -248,7 +306,7 @@ export default function Videos() {
             />
             <Button
               leftSection={<IconVideoPlus size={18} stroke={1.75} aria-hidden="true" />}
-              onClick={findNewVideos}
+              onClick={runAgent}
               loading={running}
             >
               Find new videos
@@ -257,40 +315,47 @@ export default function Videos() {
         }
       />
       <PageBody>
-        {runDetails && (
-          <Notice
-            tone={runDetails.status === "failed" ? "error" : "warning"}
-            title={runDetails.message}
-            action={
-              <Button
-                variant="subtle"
-                leftSection={<IconX size={16} stroke={1.75} aria-hidden="true" />}
-                onClick={() => setLastRun(null)}
-              >
-                Dismiss
-              </Button>
-            }
-            details={
-              runDetails.warnings.length + runDetails.skipped_sources.length > 0 ? (
-                <ul className="ui-video-run-details">
-                  {runDetails.warnings.map((w) => (
-                    <li key={w}>{w}</li>
-                  ))}
-                  {runDetails.skipped_sources.map((s) => (
-                    <li key={s.url}>
-                      {s.category} couldn't be read: {s.reason}
-                    </li>
-                  ))}
-                </ul>
-              ) : undefined
-            }
-          >
-            {runDetails.status === "failed" ? "Nothing was saved." : "Some videos need a look."}
-          </Notice>
+        {lastRun && (
+          <div className="ui-video-run-result">
+            <Notice
+              tone={runNoticeTone(lastRun)}
+              title={lastRun.message}
+              action={
+                <Button
+                  variant="subtle"
+                  leftSection={<IconX size={16} stroke={1.75} aria-hidden="true" />}
+                  onClick={() => setLastRun(null)}
+                >
+                  Dismiss
+                </Button>
+              }
+            >
+              {runSentence(lastRun)}
+              {lastRun.log_file && (
+                <span className="ui-video-run-log">
+                  {" "}
+                  The full process log is saved in <code>{lastRun.log_file}</code>.
+                </span>
+              )}
+            </Notice>
+            <ListNotice
+              tone="info"
+              label={`${plural(lastRun.left_out.length, "video", "videos")} left out`}
+              items={lastRun.left_out.map((x) => ({
+                key: x.url,
+                content: <LeftOutLine title={x.title} url={x.url} reason={x.reason} />,
+              }))}
+            />
+            <ListNotice
+              tone="warning"
+              label={plural(runProblems.length, "problem", "problems")}
+              items={runProblems}
+            />
+          </div>
         )}
 
         <TableCard
-          title="All videos"
+          title="Kept videos"
           count={showSkeleton ? undefined : total}
           busy={loading}
           summary={
@@ -306,7 +371,7 @@ export default function Videos() {
                   <span className="ui-summary-dot" aria-hidden="true" />
                   <button type="button" className="ui-clear-filters" onClick={resetFilters}>
                     <IconFilterOff size={16} stroke={1.75} aria-hidden="true" />
-                    Clear filters
+                    Clear search
                   </button>
                 </>
               )}
@@ -316,7 +381,7 @@ export default function Videos() {
             <SearchField
               value={search}
               onChange={changeSearch}
-              placeholder="Search title, summary or channel"
+              placeholder="Search title, description or channel"
               shortcut="/"
             />
           }
@@ -331,28 +396,13 @@ export default function Videos() {
                 allowDeselect={false}
                 rightSection={<IconSelector size={16} stroke={1.75} aria-hidden="true" />}
               />
-              <div className="ui-topics-field">
-                <span className="ui-field-label" id="videos-kind-label">
-                  Type
-                </span>
-                <SegmentedControl
-                  aria-labelledby="videos-kind-label"
-                  value={kind}
-                  onChange={(v) => changeKind(v as api.VideoKind)}
-                  data={[
-                    { value: "all", label: "All" },
-                    { value: "video", label: "Videos" },
-                    { value: "short", label: "Shorts" },
-                  ]}
-                />
-              </div>
             </div>
           }
           footer={
             total > 0 ? (
               <>
                 <span className="ui-topics-footer-range" aria-live="polite">
-                  Showing {rangeFrom}–{rangeTo} of {total} {total === 1 ? "video" : "videos"}
+                  Showing {rangeFrom}–{rangeTo} of {plural(total, "video", "videos")}
                 </span>
                 {totalPages > 1 && (
                   <Pagination total={totalPages} value={page} onChange={setPage} aria-label="Videos pages" />

@@ -47,7 +47,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     items: [
       { to: "/", label: "Research Agent", icon: IconSparkles },
       { to: "/topics", label: "Topics", icon: IconListDetails },
-      { to: "/videos", label: "Videos", icon: IconBrandYoutube },
+      { to: "/videos", label: "Video Agent", icon: IconBrandYoutube },
       { to: "/content", label: "Content", icon: IconFileText },
     ],
   },

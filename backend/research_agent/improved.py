@@ -3,10 +3,12 @@ Marketing team's rules):
 
 1. Several sources per topic: one topic is built from 1 to 5 fetched blog articles that cover the same announcement
    or theme, from every blog source in the database (topics come from blogs only, in both versions).
-2. Marketing rules: every topic belongs to one of Dynatech's four product pillars; hardware, Microsoft 365 / Office
+2. Marketing rules: every topic belongs to one of Dynatech's product pillars; hardware, Microsoft 365 / Office
    consumer apps, Marketplace / procurement / partner programs and corporate news are not topics; borderline
-   (mixed-fit) topics are flagged for review.
+   (mixed-fit) topics are flagged for review. The pillars, products and exclusions live in scope_judge/scope.py.
 3. Scores may repeat: nothing is dropped because two topics have the same score; the top N by score are kept.
+4. Scope judge: after the topics are written, an LLM judge (scope_judge/judge.py) checks every topic against the
+   scope again and drops the ones outside it. A few spare topics are asked for so the dropped ones can be replaced.
 
 Same database, same tables: the main source of each topic is stored in `topics.source_link` (what the Content
 Agent reads); the full source list, pillar and review flag come back with the run and go to its output file.
@@ -14,9 +16,11 @@ Agent reads); the full source list, pillar and review flag come back with the ru
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any
 from urllib.parse import urlparse
+
+from scope_judge import judge as scope_judge
+from scope_judge.scope import EXCLUSIONS, NOT_SOLD, PILLARS, excluded_area, pillars_text
 
 from . import llm_client as base
 from .llm_client import ResearchLLM
@@ -24,49 +28,8 @@ from .models import Candidate
 
 logger = logging.getLogger(__name__)
 
-# ------------------------------------------------------------------------------------- Marketing team's rules
-# Edit these lists to change the rules; nothing else needs to change.
-
-PILLARS: dict[str, list[str]] = {
-    "AI": ["Copilot", "Foundry", "Copilot Studio", "Azure OpenAI", "GitHub Copilot"],
-    "Data & BI": ["Fabric", "Power BI", "OneLake", "Purview"],
-    "Business Applications": ["Dynamics 365 (Sales, Finance, SCM, Customer Service)"],
-    "Microsoft Cloud & Low Code": ["Azure infrastructure", "Logic Apps", "Power Platform"],
-}
-
-# Out-of-scope areas. An article whose TITLE names one of these words is never sent to the model, and a topic whose
-# title or brief names one is rejected.
-EXCLUDED_WORDS: dict[str, list[str]] = {
-    "Hardware (CPU, GPU, chips, Azure Cobalt-type topics)": ["CPU", "GPU", "chip", "Cobalt"],
-    "Microsoft Marketplace / procurement / partner program topics": ["Marketplace", "procurement", "partner program"],
-}
-
-# Out-of-scope areas the model judges (no reliable word list).
-EXCLUDED_BY_JUDGEMENT = [
-    "pure Microsoft 365 / Office consumer app topics",
-    "Microsoft corporate news not tied to a product in scope",
-]
-
 MAX_ITEMS_PER_TOPIC = 5
-
-
-def _word_pattern(word: str) -> re.Pattern:
-    """Whole word or phrase, case-insensitive, optional plural "s" (chip / chips)."""
-    body = r"\s+".join(re.escape(w) for w in word.split())
-    return re.compile(rf"(?<![\w]){body}s?(?![\w])", re.IGNORECASE)
-
-
-_EXCLUDED_PATTERNS = [(area, _word_pattern(w)) for area, words in EXCLUDED_WORDS.items() for w in words]
-
-
-def excluded_area(*texts: str | None) -> tuple[str, str] | None:
-    """(area, matched text) when any text names an excluded word, else None."""
-    for text in texts:
-        for area, pattern in _EXCLUDED_PATTERNS:
-            match = pattern.search(text or "")
-            if match:
-                return area, match.group(0)
-    return None
+JUDGE_SPARE_TOPICS = 3  # asked for on top of N, so topics the scope judge drops can be replaced
 
 
 # --------------------------------------------------------------------------------------------- before the model
@@ -89,14 +52,14 @@ def filter_items(candidates: list[Candidate]) -> tuple[list[Candidate], list[dic
 # -------------------------------------------------------------------------------------------------- the prompt
 
 def _marketing_rules_text() -> str:
-    pillars = "\n".join(f"  - {name}: {', '.join(products)}" for name, products in PILLARS.items())
-    never = "; ".join([area[0].lower() + area[1:] for area in EXCLUDED_WORDS] + EXCLUDED_BY_JUDGEMENT)
+    never = "; ".join(area[0].lower() + area[1:] for area in EXCLUSIONS)
     return (
         "Marketing rules (from Dynatech's Marketing team):\n"
-        "- Dynatech covers four product pillars. Every topic belongs to exactly one of them; give it in `pillar`, "
-        "spelled exactly as here:\n"
-        f"{pillars}\n"
+        f"- Dynatech covers {len(PILLARS)} product pillars. Every topic belongs to exactly one of them; give it in "
+        "`pillar`, spelled exactly as here:\n"
+        f"{pillars_text()}\n"
         "- Do not make topics about products outside these pillars.\n"
+        f"- {NOT_SOLD}\n"
         f"- Never make a topic about: {never}.\n"
         "- A mixed-fit topic (for example Copilot together with Microsoft 365) may be included, but set "
         "borderline=true with a short borderline_reason. Otherwise set borderline=false and borderline_reason=null."
@@ -316,6 +279,29 @@ def rank_topics(llm: ResearchLLM, industry: str, candidates: list[Candidate], to
             "_order": order,
         })
     return results
+
+
+def judge_topics(llm: ResearchLLM, topics: list[dict], candidates: list[Candidate]) -> tuple[list[dict], list[dict]]:
+    """The scope judge's pass over the written topics, in one model call. Returns (topics in scope, with the
+    judge's pillar; topics left out, with the judge's reason). Raises LLMRankingError if the judge can't be reached."""
+    summaries = {c.url: c.summary for c in candidates}
+    items = []
+    for t in topics:
+        fields = [("caption", t["caption"]), ("brief", t["short_brief"])]
+        for s in t.get("sources", [])[:3]:
+            summary = summaries.get(s["url"]) or ""
+            fields.append(("source article", f"{s['title']}. {summary}".strip()))
+        items.append(scope_judge.JudgeItem(t["topic_name"], fields))
+
+    kept, left_out = [], []
+    for t, verdict in zip(topics, scope_judge.judge(llm, items, kind="topic")):
+        if verdict.in_scope:
+            kept.append({**t, "pillar": verdict.pillar})
+        else:
+            left_out.append({"title": t["topic_name"], "url": t["source_link"], "reason": verdict.why_left_out()})
+    if left_out:
+        logger.info("Scope judge left out %d topic(s)", len(left_out))
+    return kept, left_out
 
 
 def select_top(topics: list[dict], n: int) -> list[dict]:

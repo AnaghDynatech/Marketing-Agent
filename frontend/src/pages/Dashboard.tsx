@@ -23,6 +23,7 @@ import { PageBody, PageHeader } from "../components/ui/PageHeader";
 import { FilterBand, FilterBandSpacer, SectionCard, SectionHeading } from "../components/ui/SectionCard";
 import { FreshnessIndicator } from "../components/ui/FreshnessIndicator";
 import { Notice } from "../components/ui/Notice";
+import { LeftOutLine, ListNotice } from "../components/ui/ListNotice";
 import { SummaryBanner, SummaryBannerSkeleton } from "../components/ui/SummaryBanner";
 import { StatusChip } from "../components/ui/StatusChip";
 import { TopicCard, TopicCardSkeleton } from "../components/ui/TopicCard";
@@ -41,9 +42,9 @@ const VERSION_LABELS: Record<api.ResearchMode, string> = {
   improved: "Improved version",
 };
 const VERSION_HINTS: Record<api.ResearchMode, string> = {
-  classic: "Current version: one blog article per topic. Topics come from blog sources only; videos are on the Videos page.",
+  classic: "Current version: one blog article per topic. Topics come from blog sources only; videos are on the Video Agent page.",
   improved:
-    "Improved version: each topic is built from several blog articles, follows the Marketing team's rules, and the top topics are kept by score, equal scores included. Videos are on the Videos page.",
+    "Improved version: each topic is built from several blog articles and follows the Marketing team's rules; a scope judge then leaves out topics outside Dynatech's scope, and the top topics are kept by score, equal scores included. Videos are on the Video Agent page.",
 };
 
 type LoadState = "loading" | "ready" | "none" | "error";
@@ -76,7 +77,6 @@ export default function Dashboard() {
   // Which Research Agent version runs and whose results are shown (for this visit).
   const [mode, setMode] = useState<api.ResearchMode>("classic");
   const modeRef = useRef<api.ResearchMode>("classic");
-  const [showExcluded, setShowExcluded] = useState(false);
 
   // Today's run: loaded on open (so results survive navigation and refresh),
   // replaced by the result of "Generate topics".
@@ -84,7 +84,6 @@ export default function Dashboard() {
   const [runState, setRunState] = useState<LoadState>("loading");
   const [running, setRunning] = useState(false);
   const [showAllTopics, setShowAllTopics] = useState(false);
-  const [showWarnings, setShowWarnings] = useState(false);
   const runRequest = useRef(0);
 
   const [ownTopics, setOwnTopics] = useState<api.OwnTopic[]>([]);
@@ -131,8 +130,6 @@ export default function Dashboard() {
     setMode(next);
     setRunState("loading");
     setShowAllTopics(false);
-    setShowWarnings(false);
-    setShowExcluded(false);
   }
 
   function loadOwnTopics() {
@@ -182,8 +179,6 @@ export default function Dashboard() {
         setResult(run);
         setRunState("ready");
         setShowAllTopics(false);
-        setShowWarnings(false);
-        setShowExcluded(false);
       }
       notify.update({
         id: notifId,
@@ -265,6 +260,8 @@ export default function Dashboard() {
   const topics = result?.topics ?? [];
   const runMode: api.ResearchMode = result?.mode === "improved" ? "improved" : "classic";
   const excludedItems = result?.excluded_items ?? [];
+  const judgedOut = result?.judged_out ?? [];
+  const runKey = result ? `${runMode}-${result.generated_at_utc}` : "none";
   const shownTopics = showAllTopics ? topics : topics.slice(0, VISIBLE_TOPICS);
   const warnings = result?.warnings ?? [];
   const showRunSkeleton = runState === "loading" || (running && runState !== "ready");
@@ -430,82 +427,33 @@ export default function Dashboard() {
               }
             />
 
-            {warnings.length > 0 && (
-              <Notice
-                tone="warning"
-                action={
-                  <Button
-                    variant="subtle"
-                    size="compact-sm"
-                    aria-expanded={showWarnings}
-                    aria-controls="run-warnings"
-                    rightSection={
-                      showWarnings ? (
-                        <IconChevronUp size={16} stroke={1.75} aria-hidden="true" />
-                      ) : (
-                        <IconChevronDown size={16} stroke={1.75} aria-hidden="true" />
-                      )
-                    }
-                    onClick={() => setShowWarnings((v) => !v)}
-                  >
-                    {showWarnings ? "Hide" : "Show"}
-                  </Button>
-                }
-                details={
-                  showWarnings ? (
-                    <ul className="ui-notice-details" id="run-warnings">
-                      {warnings.map((w, i) => (
-                        <li key={i}>{w}</li>
-                      ))}
-                    </ul>
-                  ) : null
-                }
-              >
-                <span className="ui-tabular">
-                  {warnings.length} {warnings.length === 1 ? "warning" : "warnings"}
-                </span>
-              </Notice>
-            )}
+            {/* Keyed by the run, so the lists start closed again when another run is shown. */}
+            <ListNotice
+              key={`warnings-${runKey}`}
+              tone="warning"
+              label={`${warnings.length} ${warnings.length === 1 ? "warning" : "warnings"}`}
+              items={warnings.map((w, i) => ({ key: `${i}`, content: w }))}
+            />
 
-            {excludedItems.length > 0 && (
-              <Notice
-                tone="info"
-                action={
-                  <Button
-                    variant="subtle"
-                    size="compact-sm"
-                    aria-expanded={showExcluded}
-                    aria-controls="run-excluded"
-                    rightSection={
-                      showExcluded ? (
-                        <IconChevronUp size={16} stroke={1.75} aria-hidden="true" />
-                      ) : (
-                        <IconChevronDown size={16} stroke={1.75} aria-hidden="true" />
-                      )
-                    }
-                    onClick={() => setShowExcluded((v) => !v)}
-                  >
-                    {showExcluded ? "Hide" : "Show"}
-                  </Button>
-                }
-                details={
-                  showExcluded ? (
-                    <ul className="ui-notice-details" id="run-excluded">
-                      {excludedItems.map((x) => (
-                        <li key={x.url}>
-                          {x.title} ({x.reason})
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null
-                }
-              >
-                <span className="ui-tabular">
-                  {excludedItems.length} {excludedItems.length === 1 ? "article" : "articles"} left out by the
-                  Marketing rules
-                </span>
-              </Notice>
-            )}
+            <ListNotice
+              key={`excluded-${runKey}`}
+              tone="info"
+              label={`${excludedItems.length}${excludedItems.length === 1 ? "article" : "articles"} left out by the Marketing rules`}
+              items={excludedItems.map((x) => ({
+                key: x.url,
+                content: <LeftOutLine title={x.title} url={x.url} reason={x.reason} />,
+              }))}
+            />
+
+            <ListNotice
+              key={`judged-${runKey}`}
+              tone="info"
+              label={`${judgedOut.length}${judgedOut.length === 1 ? "topic" : "topics"} left out by the scope judge`}
+              items={judgedOut.map((x, i) => ({
+                key: `${i}-${x.url}`,
+                content: <LeftOutLine title={x.title} url={x.url} reason={x.reason} />,
+              }))}
+            />
 
             <section className="ui-stack-14" aria-labelledby="todays-topics">
               <SectionHeading

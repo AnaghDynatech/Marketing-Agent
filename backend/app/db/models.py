@@ -125,10 +125,11 @@ class VideoTranscript(Base):
 
 
 class Video(Base):
-    """A YouTube video or Short found by the Research Agent's video selection (Marketing team: YouTube is used only
-    for video posts, never for topics). Keeps what YouTube says about it (title, description, thumbnail, date, views),
-    its subtitles (timed lines) and transcript (the same words as one text), and a summary written from the
-    transcript, or from the description when YouTube has no subtitles for it. See research_agent/video_selection.py."""
+    """A YouTube video or Short kept by the Video Agent: 3 minutes or shorter and inside Dynatech's scope (Marketing
+    team: YouTube is used only for video posts, never for topics). Keeps what the Video Agent page shows (title,
+    YouTube's own description, duration, channel name as YouTube shows it) plus the link, YouTube id and upload date.
+    The subtitles the scope judge read are not kept. Who ran the agent and why each video was kept or left out is in
+    audit_log (action "video_checked"). See video_agent/agent.py."""
 
     __tablename__ = "videos"
 
@@ -137,28 +138,12 @@ class Video(Base):
     video_id: Mapped[str] = mapped_column(String(20))  # YouTube's 11-character id
     url: Mapped[str] = mapped_column(String(500))
     title: Mapped[str] = mapped_column(Text)
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    thumbnail_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
-    is_short: Mapped[bool] = mapped_column(Boolean, default=False)
-    # The video source it was found through: its name (the source's category) and link. Plain text, so deleting
-    # a source on the Sources page never touches the videos already found.
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)  # YouTube's own description
+    duration_seconds: Mapped[int] = mapped_column(Integer)
+    # The YouTube source's name (its category on the Sources page). Plain text, so deleting a source never touches
+    # the videos already kept.
     channel: Mapped[str] = mapped_column(String(200))
-    channel_url: Mapped[str] = mapped_column(String(1000))
-    published_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    view_count: Mapped[int | None] = mapped_column(Integer, nullable=True)  # when the video was found
-    # available | none (YouTube has no subtitles for it) | failed (could not be read this time; tried again later)
-    transcript_status: Mapped[str] = mapped_column(String(20))
-    transcript_language: Mapped[str | None] = mapped_column(String(20), nullable=True)
-    duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    subtitles: Mapped[list] = mapped_column(JSON, default=list)  # [{"start": s, "duration": s, "text": "..."}]
-    transcript: Mapped[str | None] = mapped_column(Text, nullable=True)
-    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
-    summary_basis: Mapped[str | None] = mapped_column(String(20), nullable=True)  # transcript | description
-    found_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[dt.datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
+    published_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # upload date
 
     __table_args__ = (UniqueConstraint("industry_id", "video_id", name="uq_video_industry_video_id"),)
 

@@ -30,6 +30,10 @@ def _render_txt(result: ResearchRunResult) -> str:
         lines.append(f"Skipped {len(result.skipped_sources)} source(s):")
         for s in result.skipped_sources:
             lines.append(f"  - [{s.source_type}] {s.category}: {s.url} -> {s.reason}")
+    if result.judged_out:
+        lines.append(f"Left out by the scope judge: {len(result.judged_out)} topic(s):")
+        for x in result.judged_out:
+            lines.append(f"  - {x.get('title')}: {x.get('reason')}")
     lines.append("")
     for t in result.topics:
         lines.append(f"{t.rank}. {t.topic_name}  (score {t.score}, {t.source_type})")

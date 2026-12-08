@@ -169,6 +169,8 @@ export interface ResearchRunResult {
   mode?: ResearchMode;
   /** Improved version only: fetched articles the Marketing rules (or a YouTube link) kept away from the model. */
   excluded_items?: { title: string; url: string; source: string; reason: string }[];
+  /** Improved version only: topics the scope judge left out as outside Dynatech's scope. */
+  judged_out?: LeftOutItem[];
 }
 
 export interface TopicListItem {
@@ -455,29 +457,23 @@ export function getTopicSources(topicId: number): Promise<TopicSources> {
   return request<TopicSources>(`/topics/${topicId}/sources`);
 }
 
-// ---- Videos: the Research Agent's video selection (YouTube videos and Shorts, never topics) ----
+// ---- Video Agent: YouTube videos and Shorts, 3 minutes or shorter, inside Dynatech's scope (never topics) ----
 
 export const DEFAULT_VIDEOS_PER_RUN = 3;
 export const MAX_VIDEOS_PER_RUN = 10;
 
-/** A saved video as the Videos page lists it (its subtitles and transcript stay on the server). */
+/** A video the Video Agent kept. */
 export interface VideoItem {
   id: number;
   video_id: string;
   title: string;
-  url: string;
-  thumbnail_url: string | null;
-  is_short: boolean;
+  /** YouTube's own description of the video. */
+  description: string | null;
+  duration_seconds: number;
   channel: string;
+  url: string;
+  /** Upload date. */
   published_at: string | null;
-  view_count: number | null;
-  duration_seconds: number | null;
-  summary: string | null;
-  /** What the summary was written from. */
-  summary_basis: "transcript" | "description" | null;
-  /** available | none (YouTube has no subtitles) | failed (couldn't be read; the next run tries again) */
-  transcript_status: "available" | "none" | "failed";
-  created_at: string | null;
 }
 
 export interface VideoListResponse {
@@ -485,26 +481,38 @@ export interface VideoListResponse {
   items: VideoItem[];
 }
 
-export type VideoKind = "all" | "video" | "short";
-
 export interface VideoListFilters {
   industry?: string;
-  kind?: VideoKind;
   search?: string;
   limit?: number;
   offset?: number;
 }
 
+/** Something an agent looked at and left out, with the reason (scope judge, length or title check). */
+export interface LeftOutItem {
+  title: string;
+  url: string;
+  reason: string;
+}
+
 export interface VideoRunResult {
   industry: string;
-  status: "ok" | "no_new" | "failed" | "in_progress";
+  status: "ok" | "no_new" | "no_match" | "failed" | "in_progress";
   requested: number;
   message: string;
+  /** Kept by this run. */
   videos: VideoItem[];
+  /** Uploads from the YouTube channels never checked before. */
+  new_count: number;
+  /** Of those, looked at by this run. */
   checked_count: number;
-  already_saved_count: number;
+  left_out: LeftOutItem[];
   skipped_sources: { url: string; category: string; reason: string }[];
   warnings: string[];
+  /** Where this run's step-by-step process log was saved (every run writes one). */
+  log_file?: string | null;
+  /** YouTube Data API calls of this run (1 quota unit each). */
+  youtube_api_calls?: number;
 }
 
 export function listVideos(token: string, filters: VideoListFilters): Promise<VideoListResponse> {
@@ -515,7 +523,7 @@ export function listVideos(token: string, filters: VideoListFilters): Promise<Vi
   return request<VideoListResponse>(`/videos?${params}`, {}, token);
 }
 
-export function findVideos(token: string, industry: string, count: number): Promise<VideoRunResult> {
+export function runVideoAgent(token: string, industry: string, count: number): Promise<VideoRunResult> {
   const params = new URLSearchParams({ industry, count: String(count) });
   return request<VideoRunResult>(`/videos/run?${params}`, { method: "POST" }, token);
 }
