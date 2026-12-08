@@ -364,6 +364,43 @@
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
 }
+/* Dragging a card one column to the right (Awaiting -> Marketing -> Director). */
+.ui-board-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+.ui-board-card[data-draggable] {
+  cursor: grab;
+}
+.ui-board-card[data-draggable] .ui-board-card-link {
+  cursor: inherit;
+}
+.ui-board-card[data-draggable]:active {
+  cursor: grabbing;
+}
+.ui-board-card[data-dragging] {
+  opacity: 0.45;
+  box-shadow: none;
+}
+.ui-board-card[aria-busy='true'] {
+  opacity: 0.6;
+  pointer-events: none;
+}
+.ui-board-col {
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+}
+.ui-board-col[data-drop] {
+  border-color: var(--action-primary);
+  border-style: dashed;
+  border-top-style: solid;
+}
+.ui-board-col[data-drop='over'] {
+  background-color: color-mix(in srgb, var(--action-primary) 9%, var(--surface-subtle));
+}
 /* Above the stretched link, so it deletes instead of opening the post. */
 .ui-board-card-delete {
   position: relative;

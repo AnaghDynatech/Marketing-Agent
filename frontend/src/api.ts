@@ -6,9 +6,12 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** The server's own sentence, kept even when `message` is replaced by a shared one (a 403 says "no permission"). */
+  detail: string | null;
+  constructor(status: number, message: string, detail: string | null = null) {
     super(message);
     this.status = status;
+    this.detail = detail;
   }
 }
 
@@ -82,13 +85,14 @@ async function request<T>(
     } catch {
       // response wasn't JSON - fall back to statusText
     }
-    let message = detailToMessage(detail) ?? (res.statusText || `Request failed (${res.status}).`);
+    const serverMessage = detailToMessage(detail);
+    let message = serverMessage ?? (res.statusText || `Request failed (${res.status}).`);
     if (res.status === 403) message = FORBIDDEN_MESSAGE;
     if (res.status === 401 && path !== "/auth/login") {
       message = SESSION_EXPIRED_MESSAGE;
       unauthorizedHandler?.();
     }
-    throw new ApiError(res.status, message);
+    throw new ApiError(res.status, message, serverMessage);
   }
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
@@ -110,6 +114,19 @@ export interface LoginResponse {
   user: User;
 }
 
+/** Which Research Agent runs: "classic" (the current version) or "improved". */
+export type ResearchMode = "classic" | "improved";
+
+/** One article an improved-version topic is built from. */
+export interface TopicSourceItem {
+  source: string;
+  title: string;
+  url: string;
+  published: string | null;
+  /** The main article: its link is the topic's source_link, the page the Content Agent reads. */
+  is_primary: boolean;
+}
+
 export interface Topic {
   rank: number | null;
   topic_name: string;
@@ -121,6 +138,12 @@ export interface Topic {
   industry: string;
   is_own_topic: boolean;
   author_name: string | null;
+  // Improved version only (empty for the current version): every article the topic is built from, its Dynatech
+  // product pillar, and whether it is borderline (Marketing rules). Returned with the run, not stored per topic.
+  sources?: TopicSourceItem[];
+  pillar?: string | null;
+  needs_review?: boolean;
+  review_reason?: string | null;
 }
 
 export interface SkippedSource {
@@ -142,6 +165,10 @@ export interface ResearchRunResult {
   used_web_search: boolean;
   topics_per_run: number;
   generated_at_utc: string;
+  /** Which version made the run. */
+  mode?: ResearchMode;
+  /** Improved version only: fetched articles the Marketing rules (or a YouTube link) kept away from the model. */
+  excluded_items?: { title: string; url: string; source: string; reason: string }[];
 }
 
 export interface TopicListItem {
@@ -296,6 +323,8 @@ export interface ContentConfig {
 
 export interface ContentPostSummary {
   id: number;
+  /** Who created the post; nobody reviews their own. */
+  owner_id: number | null;
   topic_id: number | null;
   topic_name: string | null;
   status: string;
@@ -394,19 +423,101 @@ export function triggerResearch(
   industry: string,
   topicsPerRun: number,
   refresh: boolean,
+  mode: ResearchMode = "classic",
 ): Promise<ResearchRunResult> {
   const params = new URLSearchParams({
     industry,
     refresh: String(refresh),
     topics_per_run: String(topicsPerRun),
+    mode,
   });
   return request<ResearchRunResult>(`/research/run?${params}`, { method: "POST" }, token);
 }
 
-export function getTodaysTopics(industry: string, topicsPerRun?: number): Promise<ResearchRunResult> {
-  const params = new URLSearchParams({ industry });
+export function getTodaysTopics(
+  industry: string,
+  topicsPerRun?: number,
+  mode: ResearchMode = "classic",
+): Promise<ResearchRunResult> {
+  const params = new URLSearchParams({ industry, mode });
   if (topicsPerRun) params.set("topics_per_run", String(topicsPerRun));
   return request<ResearchRunResult>(`/research/topics?${params}`);
+}
+
+/** Where a topic came from: every article/video of an improved-version topic, or the one source of the others. */
+export interface TopicSources {
+  topic_id: number;
+  research_mode: ResearchMode;
+  sources: TopicSourceItem[];
+}
+
+export function getTopicSources(topicId: number): Promise<TopicSources> {
+  return request<TopicSources>(`/topics/${topicId}/sources`);
+}
+
+// ---- Videos: the Research Agent's video selection (YouTube videos and Shorts, never topics) ----
+
+export const DEFAULT_VIDEOS_PER_RUN = 3;
+export const MAX_VIDEOS_PER_RUN = 10;
+
+/** A saved video as the Videos page lists it (its subtitles and transcript stay on the server). */
+export interface VideoItem {
+  id: number;
+  video_id: string;
+  title: string;
+  url: string;
+  thumbnail_url: string | null;
+  is_short: boolean;
+  channel: string;
+  published_at: string | null;
+  view_count: number | null;
+  duration_seconds: number | null;
+  summary: string | null;
+  /** What the summary was written from. */
+  summary_basis: "transcript" | "description" | null;
+  /** available | none (YouTube has no subtitles) | failed (couldn't be read; the next run tries again) */
+  transcript_status: "available" | "none" | "failed";
+  created_at: string | null;
+}
+
+export interface VideoListResponse {
+  total: number;
+  items: VideoItem[];
+}
+
+export type VideoKind = "all" | "video" | "short";
+
+export interface VideoListFilters {
+  industry?: string;
+  kind?: VideoKind;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface VideoRunResult {
+  industry: string;
+  status: "ok" | "no_new" | "failed" | "in_progress";
+  requested: number;
+  message: string;
+  videos: VideoItem[];
+  checked_count: number;
+  already_saved_count: number;
+  skipped_sources: { url: string; category: string; reason: string }[];
+  warnings: string[];
+}
+
+export function listVideos(token: string, filters: VideoListFilters): Promise<VideoListResponse> {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== null && value !== "") params.set(key, String(value));
+  }
+  return request<VideoListResponse>(`/videos?${params}`, {}, token);
+}
+
+export function findVideos(token: string, industry: string, count: number): Promise<VideoRunResult> {
+  const params = new URLSearchParams({ industry, count: String(count) });
+  return request<VideoRunResult>(`/videos/run?${params}`, { method: "POST" }, token);
 }
 
 export function submitOwnTopic(

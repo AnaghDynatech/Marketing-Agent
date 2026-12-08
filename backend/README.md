@@ -38,23 +38,23 @@ be added later by inserting rows into the `sources`/`industries` tables.
   count gets its own `research_runs` row, same append-only model as above).
   Valid range: `MIN_TOPICS_PER_RUN`-`MAX_TOPICS_PER_RUN` in `config.py`
   (currently 1-50).
-- If fixed sources don't
-  yield enough good topics, it falls back to Foundry's hosted `web_search`
-  tool (`llm_client.find_web_topics`) to fill the remaining slots - grounded
-  via the same index-based trick as fixed sources (the model picks from real
-  search-result citations by number; it can't invent a link).
-- **Video transcripts**: for every YouTube video candidate, the real subtitle
-  track is fetched (via `youtube-transcript-api` - YouTube's own timedtext
-  endpoint now requires a browser proof-of-origin token, confirmed by testing
-  a plain `requests` call against it, so this is the one dependency in the
-  project used instead of hand-rolled HTTP) and cached permanently in
-  `video_transcripts`, keyed by video URL - a video is never re-fetched once
-  its transcript status is known. A bounded excerpt (`RESEARCH_TRANSCRIPT_
-  EXCERPT_CHARS`, default 1500 chars) is passed into the ranking/caption
-  prompt so captions are grounded in what's actually said, not just the thin
-  RSS description. Videos with no captions available fall back to exactly
-  today's behavior (title + description only) - nothing breaks, nothing is
-  excluded.
+- **Two Research Agent tasks (Marketing team's rule)**:
+  1. *Topic generation* reads **blog sources only**, in both versions (current
+     and improved). YouTube, eBook and web-search results never become topics;
+     if the blogs give fewer good topics than asked for, the run is `partial`
+     with a warning (no web-search fill; `llm_client.find_web_topics` is kept
+     but not called).
+  2. *Video selection* (`research_agent/video_selection.py`, `POST /videos/run`,
+     the Videos page) reads the YouTube sources' channel feeds (videos and
+     Shorts), takes the newest videos not saved yet (1-10 per run), fetches
+     each one's subtitles (via `youtube-transcript-api` - YouTube's own
+     timedtext endpoint requires a browser proof-of-origin token, so this is
+     the one dependency used instead of hand-rolled HTTP), and has the model
+     write a summary from the transcript (from the YouTube description when
+     there are no subtitles). Each video is stored in the `videos` table:
+     title, description, thumbnail, link, date, views, timed subtitles,
+     transcript and summary. Create the table once with
+     `python -m scripts.create_videos_table`.
 - **Uploaded file sources**: `POST /sources/upload` accepts any file. An xlsx
   matching the known bulk format (`app/sources_import.py`, same sheets as
   `Social Media Repository.xlsx`) is imported as many `sources` rows at once;
@@ -194,10 +194,6 @@ verified by hand against the real local Postgres instance.)
 - Only the IT industry has real sources; other industries return "no sources
   configured" until rows are added to the `sources`/`industries` tables (via
   the import script or directly) for them.
-- The web search fallback depends on Foundry's hosted `web_search` tool being
-  enabled on your deployment. If it isn't, `find_web_topics` just returns
-  nothing and the run stays `partial` with a clear warning - it never crashes
-  the pipeline.
 - Now pointed at a shared Azure Database for PostgreSQL server instead of the
   local portable instance - see the "Database" section above. Every DB call
   now goes over the network instead of localhost, so pipeline runs take
@@ -205,10 +201,10 @@ verified by hand against the real local Postgres instance.)
 - Jobs run synchronously inside the API request. Fine for Research (seconds);
   will need a real polling worker (`FOR UPDATE SKIP LOCKED`, as the
   architecture describes) once Content/Visual/Publisher jobs take longer.
-- A transcript fetch that fails for environmental reasons (blocked, timeout,
-  YouTube changing its page structure) is never cached as "no transcript" -
-  only a confirmed absence of captions is permanent. A transient failure is
-  just retried on the next run.
+- A subtitle fetch that fails for environmental reasons (blocked, timeout,
+  YouTube changing its page structure) is saved as `transcript_status =
+  failed`, never as "no subtitles" - only a confirmed absence of captions is
+  permanent. The next video run tries failed videos again in its spare slots.
 - E-books (LinkedIn showcase pages) are tracked as sources but never
   auto-fetched, matching the architecture's own LinkedIn-scraping prohibition;
   they need to be uploaded as PDFs or added as links some other way.

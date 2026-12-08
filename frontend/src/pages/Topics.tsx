@@ -655,6 +655,61 @@ function OriginCell({ topic }: { topic: api.TopicListItem }) {
   );
 }
 
+// Where the topic came from, loaded when the dialog opens: all the articles/videos an improved-version topic was
+// built from (main one first), or the one source of a current-version or user-typed topic.
+function TopicSourcesBlock({ topicId }: { topicId: number }) {
+  const [loaded, setLoaded] = useState<{ id: number; sources: api.TopicSourceItem[] | null } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getTopicSources(topicId)
+      .then((res) => !cancelled && setLoaded({ id: topicId, sources: res.sources }))
+      .catch(() => !cancelled && setLoaded({ id: topicId, sources: null }));
+    return () => {
+      cancelled = true;
+    };
+  }, [topicId]);
+
+  const current = loaded && loaded.id === topicId ? loaded : null;
+  const sources = current?.sources ?? [];
+  const title =
+    current && current.sources && sources.length > 0
+      ? `Based on ${sources.length} ${sources.length === 1 ? "source" : "sources"}`
+      : "Sources";
+
+  return (
+    <section className="ui-topic-block" aria-busy={current === null || undefined}>
+      <h3 className="ui-topic-block-title">{title}</h3>
+      {current === null ? (
+        <p className="ui-topic-block-text">
+          <span className="ui-sk ui-sk-text">Loading the sources of this topic</span>
+        </p>
+      ) : current.sources === null ? (
+        <p className="ui-topic-block-text">Couldn't load the sources. Close and open the topic again to retry.</p>
+      ) : sources.length === 0 ? (
+        <p className="ui-topic-block-text">This topic has no source link.</p>
+      ) : (
+        <ul className="ui-topic-sources">
+          {sources.map((s) => (
+            <li key={s.url} className="ui-topic-source">
+              <span className="ui-topic-source-name">
+                {s.source}
+                {s.is_primary && sources.length > 1 && <Chip>Main</Chip>}
+              </span>
+              <a className="ui-topic-source-link" href={s.url} target="_blank" rel="noreferrer">
+                {s.title}
+                <IconExternalLink size={14} stroke={1.75} aria-hidden="true" />
+              </a>
+              {s.published && <span className="ui-topic-source-date">{formatDate(s.published)}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 function TopicDialog({
   topic,
   opened,
@@ -699,6 +754,7 @@ function TopicDialog({
               <p className="ui-topic-block-text">{t.short_brief}</p>
             </section>
           )}
+          <TopicSourcesBlock topicId={t.id} />
 
           <div className="ui-dialog-footer">
             <Button variant="default" onClick={onClose}>

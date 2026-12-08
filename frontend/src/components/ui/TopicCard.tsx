@@ -1,10 +1,13 @@
+import { Tooltip } from "@mantine/core";
 import { Chip } from "./Chip";
+import { StatusChip } from "./StatusChip";
 import { ScoreMeter } from "./ScoreMeter";
 import { ExternalLink } from "./ExternalLink";
 import { sourceTypeInfo } from "../../lib/sourceType";
 
 // One researched topic: rank, source kind, score, title (2 lines), caption (3 lines),
-// "Open source" link and a date label in the footer.
+// "Open source" link and a date label in the footer. An improved-version topic can also show its pillar, a
+// "Needs review" chip (reason on hover) and the articles it is built from.
 export function TopicCard({
   rank,
   sourceType,
@@ -13,6 +16,9 @@ export function TopicCard({
   caption,
   link,
   dateLabel,
+  pillar,
+  reviewReason,
+  sources,
 }: {
   rank: number | null;
   sourceType: string;
@@ -21,6 +27,10 @@ export function TopicCard({
   caption: string;
   link?: string | null;
   dateLabel?: string;
+  pillar?: string | null;
+  /** Set when the topic is borderline and needs a person's review. */
+  reviewReason?: string | null;
+  sources?: { source: string; title: string; url: string; is_primary: boolean }[];
 }) {
   const source = sourceTypeInfo(sourceType);
   const SourceIcon = source.icon;
@@ -35,10 +45,39 @@ export function TopicCard({
         <Chip icon={<SourceIcon size={14} stroke={1.75} aria-hidden="true" />}>{source.label}</Chip>
         <ScoreMeter score={score} />
       </div>
+      {(pillar || reviewReason) && (
+        <div className="ui-topic-card-flags">
+          {pillar && <Chip>{pillar}</Chip>}
+          {reviewReason && (
+            <Tooltip label={reviewReason} multiline w={300} withinPortal>
+              <span tabIndex={0} className="ui-topic-card-flag">
+                <StatusChip tone="warning" label="Needs review" withIcon={false} />
+              </span>
+            </Tooltip>
+          )}
+        </div>
+      )}
       <h3 className="ui-topic-card-title" title={title}>
         {title}
       </h3>
       <p className="ui-topic-card-caption">{caption}</p>
+      {sources && sources.length > 0 && (
+        <div className="ui-topic-card-sources">
+          <span className="ui-topic-card-sources-label">
+            Based on {sources.length} {sources.length === 1 ? "source" : "sources"}
+          </span>
+          <ul>
+            {sources.map((s) => (
+              <li key={s.url}>
+                {s.is_primary && <span className="ui-topic-card-main">Main: </span>}
+                <a href={s.url} target="_blank" rel="noreferrer" title={s.title}>
+                  {s.source}: {s.title}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <div className="ui-topic-card-footer">
         {link ? <ExternalLink href={link}>Open source</ExternalLink> : null}
         {dateLabel && <span className="ui-topic-card-date">{dateLabel}</span>}

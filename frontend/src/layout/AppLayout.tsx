@@ -12,6 +12,7 @@ import {
 } from "@mantine/core";
 import { useDisclosure, useHotkeys, useLocalStorage, useMediaQuery } from "@mantine/hooks";
 import {
+  IconBrandYoutube,
   IconChevronDown,
   IconCircleCheck,
   IconClipboardCheck,
@@ -46,6 +47,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     items: [
       { to: "/", label: "Research Agent", icon: IconSparkles },
       { to: "/topics", label: "Topics", icon: IconListDetails },
+      { to: "/videos", label: "Videos", icon: IconBrandYoutube },
       { to: "/content", label: "Content", icon: IconFileText },
     ],
   },

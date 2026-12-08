@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { Button, NumberInput, Select, Switch, Textarea, TextInput } from "@mantine/core";
+import { Button, NumberInput, SegmentedControl, Select, Switch, Textarea, TextInput } from "@mantine/core";
 import {
   IconArrowRight,
   IconChevronDown,
@@ -34,16 +34,26 @@ const INDUSTRIES = ["IT"];
 const MIN_TOPICS_PER_RUN = 1;
 const MAX_TOPICS_PER_RUN = 10;
 const VISIBLE_TOPICS = 6;
-const BANNER_METRICS = ["Status", "Source", "Web search", "Generated"];
+const BANNER_METRICS = ["Status", "Source", "Articles read", "Generated"];
+
+const VERSION_LABELS: Record<api.ResearchMode, string> = {
+  classic: "Current version",
+  improved: "Improved version",
+};
+const VERSION_HINTS: Record<api.ResearchMode, string> = {
+  classic: "Current version: one blog article per topic. Topics come from blog sources only; videos are on the Videos page.",
+  improved:
+    "Improved version: each topic is built from several blog articles, follows the Marketing team's rules, and the top topics are kept by score, equal scores included. Videos are on the Videos page.",
+};
 
 type LoadState = "loading" | "ready" | "none" | "error";
 type RunLoad = { state: LoadState; run: api.ResearchRunResult | null };
 type OwnTopicsLoad = { state: LoadState; topics: api.OwnTopic[] };
 
-// Today's run for an industry; a 404 means no research run yet today.
-async function fetchTodaysRun(industry: string): Promise<RunLoad> {
+// Today's run for an industry and version; a 404 means that version has no run yet today.
+async function fetchTodaysRun(industry: string, mode: api.ResearchMode): Promise<RunLoad> {
   try {
-    return { state: "ready", run: await api.getTodaysTopics(industry) };
+    return { state: "ready", run: await api.getTodaysTopics(industry, undefined, mode) };
   } catch (err) {
     return { state: err instanceof ApiError && err.status === 404 ? "none" : "error", run: null };
   }
@@ -63,6 +73,10 @@ export default function Dashboard() {
   const [industry, setIndustry] = useState(INDUSTRIES[0]);
   const [topicsPerRun, setTopicsPerRun] = useState<number | string>(10);
   const [forceRefresh, setForceRefresh] = useState(false);
+  // Which Research Agent version runs and whose results are shown (for this visit).
+  const [mode, setMode] = useState<api.ResearchMode>("classic");
+  const modeRef = useRef<api.ResearchMode>("classic");
+  const [showExcluded, setShowExcluded] = useState(false);
 
   // Today's run: loaded on open (so results survive navigation and refresh),
   // replaced by the result of "Generate topics".
@@ -97,14 +111,28 @@ export default function Dashboard() {
 
   useEffect(() => {
     const requestId = ++runRequest.current;
-    fetchTodaysRun(industry).then((loaded) => applyRun(requestId, loaded));
+    fetchTodaysRun(industry, mode).then((loaded) => applyRun(requestId, loaded));
+  }, [industry, mode, applyRun]);
+
+  useEffect(() => {
     fetchOwnTopics(industry).then(applyOwnTopics);
-  }, [industry, applyRun, applyOwnTopics]);
+  }, [industry, applyOwnTopics]);
 
   function loadTodaysRun() {
     const requestId = ++runRequest.current;
     setRunState("loading");
-    fetchTodaysRun(industry).then((loaded) => applyRun(requestId, loaded));
+    fetchTodaysRun(industry, mode).then((loaded) => applyRun(requestId, loaded));
+  }
+
+  function changeMode(value: string) {
+    const next: api.ResearchMode = value === "improved" ? "improved" : "classic";
+    if (next === mode) return;
+    modeRef.current = next;
+    setMode(next);
+    setRunState("loading");
+    setShowAllTopics(false);
+    setShowWarnings(false);
+    setShowExcluded(false);
   }
 
   function loadOwnTopics() {
@@ -136,29 +164,35 @@ export default function Dashboard() {
       Math.min(MAX_TOPICS_PER_RUN, Number(topicsPerRun) || MIN_TOPICS_PER_RUN),
     );
     setRunning(true);
+    const runMode = mode;
+    const versionName = VERSION_LABELS[runMode].toLowerCase();
 
     const notifId = `research-run-${Date.now()}`;
     notify.loading({
       id: notifId,
-      title: "Generating topics...",
-      message: "This can take a few minutes (web search + transcript fetching). Feel free to keep working.",
+      title: `Generating topics (${versionName})...`,
+      message: "This can take a minute or two (reading the blog sources). Feel free to keep working.",
     });
 
     try {
-      const run = await api.triggerResearch(token, industry, requestedCount, refresh);
-      runRequest.current++; // a slower page-open load must not overwrite this result
-      setResult(run);
-      setRunState("ready");
-      setShowAllTopics(false);
-      setShowWarnings(false);
+      const run = await api.triggerResearch(token, industry, requestedCount, refresh, runMode);
+      // Show it only if the same version is still selected (a run can finish after the switch was changed).
+      if (modeRef.current === runMode) {
+        runRequest.current++; // a slower page-open load must not overwrite this result
+        setResult(run);
+        setRunState("ready");
+        setShowAllTopics(false);
+        setShowWarnings(false);
+        setShowExcluded(false);
+      }
       notify.update({
         id: notifId,
         tone: getStatus("run", run.status).tone,
         autoClose: 6000,
-        title: "Topics generated",
+        title: `Topics generated (${versionName})`,
         message: `${run.topics.length} topics ready (${run.status}, ${
           run.from_cache ? "from cache" : "freshly generated"
-        })`,
+        })${modeRef.current === runMode ? "" : `. Switch to ${VERSION_LABELS[runMode]} to see them.`}`,
       });
     } catch (err) {
       notify.update({
@@ -229,6 +263,8 @@ export default function Dashboard() {
 
   const generatedAt = result ? formatTime(result.generated_at_utc) : "";
   const topics = result?.topics ?? [];
+  const runMode: api.ResearchMode = result?.mode === "improved" ? "improved" : "classic";
+  const excludedItems = result?.excluded_items ?? [];
   const shownTopics = showAllTopics ? topics : topics.slice(0, VISIBLE_TOPICS);
   const warnings = result?.warnings ?? [];
   const showRunSkeleton = runState === "loading" || (running && runState !== "ready");
@@ -258,6 +294,17 @@ export default function Dashboard() {
         <SectionCard
           title="New research run"
           caption="Research runs once a day per industry. Running again reuses today's topics unless you ignore the cache."
+          actions={
+            <SegmentedControl
+              aria-label="Research Agent version"
+              value={mode}
+              onChange={changeMode}
+              data={[
+                { value: "classic", label: VERSION_LABELS.classic },
+                { value: "improved", label: VERSION_LABELS.improved },
+              ]}
+            />
+          }
         >
           <FilterBand>
             <Select
@@ -286,7 +333,7 @@ export default function Dashboard() {
               className="ui-switch-field"
               classNames={{ description: "ui-switch-hint" }}
               label="Ignore today's cached results"
-              description="Runs a fresh web search (a few minutes)"
+              description="Reads the blog sources again (a minute or two)"
               checked={forceRefresh}
               onChange={(e) => setForceRefresh(e.currentTarget.checked)}
             />
@@ -300,6 +347,7 @@ export default function Dashboard() {
               Generate topics
             </Button>
           </FilterBand>
+          <p className="ui-version-hint">{VERSION_HINTS[mode]}</p>
 
           {running && (
             <Notice tone="info">
@@ -341,8 +389,10 @@ export default function Dashboard() {
             card
             compact
             icon={IconNews}
-            title="No research run yet today."
-            description={`Generate topics to see today's trending topics for ${industry}.`}
+            title={mode === "improved" ? "No improved run yet today." : "No research run yet today."}
+            description={`Generate topics to see today's ${
+              mode === "improved" ? "improved-version " : ""
+            }topics for ${industry}.`}
             action={
               <Button
                 variant="default"
@@ -358,13 +408,13 @@ export default function Dashboard() {
           <>
             <SummaryBanner
               icon={IconNews}
-              eyebrow="Today's run"
+              eyebrow={`Today's run, ${VERSION_LABELS[runMode].toLowerCase()}`}
               title={`${topics.length} ${topics.length === 1 ? "topic" : "topics"} for ${result.industry || industry}`}
-              caption="Ranked by relevance to your sources"
+              caption={runMode === "improved" ? "Ranked by score, equal scores kept" : "Ranked by relevance to your sources"}
               metrics={[
                 { label: "Status", value: <StatusChip kind="run" value={result.status} /> },
                 { label: "Source", value: result.from_cache ? "From cache" : "Fresh run" },
-                { label: "Web search", value: result.used_web_search ? "Used" : "Not used" },
+                { label: "Articles read", value: result.candidate_count },
                 { label: "Generated", value: generatedAt },
               ]}
               action={
@@ -417,6 +467,46 @@ export default function Dashboard() {
               </Notice>
             )}
 
+            {excludedItems.length > 0 && (
+              <Notice
+                tone="info"
+                action={
+                  <Button
+                    variant="subtle"
+                    size="compact-sm"
+                    aria-expanded={showExcluded}
+                    aria-controls="run-excluded"
+                    rightSection={
+                      showExcluded ? (
+                        <IconChevronUp size={16} stroke={1.75} aria-hidden="true" />
+                      ) : (
+                        <IconChevronDown size={16} stroke={1.75} aria-hidden="true" />
+                      )
+                    }
+                    onClick={() => setShowExcluded((v) => !v)}
+                  >
+                    {showExcluded ? "Hide" : "Show"}
+                  </Button>
+                }
+                details={
+                  showExcluded ? (
+                    <ul className="ui-notice-details" id="run-excluded">
+                      {excludedItems.map((x) => (
+                        <li key={x.url}>
+                          {x.title} ({x.reason})
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null
+                }
+              >
+                <span className="ui-tabular">
+                  {excludedItems.length} {excludedItems.length === 1 ? "article" : "articles"} left out by the
+                  Marketing rules
+                </span>
+              </Notice>
+            )}
+
             <section className="ui-stack-14" aria-labelledby="todays-topics">
               <SectionHeading
                 id="todays-topics"
@@ -430,7 +520,7 @@ export default function Dashboard() {
                   compact
                   icon={IconMoodEmpty}
                   title="No topics came back from this run."
-                  description="Run again with a fresh web search to look for new topics."
+                  description="Run again and read the blog sources afresh to look for new topics."
                   action={
                     <Button
                       variant="default"
@@ -455,6 +545,9 @@ export default function Dashboard() {
                         caption={t.caption}
                         link={t.source_link}
                         dateLabel="Today"
+                        pillar={t.pillar}
+                        reviewReason={t.needs_review ? (t.review_reason ?? "Borderline topic") : null}
+                        sources={t.sources}
                       />
                     ))}
                   </div>

@@ -2,6 +2,7 @@ import { Routes, Route } from "react-router-dom";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import Topics from "./pages/Topics";
+import Videos from "./pages/Videos";
 import ContentPage from "./pages/Content";
 import ContentPostDetail from "./pages/ContentPostDetail";
 import Approved from "./pages/Approved";
@@ -37,6 +38,7 @@ function App() {
       >
         <Route path="/" element={<Dashboard />} />
         <Route path="/topics" element={<Topics />} />
+        <Route path="/videos" element={<Videos />} />
         <Route path="/content" element={<ContentPage />} />
         <Route path="/content/posts/:postId" element={<ContentPostDetail />} />
         <Route path="/approved" element={<Approved />} />

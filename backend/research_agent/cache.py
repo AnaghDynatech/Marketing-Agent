@@ -9,17 +9,16 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import String, cast, not_, select
 
-from app.db.models import Industry
+from app.db.models import AuditLog, Industry
 from app.db.models import ResearchRun as ResearchRunRow
 from app.db.models import SourceItem as SourceItemRow
 from app.db.models import Topic as TopicRow
-from app.db.models import VideoTranscript as VideoTranscriptRow
 from app.db.session import get_session
 
+from . import file_output
 from .config import ResearchConfig
-from .fetchers import TranscriptResult, extract_video_id
 from .models import Candidate, ResearchRunResult, SkippedSource, Topic
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -27,6 +26,81 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 def ist_today() -> str:
     return datetime.now(tz=IST).date().isoformat()
+
+
+# Both versions of the Research Agent save into the same tables. A run made by the improved version keeps this note
+# in its stored `warnings` list (it is removed again when the run is read, so nobody sees it). That is how today's
+# cache and the last-good fallback stay per version without any change to the database.
+IMPROVED_RUN_MARKER = "Made by the improved Research Agent version."
+
+
+def stored_warnings(result: ResearchRunResult) -> list[str]:
+    return list(result.warnings) + ([IMPROVED_RUN_MARKER] if result.mode == "improved" else [])
+
+
+def split_marker(warnings: list[str] | None) -> tuple[list[str], str]:
+    """(the warnings without the marker, "improved" or "classic")."""
+    items = list(warnings or [])
+    mode = "improved" if IMPROVED_RUN_MARKER in items else "classic"
+    return [w for w in items if w != IMPROVED_RUN_MARKER], mode
+
+
+# The source(s) of every topic created by a research run (both versions) or added by hand, and for improved-version
+# topics their pillar / review flag, are kept in the existing audit_log table when the topic is created: one record
+# per topic, action "topic_sources", entity "topic" / the topic id.
+TOPIC_SOURCES_ACTION = "topic_sources"
+
+
+def _topic_details(t: Topic) -> dict:
+    return {"sources": t.sources, "pillar": t.pillar, "needs_review": t.needs_review, "review_reason": t.review_reason}
+
+
+def stored_topic_details(session, topic_ids: list[int]) -> dict[int, dict]:
+    """topic id -> {sources, pillar, needs_review, review_reason} for improved-version topics that have them."""
+    if not topic_ids:
+        return {}
+    rows = (
+        session.query(AuditLog.entity_id, AuditLog.details)
+        .filter(
+            AuditLog.action == TOPIC_SOURCES_ACTION,
+            AuditLog.entity_type == "topic",
+            AuditLog.entity_id.in_([str(i) for i in topic_ids]),
+        )
+        .order_by(AuditLog.id)
+        .all()
+    )
+    return {int(entity_id): dict(details or {}) for entity_id, details in rows}  # the latest record wins
+
+
+def details_from_output_file(run_row: ResearchRunRow, industry: str, topic_rows: list) -> dict[int, dict]:
+    """For improved runs saved before their sources were kept in audit_log: read them from the run's output file,
+    matching each topic by its name and main link (anything that does not match is simply left out)."""
+    saved = file_output.read_output(industry, run_row.ist_date.isoformat(), run_row.topics_per_run, "improved")
+    if not saved:
+        return {}
+    by_key = {(t.get("topic_name"), t.get("source_link")): t for t in saved.get("topics", [])}
+    out = {}
+    for row in topic_rows:
+        match = by_key.get((row.topic_name, row.source_link))
+        if match and match.get("sources"):
+            out[row.id] = {k: match.get(k) for k in ("sources", "pillar", "needs_review", "review_reason")}
+    return out
+
+
+def topic_details_for_run(session, run_row: ResearchRunRow, industry: str, mode: str = "improved") -> dict[int, dict]:
+    """The stored details of a run's topics from audit_log; for improved runs made before their sources were
+    recorded there, from the run's output file."""
+    rows = list(run_row.topics)
+    details = stored_topic_details(session, [t.id for t in rows])
+    missing = [t for t in rows if t.id not in details]
+    if missing and mode == "improved":
+        details.update(details_from_output_file(run_row, industry, missing))
+    return details
+
+
+def _is_mode(mode: str):
+    marked = cast(ResearchRunRow.warnings, String).contains(IMPROVED_RUN_MARKER)
+    return marked if mode == "improved" else not_(marked)
 
 
 def _get_or_create_industry_id(session, industry: str) -> int:
@@ -38,7 +112,8 @@ def _get_or_create_industry_id(session, industry: str) -> int:
     return row.id
 
 
-def _row_to_result(run_row: ResearchRunRow, industry: str) -> ResearchRunResult:
+def _row_to_result(run_row: ResearchRunRow, industry: str, details: dict[int, dict] | None = None) -> ResearchRunResult:
+    details = details or {}
     topics = [
         Topic(
             rank=t.rank or 0,
@@ -49,10 +124,15 @@ def _row_to_result(run_row: ResearchRunRow, industry: str) -> ResearchRunResult:
             source_link=t.source_link,
             score=t.score,
             industry=industry,
+            sources=list(details.get(t.id, {}).get("sources") or []),
+            pillar=details.get(t.id, {}).get("pillar"),
+            needs_review=bool(details.get(t.id, {}).get("needs_review")),
+            review_reason=details.get(t.id, {}).get("review_reason"),
         )
         for t in sorted(run_row.topics, key=lambda t: (t.rank is None, t.rank or 0))
     ]
     generated_at = (run_row.finished_at or run_row.started_at).isoformat()
+    warnings, mode = split_marker(run_row.warnings)
     return ResearchRunResult(
         industry=industry,
         ist_date=run_row.ist_date.isoformat(),
@@ -60,15 +140,16 @@ def _row_to_result(run_row: ResearchRunRow, industry: str) -> ResearchRunResult:
         topics=topics,
         candidate_count=run_row.candidate_count,
         skipped_sources=[SkippedSource(**s) for s in (run_row.skipped_sources or [])],
-        warnings=list(run_row.warnings or []),
+        warnings=warnings,
         used_web_search=run_row.used_web_search,
         topics_per_run=run_row.topics_per_run,
         generated_at_utc=generated_at,
+        mode=mode,
     )
 
 
 def load_cached_run(
-    config: ResearchConfig, industry: str, ist_date: str, topics_per_run: int | None = None
+    config: ResearchConfig, industry: str, ist_date: str, topics_per_run: int | None = None, mode: str = "classic"
 ) -> ResearchRunResult | None:
     """The latest run for this industry/date, if any - a day can have several
     (manual refreshes, or different requested topic counts); the most recent
@@ -82,6 +163,7 @@ def load_cached_run(
         conditions = [
             ResearchRunRow.industry_id == industry_row.id,
             ResearchRunRow.ist_date == date.fromisoformat(ist_date),
+            _is_mode(mode),  # only runs made by this version
         ]
         if topics_per_run is not None:
             conditions.append(ResearchRunRow.topics_per_run == topics_per_run)
@@ -93,7 +175,8 @@ def load_cached_run(
         ).one_or_none()
         if run_row is None or run_row.status not in ("ok", "partial"):
             return None
-        result = _row_to_result(run_row, industry)
+        details = topic_details_for_run(session, run_row, industry, mode)
+        result = _row_to_result(run_row, industry, details)
         result.from_cache = True
         return result
 
@@ -109,7 +192,7 @@ def save_run(config: ResearchConfig, result: ResearchRunResult) -> None:
             ist_date=date.fromisoformat(result.ist_date),
             status=result.status,
             candidate_count=result.candidate_count,
-            warnings=list(result.warnings),
+            warnings=stored_warnings(result),
             skipped_sources=[
                 {"url": s.url, "category": s.category, "source_type": s.source_type, "reason": s.reason}
                 for s in result.skipped_sources
@@ -122,19 +205,28 @@ def save_run(config: ResearchConfig, result: ResearchRunResult) -> None:
         session.flush()
 
         for t in result.topics:
-            session.add(
-                TopicRow(
-                    research_run_id=run_row.id,
-                    industry_id=industry_id,
-                    rank=t.rank,
-                    topic_name=t.topic_name,
-                    caption=t.caption,
-                    short_brief=t.short_brief,
-                    source_type=t.source_type,
-                    source_link=t.source_link,
-                    score=t.score,
-                )
+            topic_row = TopicRow(
+                research_run_id=run_row.id,
+                industry_id=industry_id,
+                rank=t.rank,
+                topic_name=t.topic_name,
+                caption=t.caption,
+                short_brief=t.short_brief,
+                source_type=t.source_type,
+                source_link=t.source_link,
+                score=t.score,
             )
+            session.add(topic_row)
+            if t.sources:  # both versions: the topic's source(s), recorded when it is created
+                session.flush()  # the topic id, for its sources record
+                session.add(
+                    AuditLog(
+                        action=TOPIC_SOURCES_ACTION,
+                        entity_type="topic",
+                        entity_id=str(topic_row.id),
+                        details=_topic_details(t),
+                    )
+                )
 
 
 def get_previously_used_topic_links(industry: str) -> set[str]:
@@ -177,36 +269,9 @@ def log_fetched_items(candidates: list[Candidate], source_id_by_url: dict[str, i
             existing.add(c.url)
 
 
-def get_cached_transcript(video_url: str) -> TranscriptResult | None:
-    """None means we've never resolved this video's transcript status yet -
-    the caller should fetch it. A result (available or not) means it's
-    already known and must not be re-fetched."""
-    with get_session() as session:
-        row = session.query(VideoTranscriptRow).filter_by(video_url=video_url).one_or_none()
-        if row is None:
-            return None
-        return TranscriptResult(
-            available=row.has_transcript,
-            text=row.transcript_text or "",
-            language=row.transcript_language,
-            duration_seconds=row.duration_seconds,
-        )
-
-
-def save_transcript(video_url: str, result: TranscriptResult) -> None:
-    with get_session() as session:
-        row = session.query(VideoTranscriptRow).filter_by(video_url=video_url).one_or_none()
-        if row is None:
-            row = VideoTranscriptRow(video_url=video_url, video_id=extract_video_id(video_url))
-            session.add(row)
-        row.has_transcript = result.available
-        row.transcript_text = result.text or None
-        row.transcript_language = result.language
-        row.duration_seconds = result.duration_seconds
-        row.fetched_at = datetime.now(tz=timezone.utc)
-
-
-def find_last_good_run(config: ResearchConfig, industry: str, before_date: str) -> ResearchRunResult | None:
+def find_last_good_run(
+    config: ResearchConfig, industry: str, before_date: str, mode: str = "classic"
+) -> ResearchRunResult | None:
     """Most recent prior successful run for this industry, used when today's run fails."""
     with get_session() as session:
         industry_row = session.query(Industry).filter_by(name=industry).one_or_none()
@@ -218,12 +283,14 @@ def find_last_good_run(config: ResearchConfig, industry: str, before_date: str) 
                 ResearchRunRow.industry_id == industry_row.id,
                 ResearchRunRow.ist_date < date.fromisoformat(before_date),
                 ResearchRunRow.status.in_(["ok", "partial"]),
+                _is_mode(mode),
             )
             .order_by(ResearchRunRow.ist_date.desc(), ResearchRunRow.started_at.desc())
             .limit(1)
         ).one_or_none()
         if run_row is None or not run_row.topics:
             return None
-        result = _row_to_result(run_row, industry)
+        details = topic_details_for_run(session, run_row, industry, mode)
+        result = _row_to_result(run_row, industry, details)
         result.from_cache = True
         return result

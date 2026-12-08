@@ -22,7 +22,7 @@ class Source:
 
 @dataclass
 class Candidate:
-    """A fetched item (blog post, video) scored as a potential topic."""
+    """A fetched blog article scored as a potential topic."""
 
     title: str
     url: str
@@ -31,7 +31,6 @@ class Candidate:
     origin_url: str
     published_at: Optional[datetime] = None
     summary: str = ""
-    transcript_excerpt: str = ""
 
 
 @dataclass
@@ -48,6 +47,12 @@ class Topic:
     industry: str
     is_own_topic: bool = False
     author_name: Optional[str] = None
+    # Improved version only (empty / None for the current version). Not stored in the database: `source_link`
+    # keeps the main source, and these are returned with the run and written to the run's output file.
+    sources: list[dict] = field(default_factory=list)  # every item the topic was built from, main source first
+    pillar: Optional[str] = None  # the Dynatech product pillar (Marketing rules)
+    needs_review: bool = False  # borderline topic (Marketing rule 7): confirm before generating content
+    review_reason: Optional[str] = None
 
 
 @dataclass
@@ -74,3 +79,7 @@ class ResearchRunResult:
     # silently returns a cached run of 10, or vice versa.
     topics_per_run: int = 10
     generated_at_utc: str = ""
+    # "classic" (the current Research Agent) or "improved" (several sources per topic, Marketing rules).
+    mode: str = "classic"
+    # Improved version only: fetched items the Marketing rules kept away from the model, with the reason.
+    excluded_items: list[dict] = field(default_factory=list)

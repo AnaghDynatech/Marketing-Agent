@@ -528,6 +528,7 @@ def list_posts(topic_id: int | None = None, industry: str | None = None) -> list
                     "id": post.id,
                     "topic_id": post.topic_id,
                     "topic_name": topic.topic_name if topic else None,
+                    "owner_id": post.owner_id,
                     "status": post.status,
                     "changes_requested": any(
                         changes_requested(pp.status, reviews_by_pp.get((post.id, pp.platform_id), [])) for pp in platforms

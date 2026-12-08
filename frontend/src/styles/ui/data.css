@@ -338,3 +338,63 @@
     width: 100%;
   }
 }
+
+/* ---- Research Agent: version hint, and the improved-version parts of a topic card ---- */
+.ui-version-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+.ui-topic-card-flags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ui-topic-card-flag {
+  display: inline-flex;
+  border-radius: 999px;
+}
+.ui-topic-card-flag:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+.ui-topic-card-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 17px;
+}
+.ui-topic-card-sources-label {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.ui-topic-card-sources ul {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ui-topic-card-sources li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+}
+.ui-topic-card-sources a {
+  color: var(--text-link);
+  text-decoration: none;
+}
+.ui-topic-card-sources a:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ui-topic-card-main {
+  font-weight: 600;
+  color: var(--text-secondary);
+}

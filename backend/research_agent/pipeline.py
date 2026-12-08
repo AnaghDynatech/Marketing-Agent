@@ -1,8 +1,11 @@
-"""Orchestrates one Research Agent run: sources -> fetch -> rank -> cache.
+"""Orchestrates one Research Agent topic run: blog sources -> fetch -> rank -> cache.
 
-Mirrors the architecture: fixed sources are read first; only one run per
-industry per IST day is allowed to actually research (others reuse the Topic
-cache); a failed run falls back to the last good cached topics with a warning.
+Topics are made from blog sources only, in both versions (Marketing team's rule). YouTube videos and Shorts are used
+only by the Research Agent's other task, video selection (video_selection.py); nothing else (eBooks, web search)
+becomes a topic.
+
+Mirrors the architecture: only one run per industry per IST day is allowed to actually research (others reuse the
+Topic cache); a failed run falls back to the last good cached topics with a warning.
 """
 from __future__ import annotations
 
@@ -17,9 +20,9 @@ from sqlalchemy import text
 from app import notifier
 from app.db.session import engine
 
-from . import cache, file_output
+from . import cache, file_output, improved
 from .config import ResearchConfig
-from .fetchers import fetch_blog_candidates, fetch_transcript, fetch_video_candidates
+from .fetchers import fetch_blog_candidates
 from .fetchers._http import FetchError
 from .llm_client import LLMRankingError, ResearchLLM
 from .models import Candidate, ResearchRunResult, SkippedSource, Topic
@@ -64,18 +67,33 @@ def _dedup_and_rank_recency(candidates: list[Candidate], limit: int) -> list[Can
     return ordered[:limit]
 
 
+def source_entry(candidate: Candidate) -> dict:
+    """How a topic's source is recorded (and shown in the Topics popup): source name, item title, link, date."""
+    return {
+        "source": candidate.source_category,
+        "title": candidate.title,
+        "url": candidate.url,
+        "published": candidate.published_at.date().isoformat() if candidate.published_at else None,
+        "is_primary": True,
+    }
+
+
+def _with_single_source(topic: dict, candidates_by_url: dict[str, Candidate]) -> dict:
+    """A current-version topic rests on one blog article: record it like the improved version does."""
+    if topic.get("sources"):
+        return topic
+    candidate = candidates_by_url.get(topic.get("source_link") or "")
+    return {**topic, "sources": [source_entry(candidate)] if candidate is not None else []}
+
+
+def topic_sources(sources: list) -> list:
+    """The sources topics are made from: blog sources only (Marketing team's rule, both versions)."""
+    return [s for s in sources if s.source_type == "blog"]
+
+
 def _fetch_one(config: ResearchConfig, source) -> tuple[list[Candidate], SkippedSource | None]:
     try:
-        if source.source_type == "blog":
-            items = fetch_blog_candidates(
-                source, config.candidates_per_source, config.request_timeout_seconds
-            )
-        elif source.source_type == "video":
-            items = fetch_video_candidates(
-                source, config.candidates_per_source, config.request_timeout_seconds
-            )
-        else:
-            return [], None
+        items = fetch_blog_candidates(source, config.candidates_per_source, config.request_timeout_seconds)
         return items, None
     except FetchError as exc:
         logger.warning("Source unreadable (%s): %s", source.url, exc)
@@ -119,38 +137,6 @@ def _fetch_all(config: ResearchConfig, sources) -> tuple[list[Candidate], list[S
     return candidates, skipped
 
 
-def _enrich_one_transcript(config: ResearchConfig, candidate: Candidate) -> None:
-    cached = cache.get_cached_transcript(candidate.url)
-    if cached is not None:
-        if cached.available and cached.text:
-            candidate.transcript_excerpt = cached.text[: config.transcript_excerpt_chars]
-        return
-
-    try:
-        result = fetch_transcript(candidate.url)
-    except FetchError as exc:
-        # Environmental problem with this attempt (blocked, timeout, parsing
-        # change) - not a fact about the video, so nothing is cached and
-        # it's simply retried on a later run.
-        logger.warning("Transcript fetch failed for %s (will retry later): %s", candidate.url, exc)
-        return
-
-    cache.save_transcript(candidate.url, result)
-    if result.available and result.text:
-        candidate.transcript_excerpt = result.text[: config.transcript_excerpt_chars]
-
-
-def _enrich_video_transcripts(config: ResearchConfig, candidates: list[Candidate]) -> None:
-    """Fetches (or reuses a cached) transcript for every video candidate, so
-    ranking/caption-writing can be grounded in real spoken content instead of
-    just the thin RSS description. Mutates each Candidate in place."""
-    video_candidates = [c for c in candidates if c.source_type == "video"]
-    if not video_candidates:
-        return
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(10, len(video_candidates))) as pool:
-        list(pool.map(lambda c: _enrich_one_transcript(config, c), video_candidates))
-
-
 def _failed_result(
     config: ResearchConfig,
     industry: str,
@@ -159,6 +145,7 @@ def _failed_result(
     candidate_count: int = 0,
     skipped: list[SkippedSource] | None = None,
     topics_per_run: int = 10,
+    mode: str = "classic",
 ) -> ResearchRunResult:
     result = ResearchRunResult(
         industry=industry,
@@ -169,8 +156,9 @@ def _failed_result(
         warnings=[reason],
         topics_per_run=topics_per_run,
         generated_at_utc=_utcnow(),
+        mode=mode,
     )
-    last_good = cache.find_last_good_run(config, industry, ist_date)
+    last_good = cache.find_last_good_run(config, industry, ist_date, mode=mode)
     if last_good:
         last_good.warnings = last_good.warnings + [
             f"Today's run failed ({reason}); showing last good topics from {last_good.ist_date}."
@@ -196,15 +184,22 @@ def run_research(
     industry: str,
     refresh: bool = False,
     topics_per_run: int | None = None,
+    mode: str = "classic",
 ) -> ResearchRunResult:
     """`topics_per_run` lets the caller ask for a different count than the
     server default (e.g. a user picking 5/10/15 in the UI). A cache hit (no
-    `refresh`) only reuses a prior run that asked for this same count."""
+    `refresh`) only reuses a prior run that asked for this same count.
+
+    `mode`: "classic" (the current Research Agent, unchanged) or "improved" (several sources per topic, the
+    Marketing team's rules, equal scores kept; see improved.py). Each version only reuses its own cached runs."""
+    if mode not in ("classic", "improved"):
+        raise ValueError(f"Unknown research mode {mode!r}. Use classic or improved.")
+    is_improved = mode == "improved"
     ist_date = cache.ist_today()
     requested_count = topics_per_run if topics_per_run and topics_per_run > 0 else config.topics_per_run
 
     if not refresh:
-        cached = cache.load_cached_run(config, industry, ist_date, topics_per_run=requested_count)
+        cached = cache.load_cached_run(config, industry, ist_date, topics_per_run=requested_count, mode=mode)
         if cached:
             return cached
 
@@ -221,18 +216,19 @@ def run_research(
 
         # Another request may have finished the run while we waited for the lock.
         if not refresh:
-            cached = cache.load_cached_run(config, industry, ist_date, topics_per_run=requested_count)
+            cached = cache.load_cached_run(config, industry, ist_date, topics_per_run=requested_count, mode=mode)
             if cached:
                 return cached
 
-        sources = load_sources(config, industry)
+        sources = topic_sources(load_sources(config, industry))
         if not sources:
             return _failed_result(
                 config,
                 industry,
                 ist_date,
-                f"No sources configured for industry '{industry}' yet.",
+                f"No blog sources set up for industry '{industry}' yet. Topics are made from blog sources only.",
                 topics_per_run=requested_count,
+                mode=mode,
             )
 
         candidates, skipped = _fetch_all(config, sources)
@@ -243,9 +239,10 @@ def run_research(
                 config,
                 industry,
                 ist_date,
-                "All fixed sources were unreadable this run; web search fallback is disabled.",
+                "All blog sources were unreadable this run.",
                 skipped=skipped,
                 topics_per_run=requested_count,
+                mode=mode,
             )
 
         cache.log_fetched_items(candidates, {s.url: s.id for s in sources if s.id is not None})
@@ -255,11 +252,27 @@ def run_research(
         if fresh_candidates:
             candidates = fresh_candidates
 
-        _enrich_video_transcripts(config, candidates)
+        excluded_items: list[dict] = []
+        if is_improved:
+            # Nothing the Marketing rules exclude reaches the model.
+            candidates, excluded_items = improved.filter_items(candidates)
+            if not candidates:
+                return _failed_result(
+                    config,
+                    industry,
+                    ist_date,
+                    "Every fetched item was left out by the Marketing rules.",
+                    skipped=skipped,
+                    topics_per_run=requested_count,
+                    mode=mode,
+                )
 
         try:
             llm = ResearchLLM(config.azure)
-            ranked = llm.rank_topics(industry, candidates, requested_count)
+            if is_improved:
+                ranked = improved.rank_topics(llm, industry, candidates, requested_count)
+            else:
+                ranked = llm.rank_topics(industry, candidates, requested_count)
         except LLMRankingError as exc:
             return _failed_result(
                 config,
@@ -269,6 +282,7 @@ def run_research(
                 len(candidates),
                 skipped,
                 topics_per_run=requested_count,
+                mode=mode,
             )
 
         if not ranked:
@@ -280,29 +294,28 @@ def run_research(
                 len(candidates),
                 skipped,
                 topics_per_run=requested_count,
+                mode=mode,
             )
 
-        ranked.sort(key=lambda r: r["score"], reverse=True)
-        ranked = ranked[:requested_count]
+        if is_improved:  # top N by score; equal scores are all kept
+            ranked = improved.select_top(ranked, requested_count)
+        else:
+            ranked.sort(key=lambda r: r["score"], reverse=True)
+            ranked = ranked[:requested_count]
 
+        # No web-search fill: topics come from the blog sources only, so a short run stays short.
         warnings = []
-        used_web_search = False
         shortfall = requested_count - len(ranked)
         if shortfall > 0:
-            fixed_count = len(ranked)
-            already_covered = [r["source_link"] for r in ranked] + [c.url for c in candidates]
-            web_topics = llm.find_web_topics(industry, shortfall, already_covered)
-            if web_topics:
-                used_web_search = True
-                ranked.extend(web_topics)
-                ranked.sort(key=lambda r: r["score"], reverse=True)
-            still_short = requested_count - len(ranked)
-            if still_short > 0:
-                warnings.append(
-                    f"Fixed sources gave {fixed_count} good topic(s); web search added "
-                    f"{len(web_topics)} more, still {still_short} short of {requested_count}."
-                )
+            warnings.append(
+                f"The blog sources gave {len(ranked)} good topic(s), {shortfall} short of {requested_count}."
+            )
 
+        if is_improved:
+            ranked = [improved.public_fields(r) for r in ranked]
+        else:
+            by_url = {c.url: c for c in candidates}
+            ranked = [_with_single_source(r, by_url) for r in ranked]
         topics = [Topic(rank=i + 1, industry=industry, **r) for i, r in enumerate(ranked)]
         status = "ok" if len(topics) >= requested_count else "partial"
 
@@ -314,9 +327,10 @@ def run_research(
             candidate_count=len(candidates),
             skipped_sources=skipped,
             warnings=warnings,
-            used_web_search=used_web_search,
             topics_per_run=requested_count,
             generated_at_utc=_utcnow(),
+            mode=mode,
+            excluded_items=excluded_items,
         )
         cache.save_run(config, result)
         file_output.save_output(result)

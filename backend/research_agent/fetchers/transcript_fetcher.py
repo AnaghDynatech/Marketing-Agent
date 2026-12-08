@@ -12,7 +12,7 @@ widely-used library that already does.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import requests
 from youtube_transcript_api import YouTubeTranscriptApi
@@ -62,9 +62,11 @@ _PERMANENT_NO_TRANSCRIPT: tuple[type[Exception], ...] = (
 @dataclass
 class TranscriptResult:
     available: bool
-    text: str = ""
+    text: str = ""  # the transcript: every subtitle line joined into one text
     language: str | None = None
     duration_seconds: int | None = None
+    # The subtitles: each line with its start time and length in seconds, as YouTube gives them.
+    segments: list[dict] = field(default_factory=list)
 
 
 def extract_video_id(video_url: str) -> str:
@@ -90,12 +92,18 @@ def fetch_transcript(video_url: str) -> TranscriptResult:
     except Exception as exc:
         raise FetchError(f"transcript fetch failed: {exc}") from exc
 
-    segments = fetched.to_raw_data()
-    text = " ".join(s["text"].strip() for s in segments if s.get("text", "").strip())
+    raw = fetched.to_raw_data()
+    segments = [
+        {"start": round(float(s.get("start", 0)), 2), "duration": round(float(s.get("duration", 0)), 2),
+         "text": s["text"].strip()}
+        for s in raw
+        if (s.get("text") or "").strip()
+    ]
+    text = " ".join(s["text"] for s in segments)
 
     duration_seconds = None
-    if segments:
-        last = segments[-1]
+    if raw:
+        last = raw[-1]
         duration_seconds = round(last.get("start", 0) + last.get("duration", 0))
 
     return TranscriptResult(
@@ -103,4 +111,5 @@ def fetch_transcript(video_url: str) -> TranscriptResult:
         text=text,
         language=getattr(fetched, "language_code", None),
         duration_seconds=duration_seconds,
+        segments=segments,
     )

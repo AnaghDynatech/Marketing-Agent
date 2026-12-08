@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import scheduler
-from app.routers import admin, assets, auth, content, notifications, research, sources, topics
+from app.routers import admin, assets, auth, content, notifications, research, sources, topics, videos
 
 
 @asynccontextmanager
@@ -38,6 +38,7 @@ app.include_router(auth.router)
 app.include_router(research.router)
 app.include_router(sources.router)
 app.include_router(topics.router)
+app.include_router(videos.router)
 app.include_router(content.router)
 app.include_router(assets.router)
 app.include_router(admin.router)

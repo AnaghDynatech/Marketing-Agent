@@ -11,11 +11,19 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_
 
 from app.auth import CurrentUser, get_current_user
-from app.db.models import Industry
+from app.db.models import AuditLog, Industry
 from app.db.models import ResearchRun as ResearchRunRow
+from app.db.models import Source as SourceRow
+from app.db.models import SourceItem as SourceItemRow
 from app.db.models import Topic as TopicRow
 from app.db.session import get_session
-from research_agent.cache import IST
+from research_agent.cache import (
+    IST,
+    TOPIC_SOURCES_ACTION,
+    split_marker,
+    stored_topic_details,
+    topic_details_for_run,
+)
 
 router = APIRouter(prefix="/topics", tags=["topics"])
 
@@ -87,6 +95,54 @@ def list_topics(
             for row, industry_name, ist_date in rows
         ]
         return {"total": total, "items": items}
+
+
+# What to call a topic's single source when the fetch log does not name it.
+_SOURCE_LABELS = {"web_news": "Web search", "own_topic": "Added by hand", "video": "YouTube", "blog": "Blog"}
+
+
+def single_source(topic, item, category: str | None) -> dict:
+    """The one source of a current-version (or user-typed) topic: its stored link, with the article title and the
+    source's name from the fetch log when the link was fetched by the Research Agent."""
+    published = item.published_at.date().isoformat() if item is not None and item.published_at else None
+    return {
+        "source": category or _SOURCE_LABELS.get(topic.source_type, topic.source_type or "Source"),
+        "title": (item.title if item is not None else None) or topic.source_link,
+        "url": topic.source_link,
+        "published": published,
+        "is_primary": True,
+    }
+
+
+@router.get("/{topic_id}/sources")
+def get_topic_sources(topic_id: int) -> dict:
+    """Where a topic came from: the source(s) recorded when it was created (every article or video of an
+    improved-version topic, main one first; the one source of a current-version or user-typed topic). Topics created
+    before sources were recorded fall back to what can still be found (an improved run's output file, or the topic's
+    own link with its title from the fetch log)."""
+    with get_session() as session:
+        topic = session.get(TopicRow, topic_id)
+        if topic is None:
+            raise HTTPException(status_code=404, detail="Topic not found.")
+        run = session.get(ResearchRunRow, topic.research_run_id) if topic.research_run_id else None
+        mode = split_marker(run.warnings)[1] if run is not None else "classic"
+
+        details = stored_topic_details(session, [topic_id]).get(topic_id)
+        if details is None and mode == "improved" and run is not None:
+            industry = session.get(Industry, run.industry_id)
+            details = topic_details_for_run(session, run, industry.name if industry else "").get(topic_id)
+        if details and details.get("sources"):
+            return {"topic_id": topic_id, "research_mode": mode, "sources": list(details["sources"])}
+
+        if not topic.source_link:
+            return {"topic_id": topic_id, "research_mode": mode, "sources": []}
+        item = session.query(SourceItemRow).filter_by(url=topic.source_link).one_or_none()
+        source = session.get(SourceRow, item.source_id) if item is not None else None
+        return {
+            "topic_id": topic_id,
+            "research_mode": mode,
+            "sources": [single_source(topic, item, source.category if source is not None else None)],
+        }
 
 
 @router.get("/own")
@@ -164,6 +220,17 @@ def submit_own_topic(
         session.add(topic)
         session.flush()
         topic_id = topic.id
+        if topic.source_link:  # the topic's source, recorded when it is created (like research-run topics)
+            session.add(
+                AuditLog(
+                    user_id=current_user.id,
+                    action=TOPIC_SOURCES_ACTION,
+                    entity_type="topic",
+                    entity_id=str(topic_id),
+                    details={"sources": [single_source(topic, None, None)], "pillar": None,
+                             "needs_review": False, "review_reason": None},
+                )
+            )
 
     return {
         "id": topic_id,

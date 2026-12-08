@@ -36,8 +36,22 @@ def _render_txt(result: ResearchRunResult) -> str:
         lines.append(f"   Caption: {t.caption}")
         lines.append(f"   Brief:   {t.short_brief}")
         lines.append(f"   Source:  {t.source_link}")
+        if result.mode == "improved":
+            lines.append(f"   Pillar:  {t.pillar or '-'}" + (f"   NEEDS REVIEW: {t.review_reason}" if t.needs_review else ""))
+            for s in t.sources:
+                lines.append(f"     {'*' if s.get('is_primary') else '-'} {s.get('source')}: {s.get('title')} <{s.get('url')}>")
         lines.append("")
     return "\n".join(lines)
+
+
+def read_output(industry: str, ist_date: str, topics_per_run: int, mode: str) -> dict | None:
+    """The saved JSON of a run (the latest one for that day, count and version), or None if there is none."""
+    stem = f"{_slug(industry)}_{ist_date}_top{topics_per_run}" + ("_improved" if mode == "improved" else "")
+    path = OUTPUT_DIR / f"{stem}.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 def save_output(result: ResearchRunResult) -> None:
@@ -46,6 +60,8 @@ def save_output(result: ResearchRunResult) -> None:
     # number of topics gets its own file instead of silently overwriting one
     # with a different count (matches the DB, which keeps both runs too).
     stem = f"{_slug(result.industry)}_{result.ist_date}_top{result.topics_per_run}"
+    if result.mode == "improved":  # its own file, so it never replaces the current version's file
+        stem += "_improved"
 
     (OUTPUT_DIR / f"{stem}.json").write_text(
         json.dumps(dataclasses.asdict(result), indent=2, ensure_ascii=False),
