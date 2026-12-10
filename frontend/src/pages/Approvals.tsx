@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Button, Modal, Table, Textarea } from "@mantine/core";
+import { Button, Modal, Table, Textarea, Tooltip } from "@mantine/core";
 import {
   IconCheck,
   IconClipboardCheck,
-  IconExternalLink,
+  IconEye,
   IconMoodEmpty,
   IconRefresh,
   IconSend,
@@ -24,8 +24,12 @@ import { Notice } from "../components/ui/Notice";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { IconButton } from "../components/ui/IconButton";
 import { Chip } from "../components/ui/Chip";
+import { ReviewVersionDialog } from "../components/ReviewVersionDialog";
 
 type Stage = "marketing" | "director";
+
+/** A version under review is named like its card on the Content board: "<topic> V2". */
+const versionName = (r: api.ApprovalRequestItem) => `${r.topic_name ?? "(topic removed)"} V${r.version_number}`;
 const MAX_COMMENT = 500;
 const POLL_MS = 15_000;
 
@@ -48,6 +52,9 @@ export default function Approvals() {
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [stage, setStage] = useState<Stage>(stages[0] ?? "marketing");
 
+  // The version shown in the preview dialog (kept after closing so the dialog keeps its content while it animates out).
+  const [previewing, setPreviewing] = useState<api.ApprovalRequestItem | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [approving, setApproving] = useState<api.ApprovalRequestItem | null>(null);
   const [rejecting, setRejecting] = useState<api.ApprovalRequestItem | null>(null);
   const [comment, setComment] = useState("");
@@ -101,8 +108,8 @@ export default function Approvals() {
       await api.approveRequest(token, approving.id);
       notify.success(
         approving.stage === "marketing"
-          ? { title: "Approved for the Director", message: `"${approving.topic_name ?? "The post"}" is now with the Director.` }
-          : { title: "Approved", message: `"${approving.topic_name ?? "The post"}" is ready to post. Find it on the Approved page.` },
+          ? { title: "Approved for the Director", message: `"${versionName(approving)}" is now with the Director.` }
+          : { title: "Approved", message: `"${versionName(approving)}" is ready to post. Find it on the Approved page.` },
       );
       setApproving(null);
       reload();
@@ -129,7 +136,7 @@ export default function Approvals() {
       await api.rejectRequest(token, rejecting.id, comment.trim());
       notify.neutral({
         title: "Sent back",
-        message: `"${rejecting.topic_name ?? "The post"}" is back with ${rejecting.requested_by}, with your comment.`,
+        message: `"${versionName(rejecting)}" is back with ${rejecting.requested_by}, with your comment.`,
       });
       setRejecting(null);
       setComment("");
@@ -198,8 +205,8 @@ export default function Approvals() {
         title="Nothing is waiting for your review."
         description={
           stage === "marketing"
-            ? "Posts show up here when someone submits a chosen version for review."
-            : "Posts show up here after Marketing approves them."
+            ? "Versions show up here when someone submits one for review."
+            : "Versions show up here after Marketing approves them."
         }
       />
     );
@@ -213,7 +220,7 @@ export default function Approvals() {
               <Table.Td>
                 <div className="ui-review-post">
                   <Link to={`/content/posts/${r.post_id}`} className="ui-review-post-title">
-                    {r.topic_name ?? "(topic removed)"}
+                    {r.topic_name ?? "(topic removed)"} V{r.version_number}
                   </Link>
                   {r.caption && <p className="ui-review-post-caption">{r.caption}</p>}
                 </div>
@@ -232,8 +239,14 @@ export default function Approvals() {
               </Table.Td>
               <Table.Td className="ui-cell-actions">
                 <div className="ui-row-actions">
-                  <IconButton label="Open the post" onClick={() => window.open(`/content/posts/${r.post_id}`, "_blank", "noopener")}>
-                    <IconExternalLink size={20} stroke={1.75} aria-hidden="true" />
+                  <IconButton
+                    label={`Preview version ${r.version_number}`}
+                    onClick={() => {
+                      setPreviewing(r);
+                      setPreviewOpen(true);
+                    }}
+                  >
+                    <IconEye size={20} stroke={1.75} aria-hidden="true" />
                   </IconButton>
                   {r.review_blocked ? (
                     <span className="ui-review-blocked" title={r.review_blocked}>
@@ -244,9 +257,17 @@ export default function Approvals() {
                       <Button variant="default" onClick={() => { setRejecting(r); setComment(""); }}>
                         Request changes
                       </Button>
-                      <Button leftSection={<IconCheck size={18} stroke={1.75} aria-hidden="true" />} onClick={() => setApproving(r)}>
-                        Approve
-                      </Button>
+                      <Tooltip label={r.approve_blocked} disabled={!r.approve_blocked} multiline w={280}>
+                        <span>
+                          <Button
+                            leftSection={<IconCheck size={18} stroke={1.75} aria-hidden="true" />}
+                            disabled={!!r.approve_blocked}
+                            onClick={() => setApproving(r)}
+                          >
+                            Approve
+                          </Button>
+                        </span>
+                      </Tooltip>
                     </>
                   )}
                 </div>
@@ -311,6 +332,21 @@ export default function Approvals() {
         </TableCard>
       </PageBody>
 
+      <ReviewVersionDialog
+        request={previewing}
+        opened={previewOpen}
+        onClose={() => setPreviewOpen(false)}
+        onApprove={(r) => {
+          setPreviewOpen(false);
+          setApproving(r);
+        }}
+        onRequestChanges={(r) => {
+          setPreviewOpen(false);
+          setRejecting(r);
+          setComment("");
+        }}
+      />
+
       <ConfirmDialog
         opened={approving !== null}
         title={approving?.stage === "director" ? "Approve and make it ready to post?" : "Approve and send to the Director?"}
@@ -320,14 +356,14 @@ export default function Approvals() {
         onConfirm={handleApprove}
       >
         {approving?.stage === "director"
-          ? `"${approving?.topic_name ?? "This post"}" becomes ready to post. Anyone can then post it or schedule it.`
-          : `"${approving?.topic_name ?? "This post"}" goes to the Director for the final approval.`}
+          ? `"${approving ? versionName(approving) : "This version"}" becomes ready to post. Anyone can then post it or schedule it.`
+          : `"${approving ? versionName(approving) : "This version"}" goes to the Director for the final approval.`}
       </ConfirmDialog>
 
       <Modal opened={rejecting !== null} onClose={() => !busy && setRejecting(null)} title="Request changes" size={520} centered>
         <p className="ui-dialog-lede">
-          "{rejecting?.topic_name ?? "This post"}" goes back to {rejecting?.requested_by}, who can edit it or choose another
-          version and submit it again.
+          "{rejecting ? versionName(rejecting) : "This version"}" goes back to {rejecting?.requested_by}, who can edit it or
+          request it again. Other versions of the post keep their reviews.
         </p>
         <div className="ui-counted">
           <Textarea

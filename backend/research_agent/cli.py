@@ -7,6 +7,7 @@ import json
 import logging
 import sys
 
+from . import ls_tracing
 from .config import MAX_TOPICS_PER_RUN, MIN_TOPICS_PER_RUN, load_config
 from .pipeline import run_research
 
@@ -45,7 +46,10 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     config = load_config()
-    result = run_research(config, args.industry, refresh=args.refresh, topics_per_run=args.topics)
+    try:
+        result = run_research(config, args.industry, refresh=args.refresh, topics_per_run=args.topics)
+    finally:
+        ls_tracing.flush()  # LangSmith sends traces in the background: wait for them before this process exits
 
     if args.json:
         print(json.dumps(dataclasses.asdict(result), indent=2, ensure_ascii=False, default=str))

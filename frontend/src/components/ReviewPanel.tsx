@@ -7,8 +7,9 @@ import { Notice } from "./ui/Notice";
 import { Disclosure } from "./ui/Disclosure";
 import { StatusChip } from "./ui/StatusChip";
 
-// Where a post is in the review, in plain sentences: what is being asked of whom, the comment a reviewer
-// left when they sent it back, and the full history of reviews for this platform.
+// Where a post is in the review, in plain sentences: which versions are being reviewed by whom, and the full
+// history of reviews for this platform. Each version is reviewed on its own; a version that was sent back shows the
+// reviewer's comment on its own card.
 
 function describeEntry(r: ReviewEntry): string {
   if (r.status === "pending") return `Waiting for ${stageLabel(r.stage)} review`;
@@ -18,29 +19,40 @@ function describeEntry(r: ReviewEntry): string {
     : `${stageLabel(r.stage)} sent it back (${who})`;
 }
 
+function submitted(r: ReviewEntry): string {
+  return `submitted${r.requested_by ? ` by ${r.requested_by}` : ""} ${formatDateTime(r.requested_at)}`;
+}
+
 export function ReviewPanel({ platform }: { platform: ContentPlatformDetail }) {
-  const { status, reviews, pending_stage: pendingStage } = platform;
-  const lastRejected = [...reviews].reverse().find((r) => r.status === "rejected");
-  const pending = reviews.find((r) => r.status === "pending");
+  const { status, reviews } = platform;
+  const pending = reviews.filter((r) => r.status === "pending").sort((a, b) => a.version_number - b.version_number);
   const isApproved = (APPROVED_STATUSES as readonly string[]).includes(status);
 
   return (
     <div className="ui-review-panel">
-      {platform.changes_requested && lastRejected && (
-        <Notice tone="warning" title="Changes requested">
-          {lastRejected.reviewed_by ?? "A reviewer"} ({stageLabel(lastRejected.stage)}) sent this back
-          {lastRejected.comment ? <>: “{lastRejected.comment}”</> : "."} Edit a version or choose another, then submit
-          it again.
-        </Notice>
-      )}
-
-      {pendingStage && pending && (
-        <Notice tone="info" title={`With ${stageLabel(pendingStage)} for review`}>
-          Version {pending.version_number} was submitted{pending.requested_by ? ` by ${pending.requested_by}` : ""}{" "}
-          {formatDateTime(pending.requested_at)}.{" "}
-          {pendingStage === "marketing"
+      {pending.length === 1 && (
+        <Notice tone="info" title={`Version ${pending[0].version_number} is with ${stageLabel(pending[0].stage)} for review`}>
+          It was {submitted(pending[0])}.{" "}
+          {pending[0].stage === "marketing"
             ? "Marketing reviews it first, then the Director."
             : "Marketing approved it; the Director gives the final approval."}
+        </Notice>
+      )}
+      {pending.length > 1 && (
+        <Notice
+          tone="info"
+          title={`${pending.length} versions are in review`}
+          details={
+            <ul className="ui-notice-list">
+              {pending.map((r) => (
+                <li key={r.id}>
+                  <strong>Version {r.version_number}</strong> is with {stageLabel(r.stage)}, {submitted(r)}.
+                </li>
+              ))}
+            </ul>
+          }
+        >
+          Each version is reviewed on its own: Marketing first, then the Director.
         </Notice>
       )}
 

@@ -216,8 +216,9 @@ class PostPlatform(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     post_id: Mapped[int] = mapped_column(ForeignKey("posts.id"))
     platform_id: Mapped[int] = mapped_column(ForeignKey("platforms.id"))
-    # Drafting | Awaiting approval | Marketing approval | Director approval | Ready to post | Scheduled | Posted
-    # (decided in one place: app/workflow.py derive_status, applied by content.py _recompute_status)
+    # Drafting | Awaiting approval | Marketing approval | Director approval | Ready to post | Scheduled | Posted:
+    # the furthest any of its versions has got (each version has its own status, app/workflow.py version_status).
+    # Decided in one place: app/workflow.py derive_status, applied by content.py _recompute_status.
     status: Mapped[str] = mapped_column(String(30), default="Drafting")
     platform_post_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     # Once the Director approves, anyone can schedule it (stored in UTC, shown in IST) or confirm it was posted.
@@ -364,11 +365,12 @@ class SelectedContent(Base):
 
 
 class ApprovalRequest(Base):
-    """One review step for a chosen version. Submitting for review files a `marketing` request; when a
-    Marketing reviewer approves it, a `director` request follows; when the Director approves that, the version
-    is approved and the post is ready to post (see content.py and app/workflow.py). A rejection records the
-    reviewer's comment in `review_note` and returns the post to its creator. Rows are kept after review
-    (status approved/rejected) as the review history; a new request can be filed after a rejection."""
+    """One review step for one version. Each version is reviewed on its own, so several versions of a post can have
+    open requests at once. Submitting a version files a `marketing` request; when a Marketing reviewer approves it, a
+    `director` request follows; when the Director approves that, the version is approved and the post is ready to
+    post (see content.py and app/workflow.py). A rejection records the reviewer's comment in `review_note` and sends
+    that version back to its creator. Rows are kept after review (status approved/rejected) as the review history; a
+    new request can be filed after a rejection."""
 
     __tablename__ = "approval_requests"
 

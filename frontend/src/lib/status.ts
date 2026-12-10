@@ -28,7 +28,7 @@ const STATUS: Record<StatusKind, Record<string, StatusInfo>> = {
   // Version, derived from booleans with versionStatusValue()
   version: {
     draft: { label: "Draft", tone: "neutral" },
-    chosen: { label: "Chosen", tone: "info" },
+    chosen: { label: "Requested", tone: "info" },
     pending_approval: { label: "In review", tone: "warning" },
     approved: { label: "Approved", tone: "success" },
   },

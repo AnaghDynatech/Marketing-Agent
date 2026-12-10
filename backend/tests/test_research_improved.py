@@ -17,7 +17,7 @@ import httpx
 import openai
 import pytest
 
-from research_agent import cache, improved, pipeline, web_fill
+from research_agent import cache, improved, ls_tracing, pipeline, web_fill
 from research_agent.config import AzureOpenAIConfig, ResearchConfig
 from research_agent.llm_client import ResearchLLM
 from research_agent.models import Candidate, ResearchRunResult, Source
@@ -816,3 +816,141 @@ def test_a_hand_added_topic_with_a_link_records_its_source_when_created():
         if records:
             assert audits[0].details["sources"] == [{"source": "Added by hand", "title": link, "url": link,
                                                      "published": None, "is_primary": True}]
+
+
+# ================================================================ LangSmith tracing (a fake LangSmith: nothing is sent)
+
+class FakeLangSmith:
+    """Stands in for the langsmith package: records every span (name, parent, inputs, outputs, error)."""
+
+    def __init__(self, down=False):
+        self.spans: list[dict] = []
+        self._open: list[dict] = []
+        self.down = down
+
+    def trace(self, name, run_type="chain", *, inputs=None, **kwargs):
+        fake = self
+
+        class Span:
+            def __enter__(self):
+                if fake.down:
+                    raise ConnectionError("LangSmith can't be reached")
+                rec = {"name": name, "run_type": run_type, "inputs": inputs, "outputs": None, "error": None,
+                       "parent": fake._open[-1]["name"] if fake._open else None, "extra": kwargs}
+                fake.spans.append(rec)
+                fake._open.append(rec)
+                return SimpleNamespace(trace_id="trace-1", end=lambda outputs=None: rec.update(outputs=outputs))
+
+            def __exit__(self, exc_type, exc, tb):
+                rec = fake._open.pop()
+                if exc is not None:
+                    rec["error"] = repr(exc)
+                return False
+
+        return Span()
+
+    def tracing_context(self, **kwargs):
+        return contextlib.nullcontext()
+
+    def wrap(self, client):
+        """Like wrap_openai: every model call becomes a span inside the step that makes it."""
+        fake = self
+
+        class Responses:
+            def create(self, **kwargs):
+                if fake.down:  # like wrap_openai: traces go out in the background, a LangSmith outage never raises here
+                    return client.responses.create(**kwargs)
+                with fake.trace("model call", "llm", inputs={"tools": [t.get("name") or t.get("type")
+                                                                       for t in kwargs.get("tools") or []]}):
+                    return client.responses.create(**kwargs)
+
+        return SimpleNamespace(responses=Responses())
+
+
+@pytest.fixture
+def langsmith_on(monkeypatch):
+    fake = FakeLangSmith()
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "lsv2_tr_fake")
+    monkeypatch.setattr(ls_tracing, "_langsmith", lambda: fake)
+    monkeypatch.setattr(ls_tracing, "wrap", fake.wrap)
+    return fake
+
+
+def test_a_traced_run_is_one_trace_with_every_step_and_model_call(langsmith_on, _log_dir):
+    fresh = page("fresh", "Fabric data agents now generally available", 2)
+    config = dataclasses.replace(CONFIG, azure=dataclasses.replace(AZURE, api_key="SECRET-AZURE-KEY-123"))
+    answers = [[topic([0], 80, name="Fabric billing")], [topic([0], 80, name="Fabric data agents")]]
+    result, _ = _run("improved", answers, [FABRIC, D365], ITEMS, web={fresh.url: fresh}, config=config)
+
+    spans = langsmith_on.spans
+    assert [(s["name"], s["parent"]) for s in spans] == [
+        ("Research Agent run", None),
+        ("Read blog sources", "Research Agent run"),
+        ("Choose articles", "Research Agent run"),
+        ("Write topics", "Research Agent run"), ("model call", "Write topics"),
+        ("Scope judge", "Research Agent run"), ("model call", "Scope judge"),
+        ("Web search", "Research Agent run"),
+        ("Search the web", "Web search"), ("model call", "Search the web"),
+        ("Read web pages", "Web search"),
+        ("Write topics (web pages)", "Web search"), ("model call", "Write topics (web pages)"),
+        ("Scope judge (web topics)", "Web search"), ("model call", "Scope judge (web topics)"),
+    ]
+    by_name = {s["name"]: s for s in spans}
+    root = by_name["Research Agent run"]
+    assert root["inputs"] == {"industry": "IT", "version": "improved", "topics_asked": 10, "ignore_todays_cache": True}
+    assert root["extra"]["tags"] == ["research-agent", "improved-version"]
+    assert root["extra"]["metadata"]["process_log"] == result.log_file
+    assert root["outputs"]["status"] == "partial"
+    assert [t["topic_name"] for t in root["outputs"]["topics"]] == ["Fabric billing", "Fabric data agents"]
+    assert root["outputs"]["topics"][1]["found_by"] == "web search"
+    assert by_name["Read blog sources"]["outputs"]["articles_fetched"] == 3
+    chosen = by_name["Choose articles"]["outputs"]
+    assert (chosen["recent"], chosen["used_before"], len(chosen["to_the_model"])) == (3, 0, 2)
+    assert chosen["left_out_by_marketing_rules"][0]["title"] == "Azure Cobalt 200 VMs"
+    assert by_name["Read web pages"]["outputs"]["kept"][0]["published"] == "2026-12-06"
+    assert by_name["Search the web"]["outputs"]["links"] == [{"title": "Search title 0", "url": fresh.url}]
+    assert all(s["error"] is None for s in spans)
+    # every input and output is chosen by hand: the configuration (with the Azure key) is never sent
+    assert "SECRET-AZURE-KEY-123" not in repr(spans) and "ResearchConfig" not in repr(spans)
+    assert ("LangSmith: this run is traced in the project 'Marketing Agent - Research Agent' (trace id trace-1)."
+            in _log_text(result, _log_dir))
+
+
+def test_the_project_name_can_be_set(langsmith_on, monkeypatch):
+    assert ls_tracing.project() == "Marketing Agent - Research Agent"
+    monkeypatch.setenv("LANGSMITH_PROJECT", "Research tests")
+    assert ls_tracing.project() == "Research tests"
+
+
+def test_with_tracing_off_nothing_is_sent_and_the_client_is_not_wrapped(monkeypatch):
+    def no_langsmith():
+        raise AssertionError("LangSmith must not be used when tracing is off")
+
+    monkeypatch.setattr(ls_tracing, "_langsmith", no_langsmith)
+    monkeypatch.setenv("LANGSMITH_API_KEY", "lsv2_tr_fake")  # a key alone doesn't switch it on (conftest: false)
+    client = object()
+    assert ls_tracing.wrap(client) is client
+    result, _ = _run("classic", [CLASSIC_ANSWER], [FABRIC, D365], ITEMS)
+    assert len(result.topics) == 1
+
+
+def test_when_langsmith_is_down_the_run_still_works(langsmith_on):
+    langsmith_on.down = True
+    result, _ = _run("improved", [[topic([0], 80, name="Fabric billing")]], [FABRIC, D365], ITEMS)
+    assert [t.topic_name for t in result.topics] == ["Fabric billing"] and langsmith_on.spans == []
+
+
+def test_an_error_inside_a_step_is_recorded_and_still_raised(langsmith_on):
+    with pytest.raises(ValueError, match="broken"):
+        with ls_tracing.run("Research Agent run", inputs={}, metadata={}, tags=[]):
+            with ls_tracing.step("Write topics"):
+                raise ValueError("broken")
+    assert [(s["name"], "broken" in (s["error"] or "")) for s in langsmith_on.spans] == [
+        ("Research Agent run", True), ("Write topics", True)]
+
+
+def test_a_step_outside_a_traced_run_sends_nothing(langsmith_on):
+    with ls_tracing.step("Write topics") as span:
+        span.end(topics=[])
+    assert langsmith_on.spans == []

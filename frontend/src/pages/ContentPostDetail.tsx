@@ -4,7 +4,6 @@ import { Button, Menu, SegmentedControl, Switch, Tabs, Tooltip } from "@mantine/
 import { notify } from "../lib/notify";
 import {
   IconArrowLeft,
-  IconBan,
   IconBrandLinkedin,
   IconCircleCheck,
   IconDeviceDesktop,
@@ -25,21 +24,19 @@ import {
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
 import { ApiError } from "../api";
-import LinkedInPostPreview, { splitCaptionAndLink, hookFits } from "../components/LinkedInPostPreview";
+import { VersionPreview, VersionPreviewSkeleton } from "../components/VersionPreview";
 import ImageLightbox from "../components/ImageLightbox";
 import EditVersionModal from "../components/EditVersionModal";
-import { hookStatusValue, versionStatusValue } from "../lib/status";
+import { stageLabel, versionStatusValue } from "../lib/status";
+import { Notice } from "../components/ui/Notice";
 import { formatTime } from "../lib/format";
 import { PageBody, PageHeader } from "../components/ui/PageHeader";
 import { FreshnessIndicator } from "../components/ui/FreshnessIndicator";
 import { StatusChip } from "../components/ui/StatusChip";
-import { Notice } from "../components/ui/Notice";
 import { EmptyPanel } from "../components/ui/EmptyPanel";
 import { IconButton } from "../components/ui/IconButton";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
-import { Disclosure } from "../components/ui/Disclosure";
 import { ReviewPanel } from "../components/ReviewPanel";
-import { Chip } from "../components/ui/Chip";
 import { CopyCaptionButton } from "../components/ui/CopyCaptionButton";
 
 const FALLBACK_CONFIG: api.ContentConfig = {
@@ -52,82 +49,9 @@ const FALLBACK_CONFIG: api.ContentConfig = {
   layout_labels: {},
 };
 
-const LAYOUT_LABELS: Record<string, string> = {
-  headline_boxes: "Headline + 3 boxes",
-  carousel: "Carousel",
-  one_pager: "One-pager",
-  event_or_webinar: "Event / webinar",
-};
-
-function graphicText(g: api.Graphic): string[] {
-  const lines: string[] = [];
-  if (g.headline) lines.push(g.headline);
-  if (g.subheadline) lines.push(g.subheadline);
-  for (const b of g.boxes ?? []) lines.push(b.detail ? `${b.title}: ${b.detail}` : b.title);
-  if (g.bottom_line) lines.push(g.bottom_line);
-  (g.slides ?? []).forEach((s, i) => lines.push(`${i + 1}. ${s.title} - ${s.body}`));
-  for (const sec of g.sections ?? []) {
-    lines.push(sec.title);
-    if (sec.body) lines.push(sec.body);
-    for (const bullet of sec.bullets ?? []) lines.push(`- ${bullet}`);
-  }
-  for (const d of g.details ?? []) lines.push(d);
-  if (g.cta_line) lines.push(g.cta_line);
-  if (g.contact) lines.push(g.contact);
-  return lines;
-}
-
 const PLATFORM_ICON: Record<string, Icon> = {
   LinkedIn: IconBrandLinkedin,
 };
-
-// What the generated image should contain: layout, the text on it, and the
-// visual direction. Collapsed by default.
-function ImageContent({
-  layout,
-  graphic,
-  visualDirection,
-}: {
-  layout: string | null;
-  graphic: api.Graphic;
-  visualDirection: api.VisualDirection;
-}) {
-  const lines = graphicText(graphic);
-  const hasVisualDirection =
-    visualDirection && (visualDirection.primary_visual || visualDirection.eye_catcher_needed || visualDirection.avoid?.length);
-  if (!layout && lines.length === 0 && !hasVisualDirection) return null;
-
-  return (
-    <Disclosure title="Image content" meta={layout ? <Chip>{LAYOUT_LABELS[layout] ?? layout}</Chip> : undefined}>
-      {lines.length > 0 && (
-        <div>
-          <h4>Text on the image</h4>
-          <ul>
-            {lines.map((line, i) => (
-              <li key={i}>{line}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {hasVisualDirection && (
-        <div>
-          <h4>What the image should show</h4>
-          {visualDirection.eye_catcher_needed && visualDirection.eye_catcher_text && (
-            <p>
-              Eye-catcher: <strong>{visualDirection.eye_catcher_text}</strong>
-            </p>
-          )}
-          {visualDirection.primary_visual && <p>Picture: {visualDirection.primary_visual}</p>}
-          {visualDirection.avoid?.length > 0 && (
-            <p>
-              <IconBan size={12} stroke={1.75} aria-hidden="true" /> Avoid: {visualDirection.avoid.join("; ")}
-            </p>
-          )}
-        </div>
-      )}
-    </Disclosure>
-  );
-}
 
 export default function ContentPostDetail() {
   const { postId } = useParams<{ postId: string }>();
@@ -215,22 +139,22 @@ export default function ContentPostDetail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [postId]);
 
-  // Choose the version that will go to review (any signed-in user). One version is chosen at a time:
-  // choosing another replaces it. Nothing is sent to anyone until the creator submits it.
+  // Request a version for approval (any signed-in user). Each version is reviewed on its own, so several versions
+  // can be requested; each gets its own card on the Content board. Nothing is sent to anyone until it is submitted.
   async function handleChoose(platform: string, versionNumber: number) {
     if (!token || !detail) return;
     setChoosing(versionNumber);
     try {
       const updated = await api.chooseVersion(token, detail.id, platform, versionNumber);
       setDetail(updated);
-      setLiveMessage(`Version ${versionNumber} chosen.`);
+      setLiveMessage(`Version ${versionNumber} requested for approval.`);
       notify.neutral({
-        title: `Version ${versionNumber} chosen`,
-        message: "Submit it for review when you're happy with it.",
+        title: `Version ${versionNumber} requested for approval`,
+        message: "Submit it for review when you're happy with it. You can request other versions too.",
       });
     } catch (err) {
       notify.error({
-        title: "Could not choose this version",
+        title: "Could not request this version",
         message: err instanceof ApiError ? err.message : "Please try again.",
       });
     } finally {
@@ -238,17 +162,17 @@ export default function ContentPostDetail() {
     }
   }
 
-  // Un-choose a version that hasn't been submitted yet (the server refuses once it is in review).
+  // Take back the request for a version that hasn't been submitted yet (the server refuses once it is in review).
   async function handleUnchoose(platform: string, versionNumber: number) {
     if (!token || !detail) return;
     setChoosing(versionNumber);
     try {
       const updated = await api.chooseVersion(token, detail.id, platform, versionNumber);
       setDetail(updated);
-      setLiveMessage(`Version ${versionNumber} un-chosen.`);
+      setLiveMessage(`Version ${versionNumber} is no longer requested.`);
     } catch (err) {
       notify.error({
-        title: "Could not un-choose this version",
+        title: "Could not take back the request",
         message: err instanceof ApiError ? err.message : "Please try again.",
       });
     } finally {
@@ -256,7 +180,7 @@ export default function ContentPostDetail() {
     }
   }
 
-  // Send the chosen version to Marketing, then the Director. Nothing is posted by this.
+  // Send a requested version to Marketing, then the Director. Nothing is posted by this.
   async function handleSubmit(platform: string, versionNumber: number) {
     if (!token || !detail) return;
     setChoosing(versionNumber);
@@ -602,8 +526,7 @@ export default function ContentPostDetail() {
                       generatingImage={generatingImage === v.version_number}
                       deleting={deletingVersion === v.version_number}
                       canDelete={pp.versions.length > 1}
-                      postStatus={pp.status}
-                      pendingStage={pp.pending_stage}
+                      approvedVersion={pp.approved_version}
                       onChoose={() => handleChoose(pp.platform, v.version_number)}
                       onUnchoose={() => handleUnchoose(pp.platform, v.version_number)}
                       onSubmit={() => handleSubmit(pp.platform, v.version_number)}
@@ -689,8 +612,7 @@ function VersionCard({
   generatingImage,
   deleting,
   canDelete,
-  postStatus,
-  pendingStage,
+  approvedVersion,
   onChoose,
   onUnchoose,
   onSubmit,
@@ -712,9 +634,8 @@ function VersionCard({
   generatingImage: boolean;
   deleting: boolean;
   canDelete: boolean;
-  /** The post's status on this platform: decides what the version's main button does. */
-  postStatus: string;
-  pendingStage: "marketing" | "director" | null;
+  /** The version of this post the Director approved, if any: for now no other version can be requested then. */
+  approvedVersion: number | null;
   onChoose: () => void;
   onUnchoose: () => void;
   onSubmit: () => void;
@@ -726,15 +647,12 @@ function VersionCard({
   cardRef: (el: HTMLElement | null) => void;
   onArrowNav: (delta: number) => void;
 }) {
-  const { body, link } = splitCaptionAndLink(version.caption);
   const charCount = version.caption.length;
-  const needsAttention =
-    version.grounding_warning || version.validation_warnings.length > 0 || version.missing_info.length > 0;
-  const fits = hookFits(body, foldChars);
   const status = versionStatusValue(version);
-  // Choosing is open only while the post is still with its creator (Drafting / Awaiting approval).
-  const postIsWithCreator = postStatus === "Drafting" || postStatus === "Awaiting approval";
-  const canChoose = !version.is_chosen && !version.pending_approval && postIsWithCreator;
+  // Each version is reviewed on its own: any version not yet requested can be, while the post has no approved
+  // version (for now a post keeps one approved version).
+  const canChoose = !version.is_chosen && !version.pending_approval && approvedVersion === null;
+  const reviewStage = version.review_stage === "director" ? "Director" : "Marketing";
   const busy = regenerating || generatingImage;
 
   // Only when the card itself has focus, so Enter/arrows on a button inside keep their own meaning.
@@ -769,7 +687,7 @@ function VersionCard({
     );
   } else if (version.pending_approval) {
     primary = (
-      <Tooltip label={`Waiting for the ${pendingStage === "director" ? "Director" : "Marketing"} review`}>
+      <Tooltip label={`Waiting for the ${reviewStage} review`}>
         <span className="ui-version-primary">
           <Button
             size="md"
@@ -777,7 +695,7 @@ function VersionCard({
             disabled
             leftSection={<IconHourglassHigh size={18} stroke={1.75} aria-hidden="true" />}
           >
-            In {pendingStage === "director" ? "Director" : "Marketing"} review
+            In {reviewStage} review
           </Button>
         </span>
       </Tooltip>
@@ -795,11 +713,11 @@ function VersionCard({
           Submit for review
         </Button>
         <button type="button" className="ui-version-subaction" disabled={choosing} onClick={onUnchoose}>
-          Un-choose this version
+          Take back the request
         </button>
       </div>
     );
-  } else if (postIsWithCreator) {
+  } else if (canChoose) {
     primary = (
       <Button size="md" className="ui-version-primary" loading={choosing} onClick={onChoose}>
         Request For Approval
@@ -807,7 +725,7 @@ function VersionCard({
     );
   } else {
     primary = (
-      <Tooltip label="This post is already in review or approved. A reviewer has to send it back to change the choice.">
+      <Tooltip label={`Version ${approvedVersion} of this post is already approved. For now a post can have one approved version.`} multiline w={260}>
         <span className="ui-version-primary">
           <Button size="md" fullWidth disabled>
             Request For Approval
@@ -823,7 +741,7 @@ function VersionCard({
       className="ui-version-card"
       data-status={status}
       tabIndex={0}
-      aria-label={`Version ${version.version_number}${version.is_approved ? ", approved" : version.pending_approval ? ", in review" : version.is_chosen ? ", chosen" : ""}`}
+      aria-label={`Version ${version.version_number}${version.is_approved ? ", approved" : version.pending_approval ? `, in ${reviewStage} review` : version.is_chosen ? ", requested for approval" : ""}`}
       onKeyDown={handleKeyDown}
     >
       <div className="ui-version-card-head">
@@ -837,61 +755,21 @@ function VersionCard({
       </div>
 
       <div className="ui-version-card-body">
-        {needsAttention && (
-          <Notice
-            tone="warning"
-            title="Needs a look"
-            details={
-              <ul className="ui-notice-list">
-                {version.grounding_warning && (
-                  <li>
-                    <strong>Unverified claim(s):</strong> these snippets weren't found in the source material:{" "}
-                    {version.unsupported_snippets.join("; ")}
-                  </li>
-                )}
-                {version.validation_warnings.map((w, i) => (
-                  <li key={i}>{w}</li>
-                ))}
-                {version.missing_info.length > 0 && <li>Needs: {version.missing_info.join(" ")}</li>}
-              </ul>
-            }
-          >
-            {null}
+        {version.changes_requested && (
+          <Notice tone="warning" title="Changes requested">
+            {version.changes_requested.reviewed_by ?? "A reviewer"} ({stageLabel(version.changes_requested.stage)}) sent this
+            version back{version.changes_requested.comment ? <>: “{version.changes_requested.comment}”</> : "."} Edit it
+            (that adds a new version) or request it for approval again.
           </Notice>
         )}
-
-        <LinkedInPostPreview
-          body={body}
-          link={link}
-          hashtags={version.hashtags}
-          imageText={version.image_text}
-          imageSrc={version.image_url ? api.imageUrl(version.image_url) : null}
+        <VersionPreview
+          version={version}
           foldChars={foldChars}
           expanded={isExpanded}
           compareMode={compareMode}
           onToggleExpand={onToggleExpand}
           onImageClick={onImageClick}
         />
-
-        <div className="ui-version-meta">
-          <StatusChip kind="hook" value={hookStatusValue(fits)} />
-          {version.image_brief && (
-            <Tooltip label={version.image_brief} multiline w={300}>
-              <p className="ui-version-brief" tabIndex={0}>
-                <strong>Image brief:</strong> {version.image_brief}
-              </p>
-            </Tooltip>
-          )}
-        </div>
-
-        <ImageContent layout={version.layout} graphic={version.graphic} visualDirection={version.visual_direction} />
-
-        {version.post_description && (
-          <p className="ui-version-angle">
-            <span className="ui-version-angle-label">About this version</span>
-            {version.post_description}
-          </p>
-        )}
       </div>
 
       <div className="ui-version-card-footer">
@@ -959,19 +837,7 @@ function VersionCardSkeleton() {
         <span className="ui-sk ui-sk-text">Pending approval</span>
       </div>
       <div className="ui-version-card-body">
-        <div className="ui-li-post">
-          <div className="ui-li-author">
-            <span className="ui-sk ui-avatar" />
-            <span className="ui-sk ui-sk-text">Dynatech Consultancy · Company page</span>
-          </div>
-          <p className="ui-li-body">
-            <span className="ui-sk ui-sk-text">
-              A first paragraph of the post that runs a couple of lines long before the fold, about this much text.
-            </span>
-          </p>
-          <span className="ui-sk ui-sk-block" />
-        </div>
-        <span className="ui-sk ui-sk-text">Hook fits · Image brief</span>
+        <VersionPreviewSkeleton />
       </div>
       <div className="ui-version-card-footer">
         <span className="ui-sk ui-sk-button ui-version-primary">Request For Approval</span>

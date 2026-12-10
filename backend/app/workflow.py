@@ -1,12 +1,18 @@
-"""The review workflow in one place: what status a post is in, who may review it at each stage, and how a
-scheduled time is read. Pure functions (no database, no clock unless passed in), so the rules are easy to test.
+"""The review workflow in one place: what status a post and each of its versions is in, who may review it at each
+stage, and how a scheduled time is read. Pure functions (no database, no clock unless passed in), so the rules are easy
+to test.
 
-A post, per platform, moves through:
+Each version goes through review on its own: several versions of one post can be requested and reviewed side by side,
+and each has its own card on the Content board, named "<topic> V2" (version_label). For now a post keeps at most one
+approved version per platform (what should happen when several are approved is still to be decided), so while one is
+approved no other version can be requested or approved; a reviewer can still send it back.
+
+A version, and the post per platform (its furthest version), moves through:
 
     Drafting -> Awaiting approval -> Marketing approval -> Director approval -> Ready to post -> Scheduled -> Posted
 
-- Drafting:            no version chosen yet (also where a post lands when a reviewer sends it back with comments)
-- Awaiting approval:   the creator chose a version and has not submitted it yet
+- Drafting:            not requested for approval yet (also where a version lands when a reviewer sends it back)
+- Awaiting approval:   requested for approval and not submitted yet
 - Marketing approval:  submitted; a Marketing reviewer is reviewing
 - Director approval:   Marketing approved; the Director is reviewing
 - Ready to post:       the Director approved; anyone can post it now or schedule it
@@ -17,6 +23,7 @@ The app does not post to LinkedIn itself yet: "Posted" is only ever set by a per
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -31,8 +38,9 @@ SCHEDULED = "Scheduled"
 POSTED = "Posted"
 
 BOARD_STATUSES = (DRAFTING, AWAITING, MARKETING, DIRECTOR)
+REVIEW_STATUSES = (AWAITING, MARKETING, DIRECTOR)  # a version in one of these has its own card on the board
 POSTABLE_STATUSES = (READY, SCHEDULED)
-CHOOSABLE_STATUSES = (DRAFTING, AWAITING)
+APPROVED_STATUSES = (READY, SCHEDULED, POSTED)
 
 STAGE_MARKETING = "marketing"
 STAGE_DIRECTOR = "director"
@@ -78,8 +86,35 @@ def derive_status(
     return DRAFTING
 
 
+def version_status(*, approved: bool, platform_status: str, chosen: bool, pending_stage: str | None) -> str:
+    """Where one version is. An approved version shares the post's Ready to post / Scheduled / Posted (the post has
+    one approved version per platform for now); otherwise its own open review decides, then whether it was requested."""
+    if approved:
+        return platform_status if platform_status in APPROVED_STATUSES else READY
+    if pending_stage == STAGE_DIRECTOR:
+        return DIRECTOR
+    if pending_stage == STAGE_MARKETING:
+        return MARKETING
+    return AWAITING if chosen else DRAFTING
+
+
+def version_label(topic_name: str | None, version_number: int) -> str:
+    """How a version is named on the board and in notifications: "<topic> V2"."""
+    return f"{topic_name or 'Untitled post'} V{version_number}"
+
+
+def another_version_approved(approved_versions: Iterable[int], version_number: int) -> str | None:
+    """None, or the plain-sentence reason this version can't be requested or approved: another version of the post is
+    already approved, and for now a post keeps one approved version per platform."""
+    others = sorted(n for n in approved_versions if n != version_number)
+    if not others:
+        return None
+    return f"Version {others[0]} of this post is already approved, and for now a post can have only one approved version."
+
+
 def changes_requested(status: str, requests_oldest_first: list[RequestInfo]) -> bool:
-    """True while a post sits in Drafting because the latest review rejected it, so the creator is told to fix it."""
+    """True while a post (or a version, given only its own requests) sits in Drafting because the latest review
+    rejected it, so the creator is told to fix it."""
     if status != DRAFTING or not requests_oldest_first:
         return False
     return requests_oldest_first[-1].status == "rejected"

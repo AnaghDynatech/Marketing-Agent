@@ -132,6 +132,22 @@ be added later by inserting rows into the `sources`/`industries` tables.
   folder is git-ignored; old logs are kept until deleted by hand. The log
   module (`research_agent/trace.py`) keeps each run's lines in its own file,
   so a research run and a Video Agent run at the same time don't mix.
+- **LangSmith tracing (Research Agent, optional)**: with
+  `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` in `backend/.env` (a
+  "Tracing Only" key is enough; optional `LANGSMITH_PROJECT`, default
+  "Marketing Agent - Research Agent"), every research run is one trace in
+  LangSmith: *Research Agent run* (what was asked, the result) with the steps
+  *Read blog sources*, *Choose articles*, *Write topics*, *Scope judge*
+  (improved) and *Web search* (its search, the pages read, and the web topics'
+  own Write topics / Scope judge), each model call nested in its step with
+  its instructions, input, answer, tokens and time
+  (`research_agent/ls_tracing.py`). Only the model calls and short step
+  summaries are sent, never the configuration or keys. The process log names
+  the trace id, and the trace's metadata names the process log. A LangSmith
+  problem (no network, expired key) is logged and the run goes on untraced.
+  Traces are sent in the background; the CLI waits for them before it exits.
+  Without the two settings nothing is sent. The Video Agent is not traced,
+  and the tests always switch tracing off (`conftest.py`).
 - **Uploaded file sources**: `POST /sources/upload` accepts any file. An xlsx
   matching the known bulk format (`app/sources_import.py`, same sheets as
   `Social Media Repository.xlsx`) is imported as many `sources` rows at once;
@@ -243,13 +259,25 @@ python -m uvicorn app.main:app --reload --port 8000
   one failing topic_id doesn't stop the others; each result item has its own
   `ok`/`error`.
 - `GET /content/posts?topic_id=&industry=` - lists posts (status + per-platform
-  status, no version text)
+  status, and per platform the versions requested or in review with their own
+  status: each is its own card on the Content board, "<topic> V2"; no version text)
 - `GET /content/posts/{id}` - one post's full detail, including every
-  version's text for every platform
-- `POST /content/posts/{id}/choose-version` (JSON: `platform`,
-  `version_number`) - marks that version approved/chosen, moving the post and
-  that platform to `Approved` (the "versions and post statuses" table in the
-  architecture doc)
+  version's text and review status for every platform
+- **Review workflow, per version** (`app/workflow.py`): each version goes
+  Drafting -> Awaiting approval -> Marketing approval -> Director approval on
+  its own, so several versions of one post can be requested and reviewed side
+  by side; a reviewer who sends one back sends only that version back. The
+  post's own status is the furthest any of its versions has got. Once the
+  Director approves a version the post is Ready to post (then Scheduled /
+  Posted). For now a post keeps one approved version per platform: while one
+  is approved, requesting or approving another is refused with the reason
+  (sending it back still works).
+  - `POST /content/posts/{id}/choose-version` (JSON: `platform`,
+    `version_number`) - requests that version for approval, or takes the
+    request back while it hasn't been submitted
+  - `POST /content/posts/{id}/submit-for-review` - sends a requested version to
+    Marketing; `POST /content/approval-requests/{id}/approve` and `/reject`
+    move it on or send it back with a comment
 
 CORS is wide open (`allow_origins=["*"]`) for now so a frontend on any
 localhost port can call this API while it's being built - tighten this in

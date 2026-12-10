@@ -53,14 +53,15 @@ const PLATFORM_ICON: Record<string, Icon> = {
 
 type ContentView = "board" | "list";
 
-// Board columns follow the post status the review workflow sets. A card can also be dragged one step
-// forward: Awaiting approval -> Marketing approval submits it for review, Marketing approval -> Director
-// approval approves it at Marketing (Marketing Head or Admin; never your own post). Drafting is not part of
-// dragging: a version is chosen on the post. Once the Director approves, a post leaves the board and shows
-// on the Approved page, ready to post.
+// Each version is reviewed on its own. Drafting holds the posts with no version requested yet; once a version is
+// requested it has its own card, "<topic> V2", in the column for where it is, and several versions of one post can
+// be in different columns. A version card can be dragged one step forward: Awaiting approval -> Marketing approval
+// submits it for review, Marketing approval -> Director approval approves it at Marketing (Marketing Head or Admin;
+// never your own post). Versions are requested on the post's page. Once the Director approves, the post leaves the
+// board and shows on the Approved page, ready to post.
 const BOARD_COLUMNS: { status: Exclude<StatusFilter, "" | "approved">; tone: string; hint: string; empty: string }[] = [
-  { status: "Drafting", tone: "neutral", hint: "No version chosen yet", empty: "No drafts." },
-  { status: "Awaiting approval", tone: "warning", hint: "Chosen, waiting to be submitted", empty: "Nothing waiting to be submitted." },
+  { status: "Drafting", tone: "neutral", hint: "No version requested yet", empty: "No drafts." },
+  { status: "Awaiting approval", tone: "warning", hint: "Requested, waiting to be submitted", empty: "Nothing waiting to be submitted." },
   { status: "Marketing approval", tone: "warning", hint: "Marketing is reviewing", empty: "Nothing with Marketing." },
   { status: "Director approval", tone: "info", hint: "The Director is reviewing", empty: "Nothing with the Director." },
 ];
@@ -70,6 +71,41 @@ const NEXT_COLUMN: Record<string, string> = {
   "Awaiting approval": "Marketing approval",
   "Marketing approval": "Director approval",
 };
+
+/** One card on the board / row in the list: a post with no version in review (Drafting, or approved), or one
+ * version in review. */
+type ContentItem = {
+  key: string;
+  post: api.ContentPostSummary;
+  status: string;
+  /** Set for a version card: the version in review and its platform. */
+  version: { number: number; platform: string } | null;
+};
+
+/** "<topic> V2" for a version card, the topic for a post card. */
+const itemTitle = (item: ContentItem) =>
+  `${item.post.topic_name ?? "(topic removed)"}${item.version ? ` V${item.version.number}` : ""}`;
+
+function contentItems(posts: api.ContentPostSummary[]): ContentItem[] {
+  const items: ContentItem[] = [];
+  for (const post of posts) {
+    // The post itself shows while none of its versions is requested (Drafting) and once one is approved.
+    if (post.status === "Drafting" || (APPROVED_STATUSES as readonly string[]).includes(post.status)) {
+      items.push({ key: `post-${post.id}`, post, status: post.status, version: null });
+    }
+    for (const pp of post.platforms) {
+      for (const rv of pp.review_versions ?? []) {
+        items.push({
+          key: `post-${post.id}-${pp.platform}-v${rv.version_number}`,
+          post,
+          status: rv.status,
+          version: { number: rv.version_number, platform: pp.platform },
+        });
+      }
+    }
+  }
+  return items;
+}
 
 type PostsLoad = { posts: api.ContentPostSummary[] | null; error: string | null };
 
@@ -93,9 +129,9 @@ export default function Content() {
   const [view, setView] = useLocalStorage<ContentView>({ key: "ma-content-view", defaultValue: "board" });
   const { user } = useAuth();
   const canApproveAtMarketing = reviewStagesFor(user?.role).includes("marketing");
-  const [dragging, setDragging] = useState<api.ContentPostSummary | null>(null);
+  const [dragging, setDragging] = useState<ContentItem | null>(null);
   const [overColumn, setOverColumn] = useState<string | null>(null);
-  const [pendingMove, setPendingMove] = useState<{ post: api.ContentPostSummary; to: string } | null>(null);
+  const [pendingMove, setPendingMove] = useState<{ item: ContentItem; to: string } | null>(null);
   const [moveBusy, setMoveBusy] = useState(false);
 
   const applyPosts = useCallback((loaded: PostsLoad) => {
@@ -135,49 +171,41 @@ export default function Content() {
     }
   }
 
-  // Anyone can submit a chosen version; only a Marketing Head or Admin can approve at Marketing.
-  // Nobody approves their own post, so those cards stay put.
-  const canDrag = (post: api.ContentPostSummary) =>
-    post.status === "Awaiting approval" ||
-    (post.status === "Marketing approval" && canApproveAtMarketing && post.owner_id !== user?.id);
+  // Only version cards move. Anyone can submit a requested version; only a Marketing Head or Admin can approve
+  // at Marketing. Nobody approves their own post, so those cards stay put.
+  const canDrag = (item: ContentItem) =>
+    item.version !== null &&
+    (item.status === "Awaiting approval" ||
+      (item.status === "Marketing approval" && canApproveAtMarketing && item.post.owner_id !== user?.id));
 
   function endDrag() {
     setDragging(null);
     setOverColumn(null);
   }
 
-  // Does what the drop means: submit for review, or approve at Marketing. The server still decides (for
-  // example it refuses a reviewer's own post), and its sentence is shown as it is.
-  async function handleMove(post: api.ContentPostSummary) {
-    if (!token) return;
+  // Does what the drop means for that one version: submit it for review, or approve it at Marketing. The server
+  // still decides (for example it refuses a reviewer's own post), and its sentence is shown as it is.
+  async function handleMove(item: ContentItem) {
+    if (!token || !item.version) return;
+    const { post, version } = item;
+    const label = itemTitle(item);
     setMoveBusy(true);
     try {
-      const detail = await api.getContentPost(post.id);
-      const platforms = detail.platforms.filter((pp) => pp.status === post.status);
-      if (platforms.length === 0) {
-        notify.warning({ title: "This post has moved", message: "Its status changed while you were looking. The board was refreshed." });
-      }
-      for (const pp of platforms) {
-        if (post.status === "Awaiting approval") {
-          const chosen = pp.versions.find((v) => v.is_chosen);
-          if (!chosen) throw new ApiError(409, "Choose a version first, then submit it for review.");
-          await api.submitForReview(token, post.id, pp.platform, chosen.version_number);
-        } else {
-          const open = pp.reviews.find((r) => r.stage === "marketing" && r.status === "pending");
-          if (!open) throw new ApiError(409, "This post isn't waiting for a Marketing review any more.");
-          await api.approveRequest(token, open.id);
-        }
-      }
-      if (platforms.length > 0) {
-        notify.success(
-          post.status === "Awaiting approval"
-            ? { title: "Submitted for review", message: `"${post.topic_name ?? "Post"}" is now with Marketing.` }
-            : { title: "Approved at Marketing", message: `"${post.topic_name ?? "Post"}" is now with the Director.` },
-        );
+      if (item.status === "Awaiting approval") {
+        await api.submitForReview(token, post.id, version.platform, version.number);
+        notify.success({ title: "Submitted for review", message: `"${label}" is now with Marketing.` });
+      } else {
+        const detail = await api.getContentPost(post.id);
+        const open = detail.platforms
+          .find((pp) => pp.platform === version.platform)
+          ?.reviews.find((r) => r.stage === "marketing" && r.status === "pending" && r.version_number === version.number);
+        if (!open) throw new ApiError(409, `"${label}" isn't waiting for a Marketing review any more.`);
+        await api.approveRequest(token, open.id);
+        notify.success({ title: "Approved at Marketing", message: `"${label}" is now with the Director.` });
       }
     } catch (err) {
       notify.error({
-        title: "Could not move this post",
+        title: "Could not move this version",
         message: err instanceof ApiError ? (err.detail ?? err.message) : "Please try again.",
       });
     } finally {
@@ -188,9 +216,10 @@ export default function Content() {
   }
 
   const allPosts = posts ?? [];
-  const filteredPosts = allPosts.filter((p) => matchesFilter(p.status, statusFilter));
-  const countFor = (value: StatusFilter) => allPosts.filter((p) => matchesFilter(p.status, value)).length;
-  const approvedCount = countFor("approved");
+  const items = contentItems(allPosts);
+  const filteredItems = items.filter((item) => matchesFilter(item.status, statusFilter));
+  const countFor = (value: StatusFilter) => items.filter((item) => matchesFilter(item.status, value)).length;
+  const approvedCount = allPosts.filter((p) => matchesFilter(p.status, "approved")).length;
   const filterLabel = STATUS_FILTERS.find((f) => f.value === statusFilter)?.label ?? "";
   const showSkeleton = loading && posts === null;
 
@@ -200,8 +229,8 @@ export default function Content() {
     body = (
       <div className="ui-board" aria-busy={showSkeleton || undefined}>
         {BOARD_COLUMNS.map((col) => {
-          const colPosts = allPosts.filter((p) => p.status === col.status);
-          const headingId = `board-col-${col.tone}`;
+          const colItems = items.filter((item) => item.status === col.status);
+          const headingId = `board-col-${col.status.replace(/\s+/g, "-").toLowerCase()}`;
           const isTarget = dragging !== null && NEXT_COLUMN[dragging.status] === col.status;
           return (
             <section
@@ -224,7 +253,7 @@ export default function Content() {
               onDrop={(e) => {
                 if (!isTarget || !dragging) return;
                 e.preventDefault();
-                setPendingMove({ post: dragging, to: col.status });
+                setPendingMove({ item: dragging, to: col.status });
                 endDrag();
               }}
             >
@@ -233,7 +262,9 @@ export default function Content() {
                 <h2 id={headingId} className="ui-board-col-title">
                   {col.status}
                 </h2>
-                {!showSkeleton && <Chip label={`${colPosts.length} posts`}>{colPosts.length}</Chip>}
+                {!showSkeleton && (
+                  <Chip label={`${colItems.length} ${col.status === "Drafting" ? "posts" : "versions"}`}>{colItems.length}</Chip>
+                )}
                 <span className="ui-board-col-hint">{col.hint}</span>
               </header>
               {showSkeleton ? (
@@ -244,20 +275,20 @@ export default function Content() {
                     </li>
                   ))}
                 </ul>
-              ) : colPosts.length === 0 ? (
+              ) : colItems.length === 0 ? (
                 <p className="ui-board-empty">{col.empty}</p>
               ) : (
                 <ul className="ui-board-list">
-                  {colPosts.map((post) => (
-                    <li key={post.id}>
+                  {colItems.map((item) => (
+                    <li key={item.key}>
                       <BoardCard
-                        post={post}
-                        draggable={canDrag(post) && !moveBusy}
-                        dragging={dragging?.id === post.id}
-                        busy={moveBusy && pendingMove?.post.id === post.id}
-                        onDragStart={() => setDragging(post)}
+                        item={item}
+                        draggable={canDrag(item) && !moveBusy}
+                        dragging={dragging?.key === item.key}
+                        busy={moveBusy && pendingMove?.item.key === item.key}
+                        onDragStart={() => setDragging(item)}
                         onDragEnd={endDrag}
-                        onDelete={() => setDeletingPost(post)}
+                        onDelete={() => setDeletingPost(item.post)}
                       />
                     </li>
                   ))}
@@ -333,7 +364,7 @@ export default function Content() {
         }
       />
     );
-  } else if (filteredPosts.length === 0) {
+  } else if (filteredItems.length === 0) {
     body = (
       <EmptyPanel
         icon={IconFilterOff}
@@ -350,10 +381,14 @@ export default function Content() {
       <Table highlightOnHover aria-label="Posts">
         <PostsHead />
         <Table.Tbody>
-          {filteredPosts.map((post) => {
+          {filteredItems.map((item) => {
+            const { post } = item;
             const href = `/content/posts/${post.id}`;
+            // A version row names only its own platform; a post row lists every platform with its status.
+            const platforms = item.version ? [] : post.platforms;
+            const VersionPlatformIcon = item.version ? (PLATFORM_ICON[item.version.platform] ?? IconWorld) : null;
             return (
-              <Table.Tr key={post.id} className="ui-row-link" onClick={() => navigate(href)}>
+              <Table.Tr key={item.key} className="ui-row-link" onClick={() => navigate(href)}>
                 <Table.Td>
                   <Link
                     to={href}
@@ -361,18 +396,23 @@ export default function Content() {
                     data-missing={post.topic_name ? undefined : true}
                     onClick={(e) => e.stopPropagation()}
                   >
-                    {post.topic_name ?? "(topic removed)"}
+                    {itemTitle(item)}
                   </Link>
                 </Table.Td>
                 <Table.Td>
-                  <StatusChip kind="post" value={post.status} />
+                  <StatusChip kind="post" value={item.status} />
                 </Table.Td>
                 <Table.Td>
                   <div className="ui-row-chips">
-                    {post.platforms.length === 0 ? (
+                    {item.version && VersionPlatformIcon ? (
+                      <span className="ui-platform">
+                        <VersionPlatformIcon size={16} stroke={1.75} aria-hidden="true" />
+                        {item.version.platform}
+                      </span>
+                    ) : platforms.length === 0 ? (
                       <span className="ui-cell-muted">—</span>
                     ) : (
-                      post.platforms.map((pp) => {
+                      platforms.map((pp) => {
                         const PlatformIcon = PLATFORM_ICON[pp.platform] ?? IconWorld;
                         return (
                           <span className="ui-platform" key={pp.platform}>
@@ -408,11 +448,13 @@ export default function Content() {
     );
   }
 
+  const inReview = items.filter((item) => item.version !== null).length;
   const summary = showSkeleton
     ? "Loading posts…"
     : statusFilter && view === "list"
-      ? `${filteredPosts.length} of ${allPosts.length} posts`
-      : `${allPosts.length} ${allPosts.length === 1 ? "post" : "posts"}, newest first`;
+      ? `${filteredItems.length} of ${items.length} shown`
+      : `${allPosts.length} ${allPosts.length === 1 ? "post" : "posts"}, newest first` +
+        (inReview > 0 ? `; ${inReview} ${inReview === 1 ? "version is" : "versions are"} requested or in review` : "");
   const approvedNote =
     !showSkeleton && approvedCount > 0 && view === "board" ? (
       <>
@@ -459,7 +501,7 @@ export default function Content() {
         icon={IconFileText}
         eyebrow="Create"
         title="Content"
-        description="Posts drafted by the Content Agent. Open one to review its versions and choose one."
+        description="Posts drafted by the Content Agent. Open one to review its versions and request one or more for approval."
         actions={viewSwitch}
       />
       <PageBody>
@@ -471,11 +513,12 @@ export default function Content() {
             </p>
             {!showSkeleton && allPosts.length > 0 && (
               <p className="ui-board-hint">
-                {allPosts.some(canDrag)
-                  ? "Press and hold a card, drag it one column to the right and release to move it on. "
+                {items.some(canDrag)
+                  ? "Press and hold a version card, drag it one column to the right and release to move it on. "
                   : "No card here can be dragged by you right now. "}
-                Anyone can submit a post from Awaiting approval; only a Marketing Head or Admin can approve one from
-                Marketing approval, and never a post they created.
+                Request versions on a post's page; each one gets its own card. Anyone can submit a version from
+                Awaiting approval; only a Marketing Head or Admin can approve one from Marketing approval, and never one
+                of a post they created.
               </p>
             )}
             {body}
@@ -504,15 +547,15 @@ export default function Content() {
 
       <ConfirmDialog
         opened={pendingMove !== null}
-        title={pendingMove?.post.status === "Awaiting approval" ? "Submit for review" : "Approve at Marketing"}
-        confirmLabel={pendingMove?.post.status === "Awaiting approval" ? "Submit for review" : "Approve"}
+        title={pendingMove?.item.status === "Awaiting approval" ? "Submit for review" : "Approve at Marketing"}
+        confirmLabel={pendingMove?.item.status === "Awaiting approval" ? "Submit for review" : "Approve"}
         loading={moveBusy}
         onClose={() => !moveBusy && setPendingMove(null)}
-        onConfirm={() => pendingMove && handleMove(pendingMove.post)}
+        onConfirm={() => pendingMove && handleMove(pendingMove.item)}
       >
-        {pendingMove?.post.status === "Awaiting approval"
-          ? `Send "${pendingMove.post.topic_name ?? "this post"}" to Marketing for review? Marketing reviews it first, then the Director.`
-          : `Approve "${pendingMove?.post.topic_name ?? "this post"}" at Marketing? It moves on to the Director.`}
+        {pendingMove?.item.status === "Awaiting approval"
+          ? `Send "${itemTitle(pendingMove.item)}" to Marketing for review? Marketing reviews it first, then the Director.`
+          : `Approve "${pendingMove ? itemTitle(pendingMove.item) : "this version"}" at Marketing? It moves on to the Director.`}
       </ConfirmDialog>
 
       <ConfirmDialog
@@ -524,7 +567,7 @@ export default function Content() {
         onClose={() => !deleteBusy && setDeletingPost(null)}
         onConfirm={() => deletingPost && handleDeletePost(deletingPost.id)}
       >
-        Delete this post and all its versions? This can't be undone.
+        Delete "{deletingPost?.topic_name ?? "this post"}" and all its versions, including any in review? This can't be undone.
       </ConfirmDialog>
     </>
   );
@@ -546,9 +589,10 @@ function PostsHead() {
   );
 }
 
-// One post on the board: the whole card opens the post (the title link is stretched over it).
+// One card on the board: a post (Drafting) or one version in review ("<topic> V2"). The whole card opens the post
+// (the title link is stretched over it).
 function BoardCard({
-  post,
+  item,
   draggable,
   dragging,
   busy,
@@ -556,7 +600,7 @@ function BoardCard({
   onDragEnd,
   onDelete,
 }: {
-  post: api.ContentPostSummary;
+  item: ContentItem;
   draggable: boolean;
   dragging: boolean;
   busy: boolean;
@@ -564,7 +608,9 @@ function BoardCard({
   onDragEnd: () => void;
   onDelete: () => void;
 }) {
+  const { post, version } = item;
   const href = `/content/posts/${post.id}`;
+  const platforms = version ? post.platforms.filter((pp) => pp.platform === version.platform) : post.platforms;
   return (
     <article
       className="ui-board-card"
@@ -573,24 +619,24 @@ function BoardCard({
       data-dragging={dragging || undefined}
       aria-busy={busy || undefined}
       onDragStart={(e) => {
-        e.dataTransfer.setData("text/plain", String(post.id));
+        e.dataTransfer.setData("text/plain", item.key);
         e.dataTransfer.effectAllowed = "move";
         onDragStart();
       }}
       onDragEnd={onDragEnd}
     >
       <div className="ui-board-card-top">
-        {post.changes_requested && <StatusChip tone="danger" label="Changes requested" />}
-        {post.platforms.length === 0 ? (
+        {!version && post.changes_requested && <StatusChip tone="danger" label="Changes requested" />}
+        {platforms.length === 0 ? (
           <span className="ui-cell-muted">No platform</span>
         ) : (
-          post.platforms.map((pp) => {
+          platforms.map((pp) => {
             const PlatformIcon = PLATFORM_ICON[pp.platform] ?? IconWorld;
             return (
               <span className="ui-platform" key={pp.platform}>
                 <PlatformIcon size={16} stroke={1.75} aria-hidden="true" />
                 {pp.platform}
-                {pp.status !== post.status && <StatusChip kind="post" value={pp.status} withIcon={false} />}
+                {!version && pp.status !== post.status && <StatusChip kind="post" value={pp.status} withIcon={false} />}
               </span>
             );
           })
@@ -598,7 +644,7 @@ function BoardCard({
       </div>
       <h3 className="ui-board-card-title">
         <Link to={href} draggable={false} className="ui-board-card-link" data-missing={post.topic_name ? undefined : true}>
-          {post.topic_name ?? "(topic removed)"}
+          {itemTitle(item)}
         </Link>
       </h3>
       <div className="ui-board-card-footer">

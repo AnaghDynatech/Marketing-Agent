@@ -57,10 +57,10 @@ export default function EditVersionModal({
   const hashtagsChanged = !sameTags(stripHash(hashtags), stripHash(version.hashtags));
   const changed = captionChanged || hashtagsChanged;
   const hashtagsOnly = hashtagsChanged && !captionChanged;
-  const lockedReason = version.is_chosen
-    ? `Version ${n} is chosen, so changes are saved as a new version.`
-    : version.pending_approval
-      ? `Version ${n} is waiting for approval, so changes are saved as a new version.`
+  const lockedReason = version.pending_approval
+    ? `Version ${n} is in review, so changes are saved as a new version.`
+    : version.is_chosen
+      ? `Version ${n} is requested for approval, so changes are saved as a new version.`
       : null;
   const canOpenCanvas = !!version.image_url;
 

@@ -802,7 +802,9 @@ def trace_checks(kept_count: int, problems: list[str], attempt: int) -> None:
 # ---------------------------------------------------------------------------
 
 class ResearchLLM:
-    def __init__(self, config: AzureOpenAIConfig):
+    def __init__(self, config: AzureOpenAIConfig, client_wrapper=None):
+        """`client_wrapper`: optional, wraps the OpenAI client (the research pipeline passes LangSmith's, so every
+        model call is recorded in the run's trace; see ls_tracing.py)."""
         if not config.endpoint or not config.api_key or not config.deployment:
             raise LLMRankingError(
                 "Foundry model is not configured: set AZURE_OPENAI_ENDPOINT, "
@@ -810,7 +812,8 @@ class ResearchLLM:
                 "(see backend/.env.example)."
             )
         self._config = config
-        self._client = OpenAI(base_url=config.endpoint, api_key=config.api_key)
+        client = OpenAI(base_url=config.endpoint, api_key=config.api_key)
+        self._client = client_wrapper(client) if client_wrapper else client
 
     def _call_with_fallback(self, build_kwargs):
         deployments = [self._config.deployment]

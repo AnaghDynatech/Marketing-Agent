@@ -464,6 +464,21 @@
   white-space: nowrap;
 }
 
+/* ---- Approvals: the version preview dialog ---- */
+.ui-review-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+/* A long post scrolls under the footer, so Approve / Request changes stay in reach. */
+.ui-dialog-footer[data-sticky] {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin-top: 16px;
+}
+
 /* ---- Topic dialog: the sources a topic came from ---- */
 .ui-topic-sources {
   display: flex;

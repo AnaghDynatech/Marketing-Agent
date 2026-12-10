@@ -293,15 +293,29 @@ export interface ContentVersion {
   image_layers: ImageLayer[];
   is_chosen: boolean;
   is_approved: boolean;
+  /** Where this version is: each version is reviewed on its own (Drafting, Awaiting approval, Marketing approval,
+   * Director approval, or the post's Ready to post / Scheduled / Posted once approved). */
+  status: string;
+  /** The stage of its open review, or null. */
+  review_stage: "marketing" | "director" | null;
   // True while this exact version is in review (Marketing or Director) -
   // see submitForReview/listApprovalRequests below.
   pending_approval: boolean;
+  /** While it is back in Drafting because a reviewer sent it back: who, when and why. */
+  changes_requested: VersionSentBack | null;
   layout: string | null;
   graphic: Graphic;
   missing_info: string[];
   visual_direction: VisualDirection;
   source_page_used: boolean;
   source_status: string | null;
+}
+
+export interface VersionSentBack {
+  stage: "marketing" | "director";
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  comment: string | null;
 }
 
 export interface ImageLayer {
@@ -335,7 +349,12 @@ export interface ContentPostSummary {
   /** A reviewer sent it back with comments and it is waiting in Drafting for the creator to fix. */
   changes_requested: boolean;
   created_at: string | null;
-  platforms: { platform: string; status: string }[];
+  platforms: {
+    platform: string;
+    status: string;
+    /** Versions requested or in review (Awaiting / Marketing / Director approval): each is its own board card. */
+    review_versions: { version_number: number; status: string }[];
+  }[];
 }
 
 /** One review step: Marketing's or the Director's, with the reviewer's comment if they sent it back. */
@@ -355,8 +374,10 @@ export interface ContentPlatformDetail {
   platform: string;
   status: string;
   changes_requested: boolean;
-  /** "marketing" or "director" while a review is open, else null. */
+  /** "marketing" or "director" while a review is open (the first one, when several versions are in review), else null. */
   pending_stage: "marketing" | "director" | null;
+  /** The version the Director approved, if any. For now a post has at most one. */
+  approved_version: number | null;
   scheduled_for: string | null;
   scheduled_by: string | null;
   posted_at: string | null;
@@ -663,6 +684,8 @@ export interface ApprovalRequestItem {
   review_note: string | null;
   /** Why the signed-in user can't review this one (their own post), or null if they can. */
   review_blocked: string | null;
+  /** Why Approve would be refused although they may review (another version of the post is already approved). */
+  approve_blocked: string | null;
 }
 
 export function listApprovalRequests(
