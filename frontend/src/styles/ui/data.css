@@ -346,6 +346,10 @@
   line-height: 18px;
   color: var(--text-secondary);
 }
+.ui-run-log code {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 .ui-topic-card-flags {
   display: flex;
   flex-wrap: wrap;

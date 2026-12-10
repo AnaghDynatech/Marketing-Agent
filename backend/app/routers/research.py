@@ -78,6 +78,7 @@ def trigger_research(
                     "topics_per_run": result.topics_per_run,
                     "from_cache": result.from_cache,
                     "mode": mode,
+                    "log_file": result.log_file,
                 },
             )
         )

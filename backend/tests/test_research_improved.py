@@ -6,6 +6,7 @@ reach the database fails. No database is created or used.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import re
 from datetime import datetime, timedelta, timezone
@@ -16,7 +17,7 @@ import httpx
 import openai
 import pytest
 
-from research_agent import cache, improved, pipeline
+from research_agent import cache, improved, pipeline, web_fill
 from research_agent.config import AzureOpenAIConfig, ResearchConfig
 from research_agent.llm_client import ResearchLLM
 from research_agent.models import Candidate, ResearchRunResult, Source
@@ -27,6 +28,13 @@ AZURE = AzureOpenAIConfig("https://fake.example/openai/v1", "fake", "fake-deploy
 DOWN = openai.APIConnectionError(request=httpx.Request("POST", "https://fake.example"))  # the model can't be reached
 CONFIG = ResearchConfig(topics_per_run=10, candidates_per_source=5, max_candidates_to_llm=60,
                         request_timeout_seconds=15, transcript_excerpt_chars=1500, azure=AZURE)
+
+@pytest.fixture(autouse=True)
+def _log_dir(tmp_path):
+    """Every test's research runs write their process logs to the test's own folder, never backend/."""
+    with patch.object(pipeline, "LOG_DIR", tmp_path / "logs"), patch.object(pipeline, "BACKEND_DIR", tmp_path):
+        yield tmp_path / "logs"
+
 
 FABRIC = Source("blog", "Microsoft Fabric", "https://fabric.example/blog/", "IT", True, 1)
 D365 = Source("blog", "Whole D365", "https://d365.example/blog/", "IT", True, 2)
@@ -178,18 +186,36 @@ def judge_response(input_text: str, out_titles=(), judge_pillar="Data & BI"):
     return SimpleNamespace(output=[call])
 
 
-def _run(mode, answers, sources, items_by_source, judge_out=(), judge_down=False):
-    calls = SimpleNamespace(fetched=[], web_searches=0, saved=None, instructions=[], inputs=[], judged=[])
+def web_search_response(urls):
+    """The hosted web_search tool's answer: a message whose URL citations are the pages it found."""
+    notes = [SimpleNamespace(type="url_citation", url=u, title=f"Search title {i}") for i, u in enumerate(urls)]
+    message = SimpleNamespace(type="message", content=[SimpleNamespace(type="output_text", text="...", annotations=notes)])
+    return SimpleNamespace(output=[SimpleNamespace(type="web_search_call"), message])
+
+
+def _run(mode, answers, sources, items_by_source, judge_out=(), judge_down=False, web=None, config=CONFIG,
+         used_before=frozenset(), web_down=False):
+    """One whole run with mocks. `web`: {url: the page read from it (a Candidate), or None if unreadable}, the
+    links the web search returns, in order (none by default). `web_down`: the web search can't be reached."""
+    web = web or {}
+    calls = SimpleNamespace(fetched=[], web_searches=[], saved=None, instructions=[], inputs=[], judged=[],
+                            pages_read=[])
 
     def blog(source, limit, timeout):
         calls.fetched.append(source.url)
         return list(items_by_source.get(source.url, []))
 
+    def read_page(url, title_hint=""):
+        calls.pages_read.append(url)
+        return web.get(url)
+
     def create(**kwargs):
         tools = kwargs.get("tools") or []
         if tools and tools[0].get("type") == "web_search":
-            calls.web_searches += 1
-            return SimpleNamespace(output=[])
+            calls.web_searches.append(kwargs)
+            if web_down:
+                raise DOWN
+            return web_search_response(list(web))
         if tools and tools[0].get("name") == "submit_verdicts":
             if judge_down:
                 raise DOWN
@@ -208,18 +234,20 @@ def _run(mode, answers, sources, items_by_source, judge_out=(), judge_down=False
         st.enter_context(patch.object(cache, "ist_today", lambda: "2026-12-08"))
         st.enter_context(patch.object(cache, "load_cached_run", lambda *a, **k: None))
         st.enter_context(patch.object(cache, "find_last_good_run", lambda *a, **k: None))
-        st.enter_context(patch.object(cache, "get_previously_used_topic_links", lambda industry: set()))
+        st.enter_context(patch.object(cache, "get_previously_used_topic_links", lambda industry: set(used_before)))
         st.enter_context(patch.object(cache, "log_fetched_items", lambda *a: None))
         st.enter_context(patch.object(cache, "save_run", lambda config, result: setattr(calls, "saved", result)))
         st.enter_context(patch.object(pipeline, "engine", SimpleNamespace(connect=_no_db)))
         st.enter_context(patch.object(pipeline, "_run_lock", lock))
+        st.enter_context(patch.object(pipeline, "_now", lambda: NOW))  # the age rule counts back from NOW
         st.enter_context(patch.object(pipeline, "load_sources", lambda c, i: list(sources)))
         st.enter_context(patch.object(pipeline, "fetch_blog_candidates", blog))
+        st.enter_context(patch.object(web_fill, "read_page", read_page))  # no page is ever downloaded
         st.enter_context(patch.object(pipeline.file_output, "save_output", lambda result: None))
         st.enter_context(patch.object(pipeline.notifier, "notify", lambda *a, **k: None))
         client = st.enter_context(patch("research_agent.llm_client.OpenAI"))
         client.return_value.responses.create.side_effect = create
-        result = pipeline.run_research(CONFIG, "IT", refresh=True, mode=mode)
+        result = pipeline.run_research(config, "IT", refresh=True, mode=mode)
     return result, calls
 
 
@@ -230,25 +258,28 @@ ITEMS = {FABRIC.url: [item(FABRIC, "a", "Fabric billing update", 1), item(FABRIC
                                  CHANNEL.category, CHANNEL.url, NOW, "A walkthrough.")]}
 
 
+CLASSIC_ANSWER = [{"item_id": 0, "topic_name": "Topic", "caption": "A caption.", "short_brief": "Brief.", "score": 80}]
+
+
 @pytest.mark.parametrize("mode", ["classic", "improved"])
-def test_both_versions_make_topics_from_blog_sources_only(mode):
-    answer = ([topic([0], 80)] if mode == "improved" else
-              [{"item_id": 0, "topic_name": "Topic", "caption": "A caption.", "short_brief": "Brief.", "score": 80}])
+def test_both_versions_read_the_blog_sources_and_never_youtube_or_ebooks(mode):
+    answer = [topic([0], 80)] if mode == "improved" else CLASSIC_ANSWER
     result, calls = _run(mode, [answer], [FABRIC, CHANNEL, EBOOK, D365], ITEMS)
     assert sorted(calls.fetched) == sorted([FABRIC.url, D365.url])  # the YouTube and eBook sources are not read
     assert "youtube" not in calls.inputs[0].lower() and "video" not in calls.inputs[0]
     assert all(s.source_type == "blog" for s in result.skipped_sources)  # no notice about the other sources
-    # No web-search fill either: 1 topic of 10 stays 1, and the run says the blogs were short.
-    assert calls.web_searches == 0 and result.used_web_search is False
+    # 1 topic of 10: the web search looks for the other 9; here it finds nothing, so the run says so.
+    assert len(calls.web_searches) == 1 and result.used_web_search is False
     assert len(result.topics) == 1 and result.status == "partial"
-    assert result.warnings == ["The blog sources gave 1 good topic(s), 9 short of 10."]
+    assert result.warnings == ["The blog sources gave 1 good topic(s), 9 short of 10; the web search found none to add."]
     assert result.topics[0].source_type == "blog"
 
 
 def test_a_run_with_no_blog_source_fails_with_a_plain_reason():
-    result, _calls = _run("classic", [], [CHANNEL, EBOOK], ITEMS)
-    assert result.status == "failed"
-    assert result.warnings == ["No blog sources set up for industry 'IT' yet. Topics are made from blog sources only."]
+    result, calls = _run("classic", [], [CHANNEL, EBOOK], ITEMS)
+    assert result.status == "failed" and calls.web_searches == []
+    assert result.warnings == ["No blog sources set up for industry 'IT' yet. Topics are made from the blog sources "
+                               "(YouTube and eBook sources are not used)."]
 
 
 def test_an_improved_run_applies_the_rules_and_returns_sources():
@@ -300,8 +331,10 @@ def test_when_the_judge_is_down_or_finds_nothing_in_scope_the_run_fails_with_a_p
     answer = [topic([0], 90, name="Microsoft earnings call")]
     result, _ = _run("improved", [answer], [FABRIC, D365], ITEMS, judge_down=True)
     assert result.status == "failed" and result.warnings[0].startswith("The scope judge failed:")
-    result, _ = _run("improved", [list(answer)], [FABRIC, D365], ITEMS, judge_out={"Microsoft earnings call"})
-    assert result.status == "failed" and result.warnings == ["The scope judge found no topic inside Dynatech's scope."]
+    result, calls = _run("improved", [list(answer)], [FABRIC, D365], ITEMS, judge_out={"Microsoft earnings call"})
+    assert len(calls.web_searches) == 1  # the web search looked for all 10, and found none either
+    assert result.status == "failed" and result.warnings == [
+        "The scope judge found no topic inside Dynatech's scope. The web search found none either."]
 
 
 def test_the_current_version_keeps_its_own_prompt():
@@ -318,9 +351,305 @@ def test_the_current_version_keeps_its_own_prompt():
     assert calls.saved.topics[0].sources == result.topics[0].sources
 
 
-def test_an_unknown_mode_is_refused():
+def test_an_unknown_mode_is_refused(_log_dir):
     with pytest.raises(ValueError, match="classic or improved"):
         pipeline.run_research(CONFIG, "IT", mode="turbo")
+    assert not _log_dir.exists()  # refused before anything ran: no log
+
+
+# ============================== Marketing team's rules: 1-month age limit, web search when short, a link used once
+
+def page(slug, title, days, host="news.example"):
+    """A page the web search found, as read by fetchers/web_page.py (days: its age; None: no date on the page)."""
+    url = f"https://{host}/{slug}"
+    return Candidate(title, url, "web_news", f"Web search: {host}", f"https://{host}/",
+                     None if days is None else NOW - timedelta(days=days), "What the page says.")
+
+
+def test_articles_older_than_a_month_or_without_a_date_never_reach_the_model(_log_dir):
+    menu_link = Candidate("Skip to content", f"{FABRIC.url}#main", "blog", FABRIC.category, FABRIC.url, None, "")
+    items = {FABRIC.url: [item(FABRIC, "new", "Fabric billing update", 1), item(FABRIC, "edge", "OneLake shortcuts", 29 * 24),
+                          item(FABRIC, "old", "Fabric news from last quarter", 31 * 24), menu_link]}
+    result, calls = _run("classic", [CLASSIC_ANSWER], [FABRIC], items, config=dataclasses.replace(CONFIG, topics_per_run=1))
+    assert re.findall(r"title: (.*)", calls.inputs[0]) == ["Fabric billing update", "OneLake shortcuts"]  # 29 days: in
+    text = _log_text(result, _log_dir)
+    assert "1 article with no publish date left out (their age can't be checked): 'Skip to content'." in text
+    assert "1 article older than 30 days left out (published before 2026-11-08)." in text
+    assert "2 articles are from the last 30 days." in text
+
+
+def test_when_every_article_is_too_old_the_web_search_looks_for_all_the_topics():
+    items = {FABRIC.url: [item(FABRIC, "old", "Fabric news from last quarter", 40 * 24)]}
+    fresh = page("fresh", "Fabric data agents now generally available", 2)
+    web_answer = [{"item_id": 0, "topic_name": "Fabric data agents", "caption": "A caption.", "short_brief": "Brief.",
+                   "score": 75}]
+    result, calls = _run("classic", [web_answer], [FABRIC], items, web={fresh.url: fresh})
+    assert len(calls.inputs) == 1 and "Fabric news from last quarter" not in calls.inputs[0]  # only the web page
+    assert [t.source_link for t in result.topics] == [fresh.url] and result.used_web_search is True
+    assert result.warnings == ["The blog sources gave 0 good topic(s); a web search added 1.",
+                               "Still 9 short of 10: the web search found no more."]
+
+
+@pytest.mark.parametrize("mode", ["classic", "improved"])
+def test_when_the_blogs_give_too_few_topics_a_web_search_fills_the_rest(mode):
+    fresh = page("fresh", "Fabric data agents now generally available", 2)
+    used = "https://news.example/used-before"
+    web = {fresh.url: fresh,
+           "https://news.example/old": page("old", "Fabric news from last quarter", 40),  # read, then left out: too old
+           "https://news.example/undated": page("undated", "A page with no date", None),  # left out: no date
+           "https://news.example/broken": None,  # can't be read
+           f"{FABRIC.url}a": None,  # already read from a blog: never opened again
+           used: None}  # already used by a saved topic: never opened again
+    if mode == "improved":
+        answers = [[topic([0], 80, name="Fabric billing")], [topic([0], 80, name="Fabric data agents")]]
+    else:
+        answers = [[dict(CLASSIC_ANSWER[0], topic_name="Fabric billing")],
+                   [dict(CLASSIC_ANSWER[0], topic_name="Fabric data agents")]]
+    result, calls = _run(mode, answers, [FABRIC, D365], ITEMS, web=web, used_before={used})
+
+    (search,) = calls.web_searches
+    assert search["tools"] == [{"type": "web_search"}] and search["tool_choice"] == "required"
+    assert "published in the last 30 days, on or after 2026-11-08" in search["instructions"]
+    assert "  - Fabric billing" in search["instructions"]  # it is told which topics the run already has
+    assert "Dynatech" in search["instructions"] and "marketplace" in search["instructions"].lower()  # scope, exclusions
+    assert sorted(calls.pages_read) == sorted([fresh.url, "https://news.example/old", "https://news.example/undated",
+                                               "https://news.example/broken"])
+    assert re.findall(r"title: (.*)", calls.inputs[1]) == [fresh.title]  # only the readable, recent page
+    if mode == "improved":
+        assert calls.judged == [["Fabric billing"], ["Fabric data agents"]]  # web topics meet the scope judge too
+
+    assert [t.topic_name for t in result.topics] == ["Fabric billing", "Fabric data agents"]  # equal: blog first
+    assert [t.rank for t in result.topics] == [1, 2]
+    web_topic = result.topics[1]
+    assert web_topic.source_type == "web_news" and web_topic.source_link == fresh.url
+    assert web_topic.sources == [{"source": "Web search: news.example", "title": fresh.title, "url": fresh.url,
+                                  "published": "2026-12-06", "is_primary": True}]
+    assert result.used_web_search is True and result.status == "partial"
+    assert result.warnings == ["The blog sources gave 1 good topic(s); a web search added 1.",
+                               "Still 8 short of 10: the web search found no more."]
+    assert calls.saved.topics[1].source_link == fresh.url
+
+
+@pytest.mark.parametrize("case", ["enough", "switched off", "down"])
+def test_no_web_topics_when_the_blogs_give_enough_or_the_search_is_off_or_down(case, _log_dir):
+    config = {"enough": dataclasses.replace(CONFIG, topics_per_run=1),
+              "switched off": dataclasses.replace(CONFIG, web_fill=False)}.get(case, CONFIG)
+    result, calls = _run("classic", [CLASSIC_ANSWER], [FABRIC, D365], ITEMS, config=config, web_down=case == "down")
+    assert len(calls.web_searches) == (1 if case == "down" else 0)
+    assert len(result.topics) == 1 and result.topics[0].source_type == "blog" and result.used_web_search is False
+    text = _log_text(result, _log_dir)
+    if case == "enough":
+        assert result.status == "ok" and result.warnings == []
+        assert "STEP 4  Web search: not needed, the blogs gave 1 topic." in text
+    elif case == "switched off":
+        assert result.warnings == ["The blog sources gave 1 good topic(s), 9 short of 10."]
+        assert "STEP 4  Web search: switched off (RESEARCH_WEB_FILL), so the run stays 9 short." in text
+        assert "(switched off now: RESEARCH_WEB_FILL)" in text
+    else:  # the run keeps its blog topics and says the search added none
+        assert result.status == "partial"
+        assert result.warnings == ["The blog sources gave 1 good topic(s), 9 short of 10; the web search found none to add."]
+        assert "The web search failed: all deployments failed" in text
+
+
+def test_an_article_used_before_never_becomes_a_topic_again():
+    result, calls = _run("classic", [CLASSIC_ANSWER], [FABRIC, D365], ITEMS, used_before={f"{FABRIC.url}a"})
+    assert "Fabric billing update" not in calls.inputs[0] and "Fabric in Dynamics 365 reports" in calls.inputs[0]
+
+
+def test_supporting_articles_of_saved_topics_count_as_used_too():
+    session = _FakeSession(query_rows={"Industry": [SimpleNamespace(id=1)],
+                                       "Topic": [(78, "https://fabric.example/blog/a"), (79, None)]})
+
+    @contextlib.contextmanager
+    def get_session():
+        yield session
+
+    details = {78: {"sources": [{"url": "https://fabric.example/blog/a"}, {"url": "https://d365.example/blog/b"}]},
+               79: {"sources": [{"url": "https://news.example/x"}, "not a source"]}}
+    with patch.object(cache, "get_session", get_session), \
+            patch.object(cache, "stored_topic_details", lambda s, ids: {i: details[i] for i in ids}):
+        links = cache.get_previously_used_topic_links("IT")
+    assert links == {"https://fabric.example/blog/a", "https://d365.example/blog/b", "https://news.example/x"}
+
+
+def test_the_newest_article_of_a_topic_becomes_its_main_article():
+    older = item(FABRIC, "preview", "Fabric billing preview", hours=72)
+    newer = item(D365, "ga", "Fabric billing now generally available", hours=2)
+    with patch("research_agent.llm_client.OpenAI") as client:
+        client.return_value.responses.create.side_effect = [response([topic([0, 1], 85, primary=0)])]
+        (t,) = improved.rank_topics(ResearchLLM(AZURE), "IT", [older, newer], 10)
+    assert t["source_link"] == newer.url  # the model named the older one, but the newest is the main article
+    assert [(s["title"], s["is_primary"]) for s in t["sources"]] == [(newer.title, True), (older.title, False)]
+
+
+def test_the_improved_prompt_groups_by_announcement_and_names_web_pages():
+    prompt = improved.SYSTEM_PROMPT_IMPROVED
+    assert "same announcement, release or event" in prompt and "primary_item_id is the newest item" in prompt
+    assert "never leave out a good, recent announcement only for variety" in prompt
+    block = improved.items_block([page("x", "Fabric data agents", 2), item(FABRIC, "a", "Fabric billing update")])
+    assert "type: web_news | source: Web search: news.example |" in block
+    assert "type: blog | source: Microsoft Fabric (fabric.example) |" in block
+
+
+# ================================================================== reading a page the web search found
+
+def test_a_web_page_is_read_for_its_own_title_summary_and_date():
+    from research_agent.fetchers import web_page
+
+    html = """<html><head><title>Fallback title</title>
+      <meta property="og:title" content="Fabric data agents   now GA">
+      <meta name="description" content="Data agents in Microsoft Fabric are generally available.">
+      <meta property="article:published_time" content="2026-12-06T09:30:00Z">
+    </head><body>...</body></html>"""
+    c = web_page.page_candidate(html, "https://www.news.example/fabric-agents", "Hint")
+    assert (c.title, c.source_type, c.source_category, c.origin_url) == (
+        "Fabric data agents now GA", "web_news", "Web search: news.example", "https://news.example/")
+    assert c.summary == "Data agents in Microsoft Fabric are generally available."
+    assert c.published_at == datetime(2026, 12, 6, 9, 30, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("head, expected", [
+    ('<script type="application/ld+json">{"@graph": [{"@type": "NewsArticle", "datePublished": "2026-12-01"}]}</script>',
+     datetime(2026, 12, 1, tzinfo=timezone.utc)),
+    ('<meta name="publish-date" content="2026-11-30T10:00:00+05:30">',
+     datetime(2026, 11, 30, 10, 0, tzinfo=timezone(timedelta(hours=5, minutes=30)))),
+    ('<time itemprop="datePublished" datetime="2026-12-02">2 Dec</time>', datetime(2026, 12, 2, tzinfo=timezone.utc)),
+    # Tech Community writes datePublished US style
+    ('<script type="application/ld+json">{"@type": "BlogPosting", "datePublished": "11/17/2026, 6:15:00 PM"}</script>',
+     datetime(2026, 11, 17, 18, 15, tzinfo=timezone.utc)),
+    ('<meta name="ms.date" content="2026-11-17T00:00:00Z">', datetime(2026, 11, 17, tzinfo=timezone.utc)),  # Learn
+    ('<meta name="date" content="December 8, 2026">', datetime(2026, 12, 8, tzinfo=timezone.utc)),
+    ('<meta name="date" content="05/12/2026">', None),  # 5 December or 12 May? Not trusted: no date
+    ('<meta property="article:modified_time" content="2026-12-08T10:00:00Z">', None),  # edited is not published
+    ("", None),
+])
+def test_a_web_page_date_comes_only_from_the_page_itself(head, expected):
+    from research_agent.fetchers import web_page
+
+    c = web_page.page_candidate(f"<html><head>{head}</head><body></body></html>", "https://news.example/x", "Hint")
+    assert c.published_at == expected
+    assert c.title == "Hint"  # no title on the page: the search's own title
+
+
+def test_an_unreadable_web_page_is_skipped_and_never_breaks_the_run():
+    from content_agent import llm_client as content_llm
+    from research_agent.fetchers import web_page
+
+    with patch.object(content_llm, "_download", lambda url: None):  # refused (private address, not HTML, too big)
+        assert web_page.read_page("https://10.0.0.1/x") is None
+
+    def broken(url):
+        raise RuntimeError("connection reset")
+
+    with patch.object(content_llm, "_download", broken):
+        assert web_page.read_page("https://news.example/x") is None
+
+    html = b'<html><head><meta property="article:published_time" content="2026-12-06"></head></html>'
+    with patch.object(content_llm, "_download", lambda url: (html, "utf-8", "https://news.example/final")):
+        c = web_page.read_page("https://news.example/x", "Hint")
+    assert c.url == "https://news.example/final" and c.published_at == datetime(2026, 12, 6, tzinfo=timezone.utc)
+
+
+# ===================================================================================== the run's process log
+
+def _project(log_dir):
+    """The test's stand-in for the project folder (the folder above the patched BACKEND_DIR)."""
+    return log_dir.parent.parent
+
+
+def _log_text(result, log_dir) -> str:
+    (path,) = list(log_dir.glob("research_*.log"))
+    # relative to the project folder, as the page shows it (backend/research_agent_logs/... in real use)
+    assert result.log_file == path.relative_to(_project(log_dir)).as_posix()
+    return path.read_text(encoding="utf-8")
+
+
+def test_an_improved_run_writes_every_step_to_its_own_process_log(_log_dir):
+    answer = [topic([0], 90, name="Microsoft earnings call"), topic([1], 80, name="Fabric in Dynamics 365 reports")]
+    result, _ = _run("improved", [answer], [FABRIC, D365, EBOOK], ITEMS, judge_out={"Microsoft earnings call"})
+    assert list(_log_dir.glob("research_*_IT_improved.log"))
+    text = _log_text(result, _log_dir)
+    for expected in [
+        "=== Research Agent run (improved version): industry IT, 10 topics asked for, today's cache ignored",
+        "STEP 1  Read 2 blog sources, up to 5 newest articles each",
+        "read  Microsoft Fabric (https://fabric.example/blog/): 2 articles, newest 2026-12-08",
+        "read  Whole D365 (https://d365.example/blog/): 1 article",
+        "only articles from the last 30 days count; when the blogs give too few topics, a web search looks for the rest",
+        "3 articles fetched",
+        "3 different articles (0 repeats removed).",
+        "3 articles are from the last 30 days.",
+        "None of them was used for a topic before.",
+        "Marketing rules, title check (free, before the model): 1 left out.",
+        "OUT  Azure Cobalt 200 VMs (Microsoft Fabric): Hardware",
+        "2 articles go to the model.",
+        "STEP 3  Topics: one model call writes up to 13 topics (10 + 3 spare",
+        "Instructions to the model (the same for every call of this run; shown once)",
+        "Marketing rules (from Dynatech's Marketing team)",
+        "Input to the model:",
+        "title: Fabric billing update",
+        "Model call 1",
+        "Its raw answer (the submit_topics call, 2 topics)",
+        "The answer passed the code checks: 2 usable topics.",
+        "STEP 4  Scope judge: one model call checks all 2 topics",
+        "Judge input: 2 LinkedIn topics (each built from articles)",
+        "#0 OUT        Microsoft earnings call",
+        "1 in scope, 1 left out",
+        "STEP 5  Web search: the blogs gave 1 topic, 9 short of 10.",
+        "Search instructions to the model:",
+        "It returned 0 links (0 already read from a blog or used by a topic).",
+        "No usable page was found; the run keeps the blog topics.",
+        "STEP 6  Final topics: the top 10 by score (equal scores are all kept; on equal scores blog topics come "
+        "first, then more sources)",
+        "#1  score 80 | Data & BI | Fabric in Dynamics 365 reports",
+        "main 2026-12-08 | Whole D365 | Fabric in Dynamics 365 reports | https://d365.example/blog/b",
+        "Saved to the database (research_runs and topics).",
+        "=== Result: partial, 1 topic (fresh).",
+        "The blog sources gave 1 good topic(s), 9 short of 10; the web search found none to add.",
+    ]:
+        assert expected in text, expected
+
+
+def test_a_current_version_run_logs_its_model_call_and_a_retry(_log_dir):
+    bad = [{"item_id": 0, "topic_name": "A", "caption": "One.", "short_brief": "Brief.", "score": 80},
+           {"item_id": 1, "topic_name": "B", "caption": "Two.", "short_brief": "Brief.", "score": 80}]  # tied scores
+    good = [{"item_id": 0, "topic_name": "A", "caption": "One.", "short_brief": "Brief.", "score": 80},
+            {"item_id": 1, "topic_name": "B", "caption": "Two.", "short_brief": "Brief.", "score": 70}]
+    result, _ = _run("classic", [bad, good], [FABRIC, D365], ITEMS)
+    text = _log_text(result, _log_dir)
+    assert "research_" in result.log_file and result.log_file.endswith("_IT_current.log")
+    for expected in [
+        "=== Research Agent run (current version)",
+        "Current version: one article per topic",
+        "Model call 1",
+        "The answer broke 1 rule(s); 2 topics are usable:",
+        "these scores are used more than once: [80]",
+        "Asking once more with these listed.",
+        "Model call 2 (retry, with the broken rules listed at the end of the input)",
+        "The answer passed the code checks: 2 usable topics.",
+        "STEP 4  Web search: the blogs gave 2 topics, 8 short of 10.",
+        "STEP 5  Final topics: the top 10 by score",
+        "#1  score 80 | A",
+        "#2  score 70 | B",
+    ]:
+        assert expected in text, expected
+    assert text.count("Instructions to the model") == 1  # long texts are shown once per run
+    assert "Scope judge" not in text
+
+
+def test_a_cached_result_and_a_failed_run_are_logged_too(_log_dir):
+    cached = ResearchRunResult(industry="IT", ist_date="2026-12-08", status="ok", from_cache=True,
+                               generated_at_utc="2026-12-08T04:30:00+00:00")
+    with patch.object(cache, "load_cached_run", lambda *a, **k: cached):
+        result = pipeline.run_research(CONFIG, "IT", mode="improved")
+    assert result is cached and result.log_file
+    text = (_project(_log_dir) / result.log_file).read_text(encoding="utf-8")
+    assert "Today's saved run is returned: made 2026-12-08 04:30 UTC, 0 topics, status ok." in text
+    assert "=== Result: ok, 0 topics (from the cache)." in text
+
+    failed, _ = _run("classic", [], [CHANNEL, EBOOK], ITEMS)
+    text = (_project(_log_dir) / failed.log_file).read_text(encoding="utf-8")
+    assert "FAILED: No blog sources set up for industry 'IT' yet." in text
+    assert "There is no earlier good run to show; the failed run is saved." in text
 
 
 # ================================================================== where a topic came from (Topics page popup)

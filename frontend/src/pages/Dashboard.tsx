@@ -42,9 +42,10 @@ const VERSION_LABELS: Record<api.ResearchMode, string> = {
   improved: "Improved version",
 };
 const VERSION_HINTS: Record<api.ResearchMode, string> = {
-  classic: "Current version: one blog article per topic. Topics come from blog sources only; videos are on the Video Agent page.",
+  classic:
+    "Current version: one article per topic, from articles published in the last 30 days. Topics come from the blog sources; when they give too few, a web search fills the rest. Videos are on the Video Agent page.",
   improved:
-    "Improved version: each topic is built from several blog articles and follows the Marketing team's rules; a scope judge then leaves out topics outside Dynatech's scope, and the top topics are kept by score, equal scores included. Videos are on the Video Agent page.",
+    "Improved version: each topic is built from all the articles about the same announcement, published in the last 30 days, and follows the Marketing team's rules. When the blog sources give too few topics, a web search fills the rest; a scope judge leaves out topics outside Dynatech's scope, and the top topics are kept by score, equal scores included. Videos are on the Video Agent page.",
 };
 
 type LoadState = "loading" | "ready" | "none" | "error";
@@ -438,7 +439,7 @@ export default function Dashboard() {
             <ListNotice
               key={`excluded-${runKey}`}
               tone="info"
-              label={`${excludedItems.length}${excludedItems.length === 1 ? "article" : "articles"} left out by the Marketing rules`}
+              label={`${excludedItems.length} ${excludedItems.length === 1 ? "article" : "articles"} left out by the Marketing rules`}
               items={excludedItems.map((x) => ({
                 key: x.url,
                 content: <LeftOutLine title={x.title} url={x.url} reason={x.reason} />,
@@ -448,12 +449,18 @@ export default function Dashboard() {
             <ListNotice
               key={`judged-${runKey}`}
               tone="info"
-              label={`${judgedOut.length}${judgedOut.length === 1 ? "topic" : "topics"} left out by the scope judge`}
+              label={`${judgedOut.length} ${judgedOut.length === 1 ? "topic" : "topics"} left out by the scope judge`}
               items={judgedOut.map((x, i) => ({
                 key: `${i}-${x.url}`,
                 content: <LeftOutLine title={x.title} url={x.url} reason={x.reason} />,
               }))}
             />
+
+            {result.log_file && (
+              <p className="ui-version-hint ui-run-log">
+                The full process log of this run is saved in <code>{result.log_file}</code>.
+              </p>
+            )}
 
             <section className="ui-stack-14" aria-labelledby="todays-topics">
               <SectionHeading

@@ -39,11 +39,32 @@ be added later by inserting rows into the `sources`/`industries` tables.
   Valid range: `MIN_TOPICS_PER_RUN`-`MAX_TOPICS_PER_RUN` in `config.py`
   (currently 1-50).
 - **Topics from blogs, videos from the Video Agent (Marketing team's rule)**:
-  1. *Topic generation* (Research Agent) reads **blog sources only**, in both
-     versions (current and improved). YouTube, eBook and web-search results
-     never become topics; if the blogs give fewer good topics than asked for,
-     the run is `partial` with a warning (no web-search fill;
-     `llm_client.find_web_topics` is kept but not called).
+  1. *Topic generation* (Research Agent) reads the **blog sources first**, in
+     both versions (current and improved). YouTube and eBook sources never
+     become topics. Marketing's rules for every run:
+     - **Maximum article age: 1 month.** Only articles published in the last
+       `RESEARCH_MAX_ARTICLE_AGE_DAYS` days (default 30) can become topics;
+       older articles and articles with no date are left out (the process
+       log names them).
+     - **Web search fills the gap.** If the blogs give fewer good topics than
+       asked for, the agent searches the web (Foundry's hosted `web_search`
+       tool) for recent pages and news inside Dynatech's scope, then makes
+       topics from them the same way (`research_agent/web_fill.py`). Only the
+       links the search really returned are used; the code reads each page
+       itself (`fetchers/web_page.py`, the Content Agent's safe download:
+       public sites only, HTML only, 1.5 MB, 10 s) for its real title,
+       summary and published date, and drops pages with no date or older
+       than the age limit. Web topics have `source_type="web_news"` (shown
+       as "Web search"), go through the same checks (the scope judge in the
+       improved version) and come after blog topics with the same score. If
+       the web search finds too few as well, the run is `partial` with a
+       warning. Switch it off with `RESEARCH_WEB_FILL=0`.
+     - **Broken sources stay.** A blog source that fails (for example HTTP
+       404) is only listed as skipped in the run's warnings and the log; it
+       is not removed or disabled, so Marketing can decide what to do with it.
+     - **A link is used once.** An article that was the main or a supporting
+       article of an earlier topic (any run, either version) is not used
+       again; deleting a topic frees its links.
   2. *Video Agent* (`video_agent/agent.py`, `POST /videos/run`, the Video
      Agent page) keeps the newest YouTube videos and Shorts from the YouTube
      sources that are **3 minutes or shorter** and **inside Dynatech's
@@ -99,6 +120,18 @@ be added later by inserting rows into the `sources`/`industries` tables.
   every topic (it asks for 3 spare topics so dropped ones can be replaced;
   dropped topics come back as `judged_out`). The current version does not
   use it.
+- **Research Agent process log**: every research run, in both versions and
+  also when it returns today's cached result, writes a step-by-step log to
+  `backend/research_agent_logs/research_<time>_<industry>_<current|improved>.log`:
+  each blog source read (articles, newest date, time), how many articles
+  reach the model and why others were left out, the model's instructions
+  (once), input and raw answer, broken rules and the retry, the scope
+  judge's input and verdicts (improved), the final topics with their
+  sources, the result and timings. The run's `log_file` names it (shown on
+  the Research Agent page and stored in the run's `audit_log` entry). The
+  folder is git-ignored; old logs are kept until deleted by hand. The log
+  module (`research_agent/trace.py`) keeps each run's lines in its own file,
+  so a research run and a Video Agent run at the same time don't mix.
 - **Uploaded file sources**: `POST /sources/upload` accepts any file. An xlsx
   matching the known bulk format (`app/sources_import.py`, same sheets as
   `Social Media Repository.xlsx`) is imported as many `sources` rows at once;

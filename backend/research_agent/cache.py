@@ -230,14 +230,20 @@ def save_run(config: ResearchConfig, result: ResearchRunResult) -> None:
 
 
 def get_previously_used_topic_links(industry: str) -> set[str]:
-    """Source links already presented as a topic on an earlier day, so we can
-    avoid repeating the exact same item across days."""
+    """Links of every article a saved topic already uses, so no article becomes a topic twice: each topic's main
+    article (topics.source_link) and, for topics built from several articles, the supporting ones too (kept in
+    audit_log with the topic). Only topics that still exist count: deleting a topic frees its articles."""
     with get_session() as session:
         industry_row = session.query(Industry).filter_by(name=industry).one_or_none()
         if industry_row is None:
             return set()
-        rows = session.query(TopicRow.source_link).filter_by(industry_id=industry_row.id).all()
-        return {r[0] for r in rows}
+        rows = session.query(TopicRow.id, TopicRow.source_link).filter_by(industry_id=industry_row.id).all()
+        links = {link for _, link in rows if link}
+        for details in stored_topic_details(session, [topic_id for topic_id, _ in rows]).values():
+            for source in details.get("sources") or []:
+                if isinstance(source, dict) and source.get("url"):
+                    links.add(source["url"])
+        return links
 
 
 def log_fetched_items(candidates: list[Candidate], source_id_by_url: dict[str, int]) -> None:

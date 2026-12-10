@@ -18,6 +18,8 @@ export interface SourceTypeInfo {
 export function sourceTypeInfo(value: string | null | undefined): SourceTypeInfo {
   const raw = (value ?? "").toLowerCase();
   if (raw === "own_topic") return { label: "Own topic", icon: IconUserEdit };
+  // Found by the Research Agent's web search when the blog sources gave too few topics.
+  if (raw === "web_news") return { label: "Web search", icon: IconWorld };
   if (raw.includes("news")) return { label: "News", icon: IconNews };
   if (raw.includes("video") || raw.includes("youtube")) return { label: "Video", icon: IconBrandYoutube };
   if (raw.includes("blog")) return { label: "Blog", icon: IconFileDescription };

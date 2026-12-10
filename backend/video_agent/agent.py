@@ -34,7 +34,6 @@ import contextlib
 import dataclasses
 import hashlib
 import logging
-import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -248,23 +247,9 @@ def _write(industry: str, industry_id: int, user_id: int | None, decisions: list
 
 # ---------------------------------------------------------------------------------------------- process log
 
-@contextlib.contextmanager
 def _process_log(industry: str):
     """This run's process log file (a new one for every run). None if it can't be created: the run goes on."""
-    name = re.sub(r"[^A-Za-z0-9_-]+", "_", industry) or "industry"
-    stem = f"video_agent_{datetime.now():%Y%m%d_%H%M%S}_{name}"
-    path = LOG_DIR / f"{stem}.log"
-    n = 1
-    while path.exists():  # two runs in the same second each get their own file
-        n += 1
-        path = LOG_DIR / f"{stem}_{n}.log"
-    with contextlib.ExitStack() as stack:
-        try:
-            stack.enter_context(trace.to_file(path))
-        except OSError as exc:
-            logger.warning("The Video Agent's process log couldn't be created (%s); the run goes on without it.", exc)
-            path = None
-        yield path
+    return trace.run_log(LOG_DIR, trace.file_stem("video_agent", industry))
 
 
 # ------------------------------------------------------------------------------------------------- the run

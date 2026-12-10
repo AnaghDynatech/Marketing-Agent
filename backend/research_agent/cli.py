@@ -56,6 +56,8 @@ def main(argv: list[str] | None = None) -> int:
           f"{'  (used web search)' if result.used_web_search else ''}")
     for w in result.warnings:
         print(f"  ! {w}")
+    if result.log_file:
+        print(f"  Process log: {result.log_file}")
     if result.skipped_sources:
         print(f"  Skipped {len(result.skipped_sources)} source(s):")
         for s in result.skipped_sources:

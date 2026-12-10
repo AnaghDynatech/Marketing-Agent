@@ -1,11 +1,18 @@
-"""Orchestrates one Research Agent topic run: blog sources -> fetch -> rank -> cache.
+"""Orchestrates one Research Agent topic run: blog sources -> fetch -> rank -> (web search fill) -> cache.
 
-Topics are made from blog sources only, in both versions (Marketing team's rule). YouTube videos and Shorts are used
-only by the Video Agent (backend/video_agent); nothing else (eBooks, web search) becomes a topic. The improved
-version also passes its topics through the scope judge (scope_judge/judge.py).
+Marketing team's rules, in both versions:
+- Topics are made from the blog sources (YouTube videos and Shorts are used only by the Video Agent in
+  backend/video_agent; eBook pages are never read).
+- Only articles from the last 30 days (`max_article_age_days`) are used; an article with no date is left out too,
+  since its age can't be checked (this also drops the menu links read from pages without a feed).
+- When the blogs give fewer topics than asked for, a web search looks for the missing ones (web_fill.py).
+The improved version also passes its topics through the scope judge (scope_judge/judge.py).
 
 Mirrors the architecture: only one run per industry per IST day is allowed to actually research (others reuse the
 Topic cache); a failed run falls back to the last good cached topics with a warning.
+
+Every run writes a step-by-step process log (sources, articles, the model's instructions, input and raw answer, the
+scope judge, the final topics, timings) to backend/research_agent_logs/, also when it returns today's cached result.
 """
 from __future__ import annotations
 
@@ -13,15 +20,18 @@ import concurrent.futures
 import contextlib
 import hashlib
 import logging
-from datetime import datetime, timezone
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from sqlalchemy import text
 
 from app import notifier
 from app.db.session import engine
 
-from . import cache, file_output, improved
-from .config import ResearchConfig
+from . import cache, file_output, improved, trace, web_fill
+from .config import BACKEND_DIR, ResearchConfig
 from .fetchers import fetch_blog_candidates
 from .fetchers._http import FetchError
 from .llm_client import LLMRankingError, ResearchLLM
@@ -30,9 +40,39 @@ from .sources import load_sources
 
 logger = logging.getLogger(__name__)
 
+LOG_DIR = BACKEND_DIR / "research_agent_logs"  # one process log per run
+VERSION_NAMES = {"classic": "current", "improved": "improved"}
+
 
 def _utcnow() -> str:
     return datetime.now(tz=timezone.utc).isoformat()
+
+
+def _now() -> datetime:
+    """The current time (UTC); the age rule counts back from it."""
+    return datetime.now(tz=timezone.utc)
+
+
+def _secs(started: float) -> str:
+    return f"{time.monotonic() - started:.1f} s"
+
+
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def _day(value: datetime | None) -> str:
+    return value.strftime("%Y-%m-%d") if value else "no date"
+
+
+def _project_path(path: Path | None) -> str | None:
+    """A path as shown to people: relative to the project folder (backend/...)."""
+    if path is None:
+        return None
+    try:
+        return path.relative_to(BACKEND_DIR.parent).as_posix()
+    except ValueError:
+        return str(path)
 
 
 def _advisory_lock_key(industry: str, ist_date: str) -> int:
@@ -67,6 +107,23 @@ def _dedup_and_rank_recency(candidates: list[Candidate], limit: int) -> list[Can
     return ordered[:limit]
 
 
+def _recent_only(candidates: list[Candidate], cutoff: datetime, max_age_days: int) -> list[Candidate]:
+    """Marketing rule: only articles published on or after `cutoff` (the last `max_age_days` days). An article with
+    no date can't be checked and is left out too; most of those are menu links (such as "Skip to content") read from
+    pages that have no feed."""
+    undated = [c for c in candidates if c.published_at is None]
+    old = [c for c in candidates if c.published_at is not None and c.published_at < cutoff]
+    kept = [c for c in candidates if c.published_at is not None and c.published_at >= cutoff]
+    if undated:
+        examples = ", ".join(f"'{t}'" for t in dict.fromkeys(c.title for c in undated[:40]))
+        trace.log("  %s with no publish date left out (their age can't be checked): %s.",
+                  _plural(len(undated), "article", "articles"), examples[:300])
+    if old:
+        trace.log("  %s older than %d days left out (published before %s).",
+                  _plural(len(old), "article", "articles"), max_age_days, _day(cutoff))
+    return kept
+
+
 def source_entry(candidate: Candidate) -> dict:
     """How a topic's source is recorded (and shown in the Topics popup): source name, item title, link, date."""
     return {
@@ -87,7 +144,8 @@ def _with_single_source(topic: dict, candidates_by_url: dict[str, Candidate]) ->
 
 
 def topic_sources(sources: list) -> list:
-    """The sources topics are made from: blog sources only (Marketing team's rule, both versions)."""
+    """The sources read for topics: blog sources only (Marketing team's rule, both versions). The web search fill
+    (web_fill.py) is separate and runs only when these give too few topics."""
     return [s for s in sources if s.source_type == "blog"]
 
 
@@ -105,6 +163,12 @@ def _fetch_one(config: ResearchConfig, source) -> tuple[list[Candidate], Skipped
         )
 
 
+def _timed_fetch(config: ResearchConfig, source) -> tuple[list[Candidate], SkippedSource | None, str]:
+    started = time.monotonic()
+    items, skip = _fetch_one(config, source)
+    return items, skip, _secs(started)
+
+
 def _fetch_all(config: ResearchConfig, sources) -> tuple[list[Candidate], list[SkippedSource]]:
     candidates: list[Candidate] = []
     skipped: list[SkippedSource] = []
@@ -120,19 +184,30 @@ def _fetch_all(config: ResearchConfig, sources) -> tuple[list[Candidate], list[S
                     reason="manual-only source (e.g. LinkedIn e-book page); not auto-fetched",
                 )
             )
+            trace.log("  SKIP  %s (%s): manual-only source, not read automatically", source.category, source.url)
             continue
         fetchable.append(source)
 
     if not fetchable:
         return candidates, skipped
 
+    done: dict[int, tuple[list[Candidate], SkippedSource | None, str]] = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(10, len(fetchable))) as pool:
-        futures = {pool.submit(_fetch_one, config, s): s for s in fetchable}
+        futures = {pool.submit(_timed_fetch, config, s): i for i, s in enumerate(fetchable)}
         for future in concurrent.futures.as_completed(futures):
-            items, skip = future.result()
-            candidates.extend(items)
-            if skip:
-                skipped.append(skip)
+            done[futures[future]] = future.result()
+
+    # In the sources' own order, so the same sources always give the same order (and the same log).
+    for i, source in enumerate(fetchable):
+        items, skip, took = done[i]
+        candidates.extend(items)
+        if skip:
+            skipped.append(skip)
+            trace.log("  FAIL  %s (%s): %s [%s]", source.category, source.url, skip.reason, took)
+        else:
+            newest = max((c.published_at for c in items if c.published_at), default=None)
+            trace.log("  read  %s (%s): %s, newest %s [%s]", source.category, source.url,
+                      _plural(len(items), "article", "articles"), _day(newest), took)
 
     return candidates, skipped
 
@@ -147,6 +222,8 @@ def _failed_result(
     topics_per_run: int = 10,
     mode: str = "classic",
 ) -> ResearchRunResult:
+    trace.log("")
+    trace.log("FAILED: %s", reason)
     result = ResearchRunResult(
         industry=industry,
         ist_date=ist_date,
@@ -160,6 +237,8 @@ def _failed_result(
     )
     last_good = cache.find_last_good_run(config, industry, ist_date, mode=mode)
     if last_good:
+        trace.log("  The last good run is shown instead: %s, %s.", last_good.ist_date,
+                  _plural(len(last_good.topics), "topic", "topics"))
         last_good.warnings = last_good.warnings + [
             f"Today's run failed ({reason}); showing last good topics from {last_good.ist_date}."
         ]
@@ -169,6 +248,7 @@ def _failed_result(
             message=f"{reason}\n\nShowing last good topics from {last_good.ist_date}.",
         )
         return last_good
+    trace.log("  There is no earlier good run to show; the failed run is saved.")
     notifier.notify(
         "research_run_failed",
         subject=f"Research run failed for {industry} ({ist_date})",
@@ -176,6 +256,14 @@ def _failed_result(
     )
     cache.save_run(config, result)
     file_output.save_output(result)
+    return result
+
+
+def _cached(result: ResearchRunResult) -> ResearchRunResult:
+    trace.log("")
+    trace.log("Today's saved run is returned: made %s UTC, %s, status %s. No new research was done (switch on "
+              "\"Ignore today's cached results\" to research again).", result.generated_at_utc[:16].replace("T", " "),
+              _plural(len(result.topics), "topic", "topics"), result.status)
     return result
 
 
@@ -191,20 +279,58 @@ def run_research(
     `refresh`) only reuses a prior run that asked for this same count.
 
     `mode`: "classic" (the current Research Agent, unchanged) or "improved" (several sources per topic, the
-    Marketing team's rules, equal scores kept; see improved.py). Each version only reuses its own cached runs."""
+    Marketing team's rules, equal scores kept; see improved.py). Each version only reuses its own cached runs.
+
+    Every call writes its own process log (backend/research_agent_logs/); `result.log_file` names it."""
     if mode not in ("classic", "improved"):
         raise ValueError(f"Unknown research mode {mode!r}. Use classic or improved.")
+    requested_count = topics_per_run if topics_per_run and topics_per_run > 0 else config.topics_per_run
+    version = VERSION_NAMES[mode]
+
+    with trace.run_log(LOG_DIR, trace.file_stem("research", industry, version)) as log_path:
+        started = time.monotonic()
+        trace.log("=== Research Agent run (%s version): industry %s, %s asked for, %s; started %s IST ===", version,
+                  industry, _plural(requested_count, "topic", "topics"),
+                  "today's cache ignored" if refresh else "today's saved run is reused if there is one",
+                  datetime.now(tz=cache.IST).strftime("%Y-%m-%d %H:%M:%S"))
+        result: ResearchRunResult | None = None
+        try:
+            result = _research(config, industry, refresh, requested_count, mode)
+        except Exception as exc:
+            trace.log("The run stopped with an unexpected error: %s: %s", type(exc).__name__, exc)
+            raise
+        finally:
+            if result is not None:
+                trace.log("")
+                trace.log("=== Result: %s, %s (%s). Took %s. ===", result.status,
+                          _plural(len(result.topics), "topic", "topics"),
+                          "from the cache" if result.from_cache else "fresh", _secs(started))
+                if result.warnings:
+                    trace.log("Warnings:\n%s", trace.indent("\n".join(result.warnings)))
+        result.log_file = _project_path(log_path)
+        return result
+
+
+def _research(
+    config: ResearchConfig, industry: str, refresh: bool, requested_count: int, mode: str
+) -> ResearchRunResult:
     is_improved = mode == "improved"
     ist_date = cache.ist_today()
-    requested_count = topics_per_run if topics_per_run and topics_per_run > 0 else config.topics_per_run
+    trace.log("Rules: topics are made from the blog sources (YouTube and eBook sources are never used); only articles "
+              "from the last %d days count; when the blogs give too few topics, a web search looks for the rest%s. %s",
+              config.max_article_age_days, "" if config.web_fill else " (switched off now: RESEARCH_WEB_FILL)",
+              "Improved version: all the articles about the same announcement make one topic, Marketing's pillars "
+              "and exclusions; then the scope judge checks every topic; equal scores are kept." if is_improved else
+              "Current version: one article per topic, picked and scored by the model.")
 
     if not refresh:
         cached = cache.load_cached_run(config, industry, ist_date, topics_per_run=requested_count, mode=mode)
         if cached:
-            return cached
+            return _cached(cached)
 
     with _run_lock(config, industry, ist_date) as acquired:
         if not acquired:
+            trace.log("Stopped: another run is researching %s today right now; nothing was done.", industry)
             return ResearchRunResult(
                 industry=industry,
                 ist_date=ist_date,
@@ -218,23 +344,32 @@ def run_research(
         if not refresh:
             cached = cache.load_cached_run(config, industry, ist_date, topics_per_run=requested_count, mode=mode)
             if cached:
-                return cached
+                return _cached(cached)
 
         sources = topic_sources(load_sources(config, industry))
+        trace.log("")
+        trace.log("STEP 1  Read %s, up to %d newest articles each (RSS feed, or the page's links when there is "
+                  "no feed).", _plural(len(sources), "blog source", "blog sources"), config.candidates_per_source)
         if not sources:
             return _failed_result(
                 config,
                 industry,
                 ist_date,
-                f"No blog sources set up for industry '{industry}' yet. Topics are made from blog sources only.",
+                f"No blog sources set up for industry '{industry}' yet. Topics are made from the blog sources "
+                "(YouTube and eBook sources are not used).",
                 topics_per_run=requested_count,
                 mode=mode,
             )
 
-        candidates, skipped = _fetch_all(config, sources)
-        candidates = _dedup_and_rank_recency(candidates, config.max_candidates_to_llm)
+        step = time.monotonic()
+        fetched, skipped = _fetch_all(config, sources)
+        trace.log("  %s fetched [%s]", _plural(len(fetched), "article", "articles"), _secs(step))
+        unique = _dedup_and_rank_recency(fetched, len(fetched))
 
-        if not candidates:
+        trace.log("")
+        trace.log("STEP 2  Choose the articles the model reads")
+        trace.log("  %d different articles (%d repeats removed).", len(unique), len(fetched) - len(unique))
+        if not unique:
             return _failed_result(
                 config,
                 industry,
@@ -245,104 +380,145 @@ def run_research(
                 mode=mode,
             )
 
+        # Marketing rule: articles from the last `max_article_age_days` days only (no date: left out too).
+        cutoff = _now() - timedelta(days=config.max_article_age_days)
+        recent = _recent_only(unique, cutoff, config.max_article_age_days)
+        candidates = recent[: config.max_candidates_to_llm]
+        trace.log("  %s from the last %d days%s.", _plural(len(recent), "article is", "articles are"),
+                  config.max_article_age_days,
+                  f"; the newest {len(candidates)} go on (at most {config.max_candidates_to_llm})"
+                  if len(recent) > len(candidates) else "")
         cache.log_fetched_items(candidates, {s.url: s.id for s in sources if s.id is not None})
 
+        # An article a saved topic already uses (as its main or a supporting article) never becomes a topic again.
         previously_used = cache.get_previously_used_topic_links(industry)
-        fresh_candidates = [c for c in candidates if c.url not in previously_used]
-        if fresh_candidates:
-            candidates = fresh_candidates
+        used_before = sum(1 for c in candidates if c.url in previously_used)
+        candidates = [c for c in candidates if c.url not in previously_used]
+        if used_before:
+            trace.log("  %d were used for topics on earlier runs (as a main or supporting article) and are left out.",
+                      used_before)
+        elif candidates:
+            trace.log("  None of them was used for a topic before.")
 
         excluded_items: list[dict] = []
-        if is_improved:
+        if is_improved and candidates:
             # Nothing the Marketing rules exclude reaches the model.
             candidates, excluded_items = improved.filter_items(candidates)
-            if not candidates:
-                return _failed_result(
-                    config,
-                    industry,
-                    ist_date,
-                    "Every fetched item was left out by the Marketing rules.",
-                    skipped=skipped,
-                    topics_per_run=requested_count,
-                    mode=mode,
-                )
+            trace.log("  Marketing rules, title check (free, before the model): %d left out.", len(excluded_items))
+            for x in excluded_items:
+                trace.log("    OUT  %s (%s): %s", x["title"], x["source"], x["reason"])
+        trace.log("  %s to the model.", _plural(len(candidates), "article goes", "articles go"))
 
         try:
             llm = ResearchLLM(config.azure)
-            if is_improved:  # a few spare topics, so the ones the scope judge drops can be replaced
-                ranked = improved.rank_topics(
-                    llm, industry, candidates, requested_count + improved.JUDGE_SPARE_TOPICS
-                )
-            else:
-                ranked = llm.rank_topics(industry, candidates, requested_count)
         except LLMRankingError as exc:
-            return _failed_result(
-                config,
-                industry,
-                ist_date,
-                f"LLM ranking failed: {exc}",
-                len(candidates),
-                skipped,
-                topics_per_run=requested_count,
-                mode=mode,
-            )
+            return _failed_result(config, industry, ist_date, f"LLM ranking failed: {exc}", len(candidates), skipped,
+                                  topics_per_run=requested_count, mode=mode)
 
-        if not ranked:
-            return _failed_result(
-                config,
-                industry,
-                ist_date,
-                "LLM returned no valid topics.",
-                len(candidates),
-                skipped,
-                topics_per_run=requested_count,
-                mode=mode,
-            )
+        web_step = 5 if is_improved else 4
+        asked = requested_count + improved.JUDGE_SPARE_TOPICS if is_improved else requested_count
+        ranked: list[dict] = []
+        empty_reason = f"No article from the last {config.max_article_age_days} days was left to make topics from."
+        trace.log("")
+        if candidates:
+            trace.log("STEP 3  Topics: one model call writes up to %d topics%s; the code checks the answer, and the "
+                      "model gets one retry if it broke a rule.", asked,
+                      f" ({requested_count} + {improved.JUDGE_SPARE_TOPICS} spare, so topics the scope judge leaves "
+                      "out can be replaced)" if is_improved else "")
+            step = time.monotonic()
+            try:
+                if is_improved:  # a few spare topics, so the ones the scope judge drops can be replaced
+                    ranked = improved.rank_topics(llm, industry, candidates, asked)
+                else:
+                    ranked = llm.rank_topics(industry, candidates, requested_count)
+            except LLMRankingError as exc:
+                return _failed_result(config, industry, ist_date, f"LLM ranking failed: {exc}", len(candidates),
+                                      skipped, topics_per_run=requested_count, mode=mode)
+            trace.log("  %s from the model [%s]", _plural(len(ranked), "usable topic", "usable topics"), _secs(step))
+            empty_reason = "LLM returned no valid topics."
+        else:
+            trace.log("STEP 3  Topics: no article is left for the model; the web search (step %d) looks for all %d.",
+                      web_step, requested_count)
 
         judged_out: list[dict] = []
         if is_improved:
             # The scope judge: an extra LLM check of every topic against Dynatech's scope; out-of-scope topics go.
-            try:
-                ranked, judged_out = improved.judge_topics(llm, ranked, candidates)
-            except LLMRankingError as exc:
-                return _failed_result(
-                    config, industry, ist_date, f"The scope judge failed: {exc}", len(candidates), skipped,
-                    topics_per_run=requested_count, mode=mode,
-                )
-            if not ranked:
-                return _failed_result(
-                    config, industry, ist_date, "The scope judge found no topic inside Dynatech's scope.",
-                    len(candidates), skipped, topics_per_run=requested_count, mode=mode,
-                )
-            ranked = improved.select_top(ranked, requested_count)  # top N by score; equal scores are all kept
+            trace.log("")
+            if ranked:
+                trace.log("STEP 4  Scope judge: one model call checks all %d topics against Dynatech's scope.",
+                          len(ranked))
+                step = time.monotonic()
+                try:
+                    ranked, judged_out = improved.judge_topics(llm, ranked, candidates)
+                except LLMRankingError as exc:
+                    return _failed_result(
+                        config, industry, ist_date, f"The scope judge failed: {exc}", len(candidates), skipped,
+                        topics_per_run=requested_count, mode=mode,
+                    )
+                trace.log("  %d in scope, %d left out [%s]", len(ranked), len(judged_out), _secs(step))
+                if not ranked:
+                    empty_reason = "The scope judge found no topic inside Dynatech's scope."
+            else:
+                trace.log("STEP 4  Scope judge: no topic to check.")
+            chosen = improved.select_top(ranked, requested_count)  # top N by score; equal scores are all kept
         else:
             ranked.sort(key=lambda r: r["score"], reverse=True)
-            ranked = ranked[:requested_count]
+            chosen = ranked[:requested_count]
+        spare = [t for t in ranked if t not in chosen]
 
-        # No web-search fill: topics come from the blog sources only, so a short run stays short.
-        warnings = []
-        shortfall = requested_count - len(ranked)
-        if shortfall > 0:
-            warnings.append(
-                f"The blog sources gave {len(ranked)} good topic(s), {shortfall} short of {requested_count}."
+        # Marketing team's suggestion: when the blogs are short, a web search looks for the missing topics.
+        web = _web_fill(config, llm, industry, requested_count, chosen, {c.url for c in unique}, previously_used,
+                        cutoff, is_improved, web_step)
+        found = chosen + web.topics
+        if is_improved:  # highest score first; equal scores: blog topics before web topics, then more sources first
+            found.sort(key=lambda t: (-t["score"], t["source_type"] == "web_news", -t.get("_support", 1),
+                                      t.get("_order", 0)))
+        else:
+            found.sort(key=lambda t: (-t["score"], t["source_type"] == "web_news"))
+        spare += web.spare
+        judged_out += web.judged_out
+        excluded_items += web.excluded
+        all_candidates = candidates + web.candidates
+
+        if not found:
+            return _failed_result(
+                config, industry, ist_date,
+                empty_reason + (" The web search found none either." if web.ran else ""),
+                len(all_candidates), skipped, topics_per_run=requested_count, mode=mode,
             )
 
+        warnings = []
+        short = requested_count - len(found)
+        if web.topics:
+            warnings.append(f"The blog sources gave {len(chosen)} good topic(s); a web search added {len(web.topics)}.")
+        if short > 0:
+            if web.topics:
+                warnings.append(f"Still {short} short of {requested_count}: the web search found no more.")
+            elif web.ran:
+                warnings.append(f"The blog sources gave {len(chosen)} good topic(s), {short} short of "
+                                f"{requested_count}; the web search found none to add.")
+            else:
+                warnings.append(f"The blog sources gave {len(chosen)} good topic(s), {short} short of "
+                                f"{requested_count}.")
+
         if is_improved:
-            ranked = [improved.public_fields(r) for r in ranked]
+            found = [improved.public_fields(r) for r in found]
         else:
-            by_url = {c.url: c for c in candidates}
-            ranked = [_with_single_source(r, by_url) for r in ranked]
-        topics = [Topic(rank=i + 1, industry=industry, **r) for i, r in enumerate(ranked)]
+            by_url = {c.url: c for c in all_candidates}
+            found = [_with_single_source(r, by_url) for r in found]
+        topics = [Topic(rank=i + 1, industry=industry, **r) for i, r in enumerate(found)]
         status = "ok" if len(topics) >= requested_count else "partial"
+        _trace_final(topics, spare, requested_count, is_improved, web_step + 1)
 
         result = ResearchRunResult(
             industry=industry,
             ist_date=ist_date,
             status=status,
             topics=topics,
-            candidate_count=len(candidates),
+            candidate_count=len(all_candidates),
             skipped_sources=skipped,
             warnings=warnings,
+            used_web_search=bool(web.topics),
             topics_per_run=requested_count,
             generated_at_utc=_utcnow(),
             mode=mode,
@@ -350,5 +526,111 @@ def run_research(
             judged_out=judged_out,
         )
         cache.save_run(config, result)
-        file_output.save_output(result)
+        out = file_output.save_output(result)
+        trace.log("  Saved to the database (research_runs and topics)%s.",
+                  f" and to {_project_path(out)}" if out else "")
         return result
+
+
+@dataclass
+class _WebFill:
+    """What the web search step added: its topics (and spares), what the judge or the title check left out, and the
+    pages it read."""
+
+    ran: bool = False
+    topics: list[dict] = field(default_factory=list)
+    spare: list[dict] = field(default_factory=list)
+    judged_out: list[dict] = field(default_factory=list)
+    excluded: list[dict] = field(default_factory=list)
+    candidates: list[Candidate] = field(default_factory=list)
+
+
+def _web_fill(
+    config: ResearchConfig,
+    llm: ResearchLLM,
+    industry: str,
+    requested_count: int,
+    chosen: list[dict],
+    seen_urls: set[str],
+    used_links: set[str],
+    cutoff: datetime,
+    is_improved: bool,
+    step_no: int,
+) -> _WebFill:
+    """Marketing team's suggestion: when the blog sources give fewer topics than asked for, a web search looks for
+    the missing ones (web_fill.py). The pages found go through the same rules as blog articles: the age rule, the
+    used-before filter, the version's own topic writer and, in the improved version, the Marketing title check and
+    the scope judge. Never fails the run: a problem is logged and the run keeps its blog topics."""
+    needed = requested_count - len(chosen)
+    trace.log("")
+    if needed <= 0:
+        trace.log("STEP %d  Web search: not needed, the blogs gave %s.", step_no,
+                  _plural(len(chosen), "topic", "topics"))
+        return _WebFill()
+    if not config.web_fill:
+        trace.log("STEP %d  Web search: switched off (RESEARCH_WEB_FILL), so the run stays %d short.", step_no, needed)
+        return _WebFill()
+    trace.log("STEP %d  Web search: the blogs gave %s, %d short of %d. One model call with web search looks for news "
+              "and articles from the last %d days; the code then reads each page for its real date.", step_no,
+              _plural(len(chosen), "topic", "topics"), needed, requested_count, config.max_article_age_days)
+    fill = _WebFill(ran=True)
+    step = time.monotonic()
+    try:
+        found = web_fill.search(llm, industry, needed, [t["topic_name"] for t in chosen], config.max_article_age_days,
+                                cutoff.date())
+    except LLMRankingError as exc:
+        trace.log("  The web search failed: %s. The run keeps the blog topics.", exc)
+        return fill
+    new = [(title, url) for title, url in found if url not in seen_urls and url not in used_links]
+    trace.log("  It returned %s (%d already read from a blog or used by a topic).", _plural(len(found), "link", "links"),
+              len(found) - len(new))
+    pages = web_fill.read_pages(new)
+    # After redirects a page may turn out to be one already known: check again, and keep each page once.
+    pages = list({p.url: p for p in pages if p.url not in seen_urls and p.url not in used_links}.values())
+    pages = _recent_only(pages, cutoff, config.max_article_age_days)
+    if is_improved and pages:
+        pages, fill.excluded = improved.filter_items(pages)
+        for x in fill.excluded:
+            trace.log("    OUT  %s (%s): %s", x["title"], x["source"], x["reason"])
+    trace.log("  %s to the model.", _plural(len(pages), "page goes", "pages go"))
+    if not pages:
+        trace.log("  No usable page was found; the run keeps the blog topics.")
+        return fill
+    fill.candidates = pages
+    try:
+        if is_improved:
+            ranked = improved.rank_topics(llm, industry, pages, needed + improved.JUDGE_SPARE_TOPICS)
+            if ranked:
+                trace.log("  The scope judge checks the %s.", _plural(len(ranked), "web topic", "web topics"))
+                ranked, fill.judged_out = improved.judge_topics(llm, ranked, pages)
+            fill.topics = improved.select_top(ranked, needed)
+        else:
+            ranked = sorted(llm.rank_topics(industry, pages, needed), key=lambda r: r["score"], reverse=True)
+            fill.topics = ranked[:needed]
+    except LLMRankingError as exc:
+        trace.log("  The web topics could not be written or checked: %s. The run keeps the blog topics.", exc)
+        fill.topics, fill.judged_out = [], []
+        return fill
+    fill.spare = [t for t in ranked if t not in fill.topics]
+    trace.log("  %s added from the web [%s]", _plural(len(fill.topics), "topic", "topics"), _secs(step))
+    return fill
+
+
+def _trace_final(topics: list[Topic], spare: list[dict], requested_count: int, is_improved: bool,
+                 step_no: int) -> None:
+    if not trace.enabled():
+        return
+    trace.log("")
+    trace.log("STEP %d  Final topics: the top %d by score%s", step_no, requested_count,
+              " (equal scores are all kept; on equal scores blog topics come first, then more sources)"
+              if is_improved else "")
+    for t in topics:
+        pillar = f"{t.pillar} | " if t.pillar else ""
+        trace.log("  #%d  score %d | %s%s", t.rank, t.score, pillar, t.topic_name)
+        for s in t.sources:
+            trace.log("        %s %s | %s | %s | %s", "main" if s.get("is_primary") else "also", s.get("published") or
+                      "no date", s.get("source"), s.get("title"), s.get("url"))
+        if t.needs_review:
+            trace.log("        needs review: %s", t.review_reason)
+    for t in spare:
+        trace.log("  not needed (score %d, beyond the top %d): %s", t["score"], requested_count, t["topic_name"])

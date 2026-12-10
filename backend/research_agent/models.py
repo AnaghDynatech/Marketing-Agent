@@ -86,3 +86,6 @@ class ResearchRunResult:
     # Improved version only: topics the scope judge left out ({title, url, reason}). Returned with a fresh run and
     # written to its output file; not stored in the database.
     judged_out: list[dict] = field(default_factory=list)
+    # The step-by-step process log of the run that returned this result (backend/research_agent_logs/...); set on
+    # every run, also when it returns today's cached result. Not stored in the database.
+    log_file: str | None = None

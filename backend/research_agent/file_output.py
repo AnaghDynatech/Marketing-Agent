@@ -58,7 +58,8 @@ def read_output(industry: str, ist_date: str, topics_per_run: int, mode: str) ->
         return None
 
 
-def save_output(result: ResearchRunResult) -> None:
+def save_output(result: ResearchRunResult) -> Path:
+    """Writes the run's .json and .txt files; returns the .txt file's path."""
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     # Include the requested count so a same-day run asking for a different
     # number of topics gets its own file instead of silently overwriting one
@@ -71,4 +72,6 @@ def save_output(result: ResearchRunResult) -> None:
         json.dumps(dataclasses.asdict(result), indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
-    (OUTPUT_DIR / f"{stem}.txt").write_text(_render_txt(result), encoding="utf-8")
+    txt = OUTPUT_DIR / f"{stem}.txt"
+    txt.write_text(_render_txt(result), encoding="utf-8")
+    return txt
