@@ -42,8 +42,8 @@ be added later by inserting rows into the `sources`/`industries` tables.
   1. *Topic generation* (Research Agent) reads the **blog sources first**, in
      both versions (current and improved). YouTube and eBook sources never
      become topics. Marketing's rules for every run:
-     - **Maximum article age: 1 month.** Only articles published in the last
-       `RESEARCH_MAX_ARTICLE_AGE_DAYS` days (default 30) can become topics;
+     - **Maximum article age: 15 days.** Only articles published in the last
+       `RESEARCH_MAX_ARTICLE_AGE_DAYS` days (default 15) can become topics;
        older articles and articles with no date are left out (the process
        log names them).
      - **Web search fills the gap.** If the blogs give fewer good topics than

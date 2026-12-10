@@ -357,7 +357,7 @@ def test_an_unknown_mode_is_refused(_log_dir):
     assert not _log_dir.exists()  # refused before anything ran: no log
 
 
-# ============================== Marketing team's rules: 1-month age limit, web search when short, a link used once
+# ============================== Marketing team's rules: 15-day age limit, web search when short, a link used once
 
 def page(slug, title, days, host="news.example"):
     """A page the web search found, as read by fetchers/web_page.py (days: its age; None: no date on the page)."""
@@ -366,16 +366,16 @@ def page(slug, title, days, host="news.example"):
                      None if days is None else NOW - timedelta(days=days), "What the page says.")
 
 
-def test_articles_older_than_a_month_or_without_a_date_never_reach_the_model(_log_dir):
+def test_articles_older_than_15_days_or_without_a_date_never_reach_the_model(_log_dir):
     menu_link = Candidate("Skip to content", f"{FABRIC.url}#main", "blog", FABRIC.category, FABRIC.url, None, "")
-    items = {FABRIC.url: [item(FABRIC, "new", "Fabric billing update", 1), item(FABRIC, "edge", "OneLake shortcuts", 29 * 24),
-                          item(FABRIC, "old", "Fabric news from last quarter", 31 * 24), menu_link]}
+    items = {FABRIC.url: [item(FABRIC, "new", "Fabric billing update", 1), item(FABRIC, "edge", "OneLake shortcuts", 14 * 24),
+                          item(FABRIC, "old", "Fabric news from last quarter", 16 * 24), menu_link]}
     result, calls = _run("classic", [CLASSIC_ANSWER], [FABRIC], items, config=dataclasses.replace(CONFIG, topics_per_run=1))
-    assert re.findall(r"title: (.*)", calls.inputs[0]) == ["Fabric billing update", "OneLake shortcuts"]  # 29 days: in
+    assert re.findall(r"title: (.*)", calls.inputs[0]) == ["Fabric billing update", "OneLake shortcuts"]  # 14 days: in
     text = _log_text(result, _log_dir)
     assert "1 article with no publish date left out (their age can't be checked): 'Skip to content'." in text
-    assert "1 article older than 30 days left out (published before 2026-11-08)." in text
-    assert "2 articles are from the last 30 days." in text
+    assert "1 article older than 15 days left out (published before 2026-11-23)." in text
+    assert "2 articles are from the last 15 days." in text
 
 
 def test_when_every_article_is_too_old_the_web_search_looks_for_all_the_topics():
@@ -409,7 +409,7 @@ def test_when_the_blogs_give_too_few_topics_a_web_search_fills_the_rest(mode):
 
     (search,) = calls.web_searches
     assert search["tools"] == [{"type": "web_search"}] and search["tool_choice"] == "required"
-    assert "published in the last 30 days, on or after 2026-11-08" in search["instructions"]
+    assert "published in the last 15 days, on or after 2026-11-23" in search["instructions"]
     assert "  - Fabric billing" in search["instructions"]  # it is told which topics the run already has
     assert "Dynatech" in search["instructions"] and "marketplace" in search["instructions"].lower()  # scope, exclusions
     assert sorted(calls.pages_read) == sorted([fresh.url, "https://news.example/old", "https://news.example/undated",
@@ -574,10 +574,10 @@ def test_an_improved_run_writes_every_step_to_its_own_process_log(_log_dir):
         "STEP 1  Read 2 blog sources, up to 5 newest articles each",
         "read  Microsoft Fabric (https://fabric.example/blog/): 2 articles, newest 2026-12-08",
         "read  Whole D365 (https://d365.example/blog/): 1 article",
-        "only articles from the last 30 days count; when the blogs give too few topics, a web search looks for the rest",
+        "only articles from the last 15 days count; when the blogs give too few topics, a web search looks for the rest",
         "3 articles fetched",
         "3 different articles (0 repeats removed).",
-        "3 articles are from the last 30 days.",
+        "3 articles are from the last 15 days.",
         "None of them was used for a topic before.",
         "Marketing rules, title check (free, before the model): 1 left out.",
         "OUT  Azure Cobalt 200 VMs (Microsoft Fabric): Hardware",

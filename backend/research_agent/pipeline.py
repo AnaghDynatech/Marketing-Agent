@@ -3,7 +3,7 @@
 Marketing team's rules, in both versions:
 - Topics are made from the blog sources (YouTube videos and Shorts are used only by the Video Agent in
   backend/video_agent; eBook pages are never read).
-- Only articles from the last 30 days (`max_article_age_days`) are used; an article with no date is left out too,
+- Only articles from the last 15 days (`max_article_age_days`) are used; an article with no date is left out too,
   since its age can't be checked (this also drops the menu links read from pages without a feed).
 - When the blogs give fewer topics than asked for, a web search looks for the missing ones (web_fill.py).
 The improved version also passes its topics through the scope judge (scope_judge/judge.py).

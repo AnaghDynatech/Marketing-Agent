@@ -5,7 +5,7 @@ only, every redirect checked, HTML only, at most 1.5 MB, 10 s. So a link from a 
 server open an internal address.
 
 The date comes from the page itself (its article:published_time / datePublished tags), never from the model: a page
-whose date can't be read is returned without one, and the pipeline then leaves it out (Marketing's 1-month rule).
+whose date can't be read is returned without one, and the pipeline then leaves it out (Marketing's 15-day rule).
 """
 from __future__ import annotations
 

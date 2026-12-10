@@ -1,7 +1,7 @@
 """Web search fill (Marketing team's suggestion): when the blog sources give fewer topics than asked for, the agent
 looks for the missing ones on the web (news and articles).
 
-1. One model call with the hosted web_search tool, told what Dynatech sells and the 1-month age limit. Only the
+1. One model call with the hosted web_search tool, told what Dynatech sells and the 15-day age limit. Only the
    links the search really returned (its URL citations) are kept, never a link the model writes in its own words.
 2. The code reads every page itself (fetchers/web_page.py) for its real title, summary and publish date.
 3. The pipeline then treats the pages like blog articles: the age rule (no date or too old: left out), the

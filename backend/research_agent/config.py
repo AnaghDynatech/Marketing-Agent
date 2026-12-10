@@ -39,7 +39,7 @@ class ResearchConfig:
     azure: AzureOpenAIConfig
     # Marketing team's rules: articles older than this many days (or with no date) are not used, and when the blog
     # sources give fewer topics than asked for, a web search looks for the missing ones.
-    max_article_age_days: int = 30
+    max_article_age_days: int = 15
     web_fill: bool = True
 
 
@@ -59,6 +59,6 @@ def load_config() -> ResearchConfig:
         request_timeout_seconds=int(os.getenv("RESEARCH_HTTP_TIMEOUT", "15")),
         transcript_excerpt_chars=int(os.getenv("RESEARCH_TRANSCRIPT_EXCERPT_CHARS", "1500")),
         azure=azure,
-        max_article_age_days=int(os.getenv("RESEARCH_MAX_ARTICLE_AGE_DAYS", "30")),
+        max_article_age_days=int(os.getenv("RESEARCH_MAX_ARTICLE_AGE_DAYS", "15")),
         web_fill=os.getenv("RESEARCH_WEB_FILL", "1").strip().lower() not in ("0", "false", "no", "off"),
     )

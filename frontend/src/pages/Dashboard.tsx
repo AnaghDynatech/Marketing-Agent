@@ -43,9 +43,9 @@ const VERSION_LABELS: Record<api.ResearchMode, string> = {
 };
 const VERSION_HINTS: Record<api.ResearchMode, string> = {
   classic:
-    "Current version: one article per topic, from articles published in the last 30 days. Topics come from the blog sources; when they give too few, a web search fills the rest. Videos are on the Video Agent page.",
+    "Current version: one article per topic, from articles published in the last 15 days. Topics come from the blog sources; when they give too few, a web search fills the rest. Videos are on the Video Agent page.",
   improved:
-    "Improved version: each topic is built from all the articles about the same announcement, published in the last 30 days, and follows the Marketing team's rules. When the blog sources give too few topics, a web search fills the rest; a scope judge leaves out topics outside Dynatech's scope, and the top topics are kept by score, equal scores included. Videos are on the Video Agent page.",
+    "Improved version: each topic is built from all the articles about the same announcement, published in the last 15 days, and follows the Marketing team's rules. When the blog sources give too few topics, a web search fills the rest; a scope judge leaves out topics outside Dynatech's scope, and the top topics are kept by score, equal scores included. Videos are on the Video Agent page.",
 };
 
 type LoadState = "loading" | "ready" | "none" | "error";
