@@ -1,18 +1,22 @@
 import { useEffect, useMemo, useState } from "react";
-import { Button, Modal, Select, Table } from "@mantine/core";
+import { Autocomplete, Button, Modal, Select, Table, TextInput } from "@mantine/core";
 import {
   IconArticle,
   IconBook,
   IconBrandYoutube,
   IconDatabase,
+  IconDeviceFloppy,
   IconFile,
   IconFileSpreadsheet,
   IconFileText,
   IconFileTypePdf,
   IconFilterOff,
+  IconLink,
+  IconPencil,
   IconPlus,
   IconRefresh,
   IconSelector,
+  IconTrash,
   IconUpload,
   IconWorld,
   type Icon,
@@ -31,11 +35,26 @@ import { PaginationBar } from "../components/ui/PaginationBar";
 import { EmptyPanel } from "../components/ui/EmptyPanel";
 import { Notice } from "../components/ui/Notice";
 import { Chip } from "../components/ui/Chip";
+import { IconButton } from "../components/ui/IconButton";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog";
+import { canManageSources } from "../lib/status";
 
 const INDUSTRIES = ["IT"];
 const PAGE_SIZE = 10;
 const ALL = "all";
 const ACCEPT = ".xlsx,.csv,.docx,.pdf,.txt";
+// Type choice when adding one link: worked out from the link unless the person picks one.
+const AUTO_TYPE = "auto";
+const LINK_TYPE_OPTIONS = [
+  { value: AUTO_TYPE, label: "Work it out from the link" },
+  { value: "blog", label: "Blog" },
+  { value: "ebook", label: "eBook" },
+  { value: "video", label: "YouTube" },
+];
+type AddMode = "link" | "file";
+/** What the one-link form holds, for adding a source or editing one. */
+type LinkDraft = { url: string; type: string; category: string };
+const EMPTY_DRAFT: LinkDraft = { url: "", type: AUTO_TYPE, category: "" };
 
 const TYPE_INFO: Record<string, { label: string; plural: string; icon: Icon }> = {
   blog: { label: "Blog", plural: "Blogs", icon: IconArticle },
@@ -43,6 +62,11 @@ const TYPE_INFO: Record<string, { label: string; plural: string; icon: Icon }> =
   video: { label: "YouTube", plural: "YouTube", icon: IconBrandYoutube },
 };
 const typeInfo = (value: string) => TYPE_INFO[value] ?? { label: value, plural: value, icon: IconWorld };
+/** "a Blog source", "an eBook source", "a YouTube source". */
+const typeSource = (value: string) => {
+  const label = typeInfo(value).label;
+  return `${/^[aeiou]/i.test(label) ? "an" : "a"} ${label} source`;
+};
 
 type LoadResult = { sources: api.Source[] | null; error: string | null };
 
@@ -80,7 +104,9 @@ function formatBytes(bytes: number): string {
 }
 
 export default function Sources() {
-  const { token } = useAuth();
+  const { token, user } = useAuth();
+  // Marketing Head and Admin add and delete sources; everyone else sees the list only (the server checks too).
+  const canManage = canManageSources(user?.role);
   const [industry, setIndustry] = useState(INDUSTRIES[0]);
   const [sources, setSources] = useState<api.Source[] | null>(null);
   const [loading, setLoading] = useState(true);
@@ -92,8 +118,19 @@ export default function Sources() {
   const [page, setPage] = useState(1);
 
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [addMode, setAddMode] = useState<AddMode>("link");
+  const [draft, setDraft] = useState<LinkDraft>(EMPTY_DRAFT);
+  const [linkError, setLinkError] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
-  const [importing, setImporting] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const [toEdit, setToEdit] = useState<api.Source | null>(null);
+  const [editDraft, setEditDraft] = useState<LinkDraft>(EMPTY_DRAFT);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editSaving, setEditSaving] = useState(false);
+
+  const [toDelete, setToDelete] = useState<api.Source | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   function applyLoaded(result: LoadResult) {
     if (result.error) {
@@ -153,7 +190,127 @@ export default function Sources() {
 
   function resetDialog() {
     setDialogOpen(false);
+    setAddMode("link");
+    setDraft(EMPTY_DRAFT);
+    setLinkError(null);
     setFile(null);
+  }
+
+  async function handleAddLink() {
+    if (!token) return;
+    if (!draft.url.trim()) {
+      setLinkError("Enter the link to add.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const added = await api.addSource(
+        token,
+        industry,
+        draft.url.trim(),
+        draft.type === AUTO_TYPE ? null : draft.type,
+        draft.category.trim(),
+      );
+      notify.success({
+        title: "Source added",
+        message: `${splitUrl(added.url).host} is in the list as ${typeSource(added.source_type)} under “${added.category}”.`,
+      });
+      resetDialog();
+      resetFilters();
+      reload();
+    } catch (err) {
+      // A link that can't be a source, or is already in the list: say so under the field.
+      if (err instanceof ApiError && (err.status === 400 || err.status === 409)) {
+        setLinkError(err.message);
+      } else {
+        notify.error({
+          title: "Couldn't add this source",
+          message: err instanceof ApiError ? err.message : "Please try again.",
+        });
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function openEdit(source: api.Source) {
+    setToEdit(source);
+    setEditDraft({
+      url: source.url,
+      type: source.source_type in TYPE_INFO ? source.source_type : AUTO_TYPE,
+      category: source.category,
+    });
+    setEditError(null);
+  }
+
+  function closeEdit() {
+    setToEdit(null);
+    setEditError(null);
+  }
+
+  async function handleEdit() {
+    if (!token || !toEdit) return;
+    if (!editDraft.url.trim()) {
+      setEditError("Enter the link.");
+      return;
+    }
+    setEditSaving(true);
+    try {
+      const saved = await api.updateSource(
+        token,
+        toEdit.id,
+        editDraft.url.trim(),
+        editDraft.type === AUTO_TYPE ? null : editDraft.type,
+        editDraft.category.trim(),
+      );
+      notify.success({
+        title: "Source updated",
+        message: `${splitUrl(saved.url).host} is ${typeSource(saved.source_type)} under “${saved.category}”.`,
+      });
+      closeEdit();
+      reload();
+    } catch (err) {
+      // A link that can't be a source, or one another source already has: say so under the field.
+      if (err instanceof ApiError && (err.status === 400 || err.status === 409)) {
+        setEditError(err.message);
+      } else {
+        notify.error({
+          title: "Couldn't update this source",
+          message: err instanceof ApiError ? err.message : "Please try again.",
+        });
+        if (err instanceof ApiError && err.status === 404) {
+          closeEdit();
+          reload();
+        }
+      }
+    } finally {
+      setEditSaving(false);
+    }
+  }
+
+  async function handleDelete() {
+    if (!token || !toDelete) return;
+    setDeleting(true);
+    try {
+      await api.deleteSource(token, toDelete.id);
+      notify.success({
+        title: "Source deleted",
+        message: `The agents no longer read ${splitUrl(toDelete.url).host}. Topics and posts made from it stay.`,
+      });
+      setToDelete(null);
+      reload();
+    } catch (err) {
+      notify.error({
+        title: "Couldn't delete this source",
+        message: err instanceof ApiError ? err.message : "Please try again.",
+      });
+      if (err instanceof ApiError && err.status === 404) {
+        setToDelete(null);
+        reload();
+      }
+    } finally {
+      setDeleting(false);
+    }
   }
 
   async function handleImport() {
@@ -161,7 +318,7 @@ export default function Sources() {
       notify.warning({ title: "No file selected", message: "Choose a file that lists the links." });
       return;
     }
-    setImporting(true);
+    setSaving(true);
     try {
       const result = await api.uploadSource(token, industry, file);
       if (result.added > 0) {
@@ -192,7 +349,7 @@ export default function Sources() {
         message: err instanceof ApiError ? err.message : "Please try again.",
       });
     } finally {
-      setImporting(false);
+      setSaving(false);
     }
   }
 
@@ -202,7 +359,7 @@ export default function Sources() {
   if (showSkeleton) {
     body = (
       <Table className="ui-sources-table" aria-busy="true" aria-label="Sources (loading)">
-        <SourcesHead />
+        <SourcesHead withActions={canManage} />
         <Table.Tbody>
           {Array.from({ length: PAGE_SIZE }).map((_, i) => (
             <Table.Tr key={i} aria-hidden="true">
@@ -218,6 +375,11 @@ export default function Sources() {
               <Table.Td>
                 <span className="ui-sk ui-sk-text">24 Nov 2026</span>
               </Table.Td>
+              {canManage && (
+                <Table.Td className="ui-cell-actions">
+                  <span className="ui-sk ui-sk-text">Edit Del</span>
+                </Table.Td>
+              )}
             </Table.Tr>
           ))}
         </Table.Tbody>
@@ -247,15 +409,21 @@ export default function Sources() {
       <EmptyPanel
         icon={IconDatabase}
         title="No sources yet."
-        description="Add a file that lists the websites and videos the Research Agent should read."
+        description={
+          canManage
+            ? "Add the websites and videos the Research Agent should read, one link at a time or many from a file."
+            : "A Marketing Head or an Admin adds the websites and videos the Research Agent reads."
+        }
         action={
-          <Button
-            variant="default"
-            leftSection={<IconPlus size={18} stroke={1.75} aria-hidden="true" />}
-            onClick={() => setDialogOpen(true)}
-          >
-            Add source
-          </Button>
+          canManage ? (
+            <Button
+              variant="default"
+              leftSection={<IconPlus size={18} stroke={1.75} aria-hidden="true" />}
+              onClick={() => setDialogOpen(true)}
+            >
+              Add source
+            </Button>
+          ) : undefined
         }
       />
     );
@@ -275,7 +443,7 @@ export default function Sources() {
   } else {
     body = (
       <Table className="ui-sources-table" highlightOnHover aria-label="Sources">
-        <SourcesHead />
+        <SourcesHead withActions={canManage} />
         <Table.Tbody>
           {pageRows.map((s) => {
             const info = typeInfo(s.source_type);
@@ -302,6 +470,18 @@ export default function Sources() {
                 <Table.Td className="ui-cell-muted" title={formatDateTime(s.created_at)}>
                   {formatDate(s.created_at)}
                 </Table.Td>
+                {canManage && (
+                  <Table.Td className="ui-cell-actions">
+                    <div className="ui-row-actions">
+                      <IconButton label="Edit source" onClick={() => openEdit(s)}>
+                        <IconPencil size={18} stroke={1.75} aria-hidden="true" />
+                      </IconButton>
+                      <IconButton label="Delete source" danger onClick={() => setToDelete(s)}>
+                        <IconTrash size={18} stroke={1.75} aria-hidden="true" />
+                      </IconButton>
+                    </div>
+                  </Table.Td>
+                )}
               </Table.Tr>
             );
           })}
@@ -337,14 +517,20 @@ export default function Sources() {
         icon={IconDatabase}
         eyebrow="Library"
         title="Sources"
-        description="Websites and videos the Research Agent reads first, before it searches the wider web."
+        description={
+          canManage
+            ? "Websites and videos the Research Agent reads first, before it searches the wider web."
+            : "Websites and videos the Research Agent reads first, before it searches the wider web. A Marketing Head or an Admin adds and removes them."
+        }
         actions={
-          <Button
-            leftSection={<IconPlus size={18} stroke={1.75} aria-hidden="true" />}
-            onClick={() => setDialogOpen(true)}
-          >
-            Add source
-          </Button>
+          canManage ? (
+            <Button
+              leftSection={<IconPlus size={18} stroke={1.75} aria-hidden="true" />}
+              onClick={() => setDialogOpen(true)}
+            >
+              Add source
+            </Button>
+          ) : undefined
         }
       />
       <PageBody>
@@ -447,54 +633,151 @@ export default function Sources() {
         </TableCard>
       </PageBody>
 
-      <Modal opened={dialogOpen} onClose={() => !importing && resetDialog()} title="Add a source" size={560} centered>
+      <Modal opened={dialogOpen} onClose={() => !saving && resetDialog()} title="Add a source" size={560} centered>
         <p className="ui-source-dialog-note">
-          The Research Agent reads the links for {industry} topics before it searches the web. We read every link in
-          the file and add each one as its own source. The file itself isn't kept.
+          The Research Agent reads these links for {industry} topics before it searches the web, and the Video Agent
+          reads the YouTube channels.
         </p>
-        <div className="ui-asset-form">
-          <div className="ui-asset-field">
-            <span className="ui-field-label">
-              File <span className="ui-field-required">*</span>
-            </span>
-            <FileDropzone
-              file={file}
-              onChange={setFile}
-              accept={ACCEPT}
-              disabled={importing}
-              hint="Excel, CSV, Word, PDF or text that lists the links"
-              meta={file ? `${(file.name.split(".").pop() ?? "").toUpperCase()} · ${formatBytes(file.size)}` : undefined}
-              preview={file ? fileIcon(file.name) : undefined}
-            />
-          </div>
+        <form
+          className="ui-asset-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (addMode === "link") handleAddLink();
+            else handleImport();
+          }}
+        >
+          <ChoiceBar<AddMode>
+            label="How to add"
+            value={addMode}
+            onChange={(v) => {
+              setAddMode(v);
+              setLinkError(null);
+            }}
+            options={[
+              { value: "link", label: "One link" },
+              { value: "file", label: "Many links from a file" },
+            ]}
+          />
 
-          <p className="ui-field-hint">
-            Categories come from the file: a Category column, a heading above a group of links, or the sheet name.
-            Links with none go under “Uncategorized”.
-          </p>
+          {addMode === "link" ? (
+            <SourceLinkFields
+              idPrefix="add"
+              draft={draft}
+              onChange={(next) => {
+                setDraft(next);
+                setLinkError(null);
+              }}
+              error={linkError}
+              disabled={saving}
+              categories={categories}
+            />
+          ) : (
+            <>
+              <div className="ui-asset-field">
+                <span className="ui-field-label">
+                  File <span className="ui-field-required">*</span>
+                </span>
+                <FileDropzone
+                  file={file}
+                  onChange={setFile}
+                  accept={ACCEPT}
+                  disabled={saving}
+                  hint="Excel, CSV, Word, PDF or text that lists the links"
+                  meta={file ? `${(file.name.split(".").pop() ?? "").toUpperCase()} · ${formatBytes(file.size)}` : undefined}
+                  preview={file ? fileIcon(file.name) : undefined}
+                />
+              </div>
+
+              <p className="ui-field-hint">
+                We read every link in the file and add each one as its own source; the file itself isn't kept.
+                Categories come from the file: a Category column, a heading above a group of links, or the sheet
+                name. Links with none go under “Uncategorized”.
+              </p>
+            </>
+          )}
 
           <div className="ui-dialog-footer">
             <p className="ui-dialog-footer-note">
               Fields marked <span className="ui-field-required">*</span> are required.
             </p>
-            <Button variant="default" onClick={resetDialog} disabled={importing}>
+            <Button type="button" variant="default" onClick={resetDialog} disabled={saving}>
+              Cancel
+            </Button>
+            {addMode === "link" ? (
+              <Button type="submit" loading={saving} leftSection={<IconPlus size={18} stroke={1.75} aria-hidden="true" />}>
+                Add source
+              </Button>
+            ) : (
+              <Button type="submit" loading={saving} leftSection={<IconUpload size={18} stroke={1.75} aria-hidden="true" />}>
+                Import links
+              </Button>
+            )}
+          </div>
+        </form>
+      </Modal>
+
+      <Modal opened={toEdit !== null} onClose={() => !editSaving && closeEdit()} title="Edit source" size={560} centered>
+        <p className="ui-source-dialog-note">
+          The agents use the new link from their next run. Topics and posts already made from this source stay as
+          they are.
+        </p>
+        <form
+          className="ui-asset-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleEdit();
+          }}
+        >
+          <SourceLinkFields
+            idPrefix="edit"
+            draft={editDraft}
+            onChange={(next) => {
+              setEditDraft(next);
+              setEditError(null);
+            }}
+            error={editError}
+            disabled={editSaving}
+            categories={categories}
+          />
+          <div className="ui-dialog-footer">
+            <p className="ui-dialog-footer-note">
+              Fields marked <span className="ui-field-required">*</span> are required.
+            </p>
+            <Button type="button" variant="default" onClick={closeEdit} disabled={editSaving}>
               Cancel
             </Button>
             <Button
-              loading={importing}
-              leftSection={<IconUpload size={18} stroke={1.75} aria-hidden="true" />}
-              onClick={handleImport}
+              type="submit"
+              loading={editSaving}
+              leftSection={<IconDeviceFloppy size={18} stroke={1.75} aria-hidden="true" />}
             >
-              Import links
+              Save changes
             </Button>
           </div>
-        </div>
+        </form>
       </Modal>
+
+      <ConfirmDialog
+        opened={toDelete !== null}
+        title="Delete this source?"
+        confirmLabel="Delete source"
+        danger
+        loading={deleting}
+        onConfirm={handleDelete}
+        onClose={() => !deleting && setToDelete(null)}
+      >
+        {toDelete && (
+          <>
+            The agents will stop reading <strong>{toDelete.url}</strong> ({typeInfo(toDelete.source_type).label},{" "}
+            {toDelete.category}). Topics and posts already made from it stay as they are.
+          </>
+        )}
+      </ConfirmDialog>
     </>
   );
 }
 
-function SourcesHead() {
+function SourcesHead({ withActions }: { withActions: boolean }) {
   return (
     <Table.Thead>
       <Table.Tr>
@@ -502,7 +785,78 @@ function SourcesHead() {
         <Table.Th>Category</Table.Th>
         <Table.Th>Name / URL</Table.Th>
         <Table.Th>Added</Table.Th>
+        {withActions && (
+          <Table.Th className="ui-cell-actions">
+            <span className="sr-only">Actions</span>
+          </Table.Th>
+        )}
       </Table.Tr>
     </Table.Thead>
+  );
+}
+
+/** Link, type and category of one source: the "One link" way of adding a source, and the Edit source dialog. */
+function SourceLinkFields({
+  idPrefix,
+  draft,
+  onChange,
+  error,
+  disabled,
+  categories,
+}: {
+  idPrefix: string;
+  draft: LinkDraft;
+  onChange: (next: LinkDraft) => void;
+  error: string | null;
+  disabled: boolean;
+  categories: string[];
+}) {
+  const hintId = `${idPrefix}-source-category-hint`;
+  return (
+    <>
+      <div className="ui-asset-field">
+        <TextInput
+          label="Link"
+          placeholder="https://www.microsoft.com/en-us/microsoft-fabric/blog/"
+          value={draft.url}
+          onChange={(e) => onChange({ ...draft, url: e.currentTarget.value })}
+          error={error}
+          disabled={disabled}
+          required
+          data-autofocus
+          inputMode="url"
+          autoComplete="off"
+          leftSection={<IconLink size={16} stroke={1.75} aria-hidden="true" />}
+        />
+      </div>
+      <div className="ui-asset-field">
+        <Select
+          label="Type"
+          data={LINK_TYPE_OPTIONS}
+          value={draft.type}
+          onChange={(v) => onChange({ ...draft, type: v ?? AUTO_TYPE })}
+          disabled={disabled}
+          allowDeselect={false}
+          rightSection={<IconSelector size={16} stroke={1.75} aria-hidden="true" />}
+        />
+      </div>
+      <div className="ui-asset-field">
+        <Autocomplete
+          label="Category"
+          placeholder="e.g. Microsoft Fabric"
+          data={categories}
+          value={draft.category}
+          onChange={(v) => onChange({ ...draft, category: v })}
+          disabled={disabled}
+          aria-describedby={hintId}
+        />
+        <p className="ui-field-hint" id={hintId}>
+          Pick a category already in the list or type a new one. Left empty, the link goes under “Uncategorized”.
+        </p>
+      </div>
+      <p className="ui-field-hint">
+        YouTube links can only be YouTube sources. LinkedIn pages are listed but never read automatically.
+      </p>
+    </>
   );
 }

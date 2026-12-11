@@ -1094,3 +1094,38 @@ export function uploadSource(token: string, industry: string, file: File): Promi
   form.append("industry", industry);
   return request<SourceImportResult>("/sources/upload", { method: "POST", body: form }, token);
 }
+
+/** Adds one link typed in by hand. No type: worked out from the link. No category: "Uncategorized". Marketing Head or Admin. */
+export function addSource(
+  token: string,
+  industry: string,
+  url: string,
+  sourceType: string | null,
+  category: string,
+): Promise<Source> {
+  return request<Source>(
+    "/sources",
+    { method: "POST", body: JSON.stringify({ industry, url, source_type: sourceType, category }) },
+    token,
+  );
+}
+
+/** Changes a source's link, type or category, with the same checks as adding one. Marketing Head or Admin. */
+export function updateSource(
+  token: string,
+  sourceId: number,
+  url: string,
+  sourceType: string | null,
+  category: string,
+): Promise<Source> {
+  return request<Source>(
+    `/sources/${sourceId}`,
+    { method: "PATCH", body: JSON.stringify({ url, source_type: sourceType, category }) },
+    token,
+  );
+}
+
+/** Removes a source so the agents stop reading it; topics and posts made from it stay. Marketing Head or Admin. */
+export function deleteSource(token: string, sourceId: number): Promise<{ id: number; deleted: boolean }> {
+  return request<{ id: number; deleted: boolean }>(`/sources/${sourceId}`, { method: "DELETE" }, token);
+}

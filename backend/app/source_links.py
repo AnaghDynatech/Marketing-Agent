@@ -95,6 +95,28 @@ def infer_source_type(url: str) -> tuple[str, bool]:
     return "blog", True
 
 
+SOURCE_TYPES = ("blog", "ebook", "video")
+
+
+def new_source_link(url: str, source_type: str | None = None, category: str | None = None) -> ExtractedLink:
+    """One link typed in by hand, checked. ValueError (a plain sentence for the user) if it can't be a source.
+    No type: worked out from the link. YouTube links are always the YouTube (video) type and only they can be;
+    whether the link is read automatically always follows the link (LinkedIn never is). No category: filed
+    under "Uncategorized" when saved."""
+    cleaned = clean_url(url)
+    if cleaned is None:
+        raise ValueError("Enter a full web address that starts with http:// or https://.")
+    if source_type is not None and source_type not in SOURCE_TYPES:
+        raise ValueError("Choose Blog, eBook or YouTube as the type.")
+    inferred, _ = infer_source_type(cleaned)
+    if source_type == "video" and inferred != "video":
+        raise ValueError("Only a YouTube link can be a YouTube source.")
+    if inferred == "video" and source_type not in (None, "video"):
+        raise ValueError("A YouTube link can only be a YouTube source.")
+    name = (category or "").strip()[:MAX_CATEGORY_LENGTH] or None
+    return ExtractedLink(url=cleaned, category=name, source_type=source_type or inferred)
+
+
 # ---- Readers ----------------------------------------------------------------------------------
 
 Cell = tuple[str, str | None]  # (text, hyperlink target)

@@ -83,6 +83,11 @@ export function reviewStagesFor(role: string | null | undefined): ("marketing" |
   return [];
 }
 
+/** Who may add and delete sources (the server enforces the same rule). Everyone signed in can see them. */
+export function canManageSources(role: string | null | undefined): boolean {
+  return role === "marketing_head" || role === "admin";
+}
+
 /** Review stage as people say it. */
 export const STAGE_LABELS: Record<string, string> = { marketing: "Marketing", director: "Director" };
 export const stageLabel = (stage: string | null | undefined) => (stage ? STAGE_LABELS[stage] ?? stage : "");
