@@ -10,6 +10,8 @@ Marketing team's rules):
 3. Scores may repeat: nothing is dropped because two topics have the same score; the top N by score are kept.
 4. Scope judge: after the topics are written, an LLM judge (scope_judge/judge.py) checks every topic against the
    scope again and drops the ones outside it. A few spare topics are asked for so the dropped ones can be replaced.
+5. Major and minor updates: the model labels every topic, seeing the topics of the last few days to tell new from
+   already known; the code keeps a major update for 7 days and a minor one for 14 (update_rules.py).
 
 Same database, same tables: the main source of each topic is stored in `topics.source_link` (what the Content
 Agent reads); the full source list, pillar and review flag come back with the run and go to its output file.
@@ -25,6 +27,7 @@ from scope_judge import judge as scope_judge
 from scope_judge.scope import EXCLUSIONS, NOT_SOLD, PILLARS, excluded_area, pillars_text
 
 from . import llm_client as base
+from . import update_rules
 from .llm_client import ResearchLLM
 from .models import Candidate
 
@@ -99,6 +102,8 @@ the same announcement and never invent a topic.
 
 {marketing}
 
+{update_rules}
+
 Writing rules:
 - Add no fact to the caption or brief that is not in the titles or summaries of \
 the items you list for that topic.
@@ -139,9 +144,13 @@ TOOL_SCHEMA = {
                         "pillar": {"type": "string", "enum": list(PILLARS)},
                         "borderline": {"type": "boolean"},
                         "borderline_reason": {"type": ["string", "null"]},
+                        "update_type": {"type": "string", "enum": list(update_rules.UPDATE_TYPES)},
+                        "update_reason": {"type": "string"},
+                        "update_unsure": {"type": "boolean"},
                     },
                     "required": ["item_ids", "primary_item_id", "topic_name", "caption", "short_brief", "score",
-                                 "pillar", "borderline", "borderline_reason"],
+                                 "pillar", "borderline", "borderline_reason", "update_type", "update_reason",
+                                 "update_unsure"],
                     "additionalProperties": False,
                 },
             }
@@ -169,8 +178,8 @@ def items_block(candidates: list[Candidate]) -> str:
 
 def check_topics(raw: list[Any], candidates: list[Candidate]) -> tuple[list[dict], list[str]]:
     """(usable topics, every broken rule). A topic with a structural problem (unknown or reused item,
-    main item not in its list, not 1-5 items, unknown pillar, excluded area in its title or brief, empty text) is
-    not usable. Text that is too long is still usable (it is trimmed), but is reported for the retry."""
+    main item not in its list, not 1-5 items, unknown pillar or update type, excluded area in its title or brief, empty
+    text) is not usable. Text that is too long is still usable (it is trimmed), but is reported for the retry."""
     problems: list[str] = []
     used: dict[int, str] = {}
     kept: list[dict] = []
@@ -205,6 +214,8 @@ def check_topics(raw: list[Any], candidates: list[Candidate]) -> tuple[list[dict
             errors.append(f"'{label}': primary_item_id must be one of its item_ids")
         if t.get("pillar") not in PILLARS:
             errors.append(f"'{label}': pillar must be one of: {', '.join(PILLARS)}")
+        if t.get("update_type") not in update_rules.UPDATE_TYPES:
+            errors.append(f"'{label}': update_type must be one of: {', '.join(update_rules.UPDATE_TYPES)}")
         hit = excluded_area(name, brief)
         if hit:
             errors.append(f"'{label}': '{hit[1]}' is an excluded area ({hit[0]})")
@@ -222,12 +233,18 @@ def check_topics(raw: list[Any], candidates: list[Candidate]) -> tuple[list[dict
             problems.append(f"short_brief of '{name}' is {len(brief.split())} words; the limit is {base.MAX_BRIEF_WORDS}")
         if base._BANNED_BRIEF_RE.search(brief):
             problems.append(f"short_brief of '{name}' uses a banned word (timely / high-impact)")
-        reason = str(t.get("borderline_reason") or "").strip()
+        # A person looks before content is made when the topic is borderline or its update type is unclear.
+        update_reason = " ".join(str(t.get("update_reason") or "").split()) or None
+        review = []
+        if t.get("borderline"):
+            review.append(str(t.get("borderline_reason") or "").strip() or "Borderline: fits more than one area")
+        if t.get("update_unsure") is True:
+            review.append(f"Major or minor update is unclear: {update_reason or 'the articles are too thin to tell'}")
         kept.append({
             "item_ids": [primary] + [i for i in clean if i != primary],  # main item first
             "topic_name": name, "caption": caption, "short_brief": brief, "score": score_of(t),
-            "pillar": t["pillar"], "needs_review": bool(t.get("borderline")),
-            "review_reason": (reason or "Borderline: fits more than one area") if t.get("borderline") else None,
+            "pillar": t["pillar"], "needs_review": bool(review), "review_reason": " ".join(review) or None,
+            "update_type": t["update_type"], "update_reason": update_reason,
         })
     openers = sum(1 for k in kept if base._REPEAT_OPENER_RE.match(k["caption"]))
     if openers > base.MAX_REPEAT_OPENERS:
@@ -243,15 +260,21 @@ def newest_first(items: list[Candidate]) -> list[Candidate]:
     return sorted(items, key=lambda c: c.published_at or oldest, reverse=True)  # stable, also when reversed
 
 
-def rank_topics(llm: ResearchLLM, industry: str, candidates: list[Candidate], topics_per_run: int) -> list[dict]:
+def rank_topics(llm: ResearchLLM, industry: str, candidates: list[Candidate], topics_per_run: int,
+                history: list[dict] | None = None, history_days: int = 15) -> list[dict]:
     """One model call (one retry if a rule was broken), then the code keeps only valid topics. Equal scores are
-    fine and never cause a retry. Returns topic dicts with their sources (not cut to N yet)."""
+    fine and never cause a retry. Returns topic dicts with their sources (not cut to N yet), each labelled a major or
+    minor update, with the day its first article came out (`_first_published`, for the update windows).
+    `history`: the topics made in the last `history_days` days, so the model can tell new from already known."""
     if not candidates:
         return []
     instructions = SYSTEM_PROMPT_IMPROVED.format(
-        today=base._today_ist(), industry=industry, n=topics_per_run, marketing=_marketing_rules_text()
+        today=base._today_ist(), industry=industry, n=topics_per_run, marketing=_marketing_rules_text(),
+        update_rules=update_rules.rules_text(history_days),
     )
     input_text = f"Industry: {industry}\nPick up to {topics_per_run} topics.\n\n{items_block(candidates)}"
+    if history is not None:
+        input_text += "\n\n" + update_rules.history_block(history, history_days)
     base.trace_prompt(instructions, input_text)
     kept: list[dict] = []
     note = ""
@@ -293,6 +316,9 @@ def rank_topics(llm: ResearchLLM, industry: str, candidates: list[Candidate], to
             "pillar": k["pillar"],
             "needs_review": k["needs_review"],
             "review_reason": k["review_reason"],
+            "update_type": k["update_type"],
+            "update_reason": k["update_reason"],
+            "_first_published": update_rules.first_published(c.published_at for c in items),
             "_support": len({c.origin_url for c in items}),
             "_order": order,
         })

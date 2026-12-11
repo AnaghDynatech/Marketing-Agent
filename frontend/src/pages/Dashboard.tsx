@@ -45,7 +45,7 @@ const VERSION_HINTS: Record<api.ResearchMode, string> = {
   classic:
     "Current version: one article per topic, from articles published in the last 15 days. Topics come from the blog sources; when they give too few, a web search fills the rest. Videos are on the Video Agent page.",
   improved:
-    "Improved version: each topic is built from all the articles about the same announcement, published in the last 15 days, and follows the Marketing team's rules. When the blog sources give too few topics, a web search fills the rest; a scope judge leaves out topics outside Dynatech's scope, and the top topics are kept by score, equal scores included. Videos are on the Video Agent page.",
+    "Improved version: each topic is built from all the articles about the same announcement and follows the Marketing team's rules. Every topic is a major update (counts for 7 days, with a small score boost) or a minor update (counts for 14 days). When the blog sources give too few topics, a web search fills the rest; a scope judge leaves out topics outside Dynatech's scope, and the top topics are kept by score, equal scores included. Videos are on the Video Agent page.",
 };
 
 type LoadState = "loading" | "ready" | "none" | "error";
@@ -262,6 +262,7 @@ export default function Dashboard() {
   const runMode: api.ResearchMode = result?.mode === "improved" ? "improved" : "classic";
   const excludedItems = result?.excluded_items ?? [];
   const judgedOut = result?.judged_out ?? [];
+  const outsideWindow = result?.outside_window ?? [];
   const runKey = result ? `${runMode}-${result.generated_at_utc}` : "none";
   const shownTopics = showAllTopics ? topics : topics.slice(0, VISIBLE_TOPICS);
   const warnings = result?.warnings ?? [];
@@ -456,6 +457,16 @@ export default function Dashboard() {
               }))}
             />
 
+            <ListNotice
+              key={`window-${runKey}`}
+              tone="info"
+              label={`${outsideWindow.length} ${outsideWindow.length === 1 ? "topic" : "topics"} left out as too old for their update window`}
+              items={outsideWindow.map((x, i) => ({
+                key: `${i}-${x.url}`,
+                content: <LeftOutLine title={x.title} url={x.url} reason={x.reason} />,
+              }))}
+            />
+
             {result.log_file && (
               <p className="ui-version-hint ui-run-log">
                 The full process log of this run is saved in <code>{result.log_file}</code>.
@@ -501,6 +512,8 @@ export default function Dashboard() {
                         link={t.source_link}
                         dateLabel="Today"
                         pillar={t.pillar}
+                        updateType={t.update_type}
+                        updateReason={t.update_reason}
                         reviewReason={t.needs_review ? (t.review_reason ?? "Borderline topic") : null}
                         sources={t.sources}
                       />

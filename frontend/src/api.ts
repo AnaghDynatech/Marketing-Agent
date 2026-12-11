@@ -144,6 +144,9 @@ export interface Topic {
   pillar?: string | null;
   needs_review?: boolean;
   review_reason?: string | null;
+  /** Improved version: the model's label (a major update counts for 7 days, a minor one for 14) and its reason. */
+  update_type?: "major" | "minor" | null;
+  update_reason?: string | null;
 }
 
 export interface SkippedSource {
@@ -171,6 +174,8 @@ export interface ResearchRunResult {
   excluded_items?: { title: string; url: string; source: string; reason: string }[];
   /** Improved version only: topics the scope judge left out as outside Dynatech's scope. */
   judged_out?: LeftOutItem[];
+  /** Improved version only: topics older than their update window (a major update older than 7 days). */
+  outside_window?: LeftOutItem[];
   /** The step-by-step process log of the run that returned this result (every run writes one). */
   log_file?: string | null;
 }

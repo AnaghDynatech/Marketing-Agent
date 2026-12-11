@@ -46,17 +46,20 @@ def split_marker(warnings: list[str] | None) -> tuple[list[str], str]:
 
 
 # The source(s) of every topic created by a research run (both versions) or added by hand, and for improved-version
-# topics their pillar / review flag, are kept in the existing audit_log table when the topic is created: one record
+# topics their pillar / review flag / major-or-minor update label, are kept in the existing audit_log table when the topic is created: one record
 # per topic, action "topic_sources", entity "topic" / the topic id.
 TOPIC_SOURCES_ACTION = "topic_sources"
+DETAIL_KEYS = ("sources", "pillar", "needs_review", "review_reason", "update_type", "update_reason")
 
 
 def _topic_details(t: Topic) -> dict:
-    return {"sources": t.sources, "pillar": t.pillar, "needs_review": t.needs_review, "review_reason": t.review_reason}
+    return {"sources": t.sources, "pillar": t.pillar, "needs_review": t.needs_review, "review_reason": t.review_reason,
+            "update_type": t.update_type, "update_reason": t.update_reason}
 
 
 def stored_topic_details(session, topic_ids: list[int]) -> dict[int, dict]:
-    """topic id -> {sources, pillar, needs_review, review_reason} for improved-version topics that have them."""
+    """topic id -> {sources, pillar, needs_review, review_reason, update_type, update_reason} for the topics that
+    have them (older records lack the newer keys)."""
     if not topic_ids:
         return {}
     rows = (
@@ -83,7 +86,7 @@ def details_from_output_file(run_row: ResearchRunRow, industry: str, topic_rows:
     for row in topic_rows:
         match = by_key.get((row.topic_name, row.source_link))
         if match and match.get("sources"):
-            out[row.id] = {k: match.get(k) for k in ("sources", "pillar", "needs_review", "review_reason")}
+            out[row.id] = {k: match.get(k) for k in DETAIL_KEYS}
     return out
 
 
@@ -128,6 +131,8 @@ def _row_to_result(run_row: ResearchRunRow, industry: str, details: dict[int, di
             pillar=details.get(t.id, {}).get("pillar"),
             needs_review=bool(details.get(t.id, {}).get("needs_review")),
             review_reason=details.get(t.id, {}).get("review_reason"),
+            update_type=details.get(t.id, {}).get("update_type"),
+            update_reason=details.get(t.id, {}).get("update_reason"),
         )
         for t in sorted(run_row.topics, key=lambda t: (t.rank is None, t.rank or 0))
     ]
@@ -227,6 +232,26 @@ def save_run(config: ResearchConfig, result: ResearchRunResult) -> None:
                         details=_topic_details(t),
                     )
                 )
+
+
+def recent_topic_history(industry: str, days: int, limit: int = 150) -> list[dict]:
+    """The research topics made for this industry in the last `days` days, newest first: {date, topic_name,
+    short_brief}. The improved version shows them to the model so it can tell a new update from one already known."""
+    since = datetime.now(tz=timezone.utc) - timedelta(days=days)
+    with get_session() as session:
+        industry_row = session.query(Industry).filter_by(name=industry).one_or_none()
+        if industry_row is None:
+            return []
+        rows = (
+            session.query(TopicRow.topic_name, TopicRow.short_brief, TopicRow.created_at)
+            .filter(TopicRow.industry_id == industry_row.id, TopicRow.research_run_id.isnot(None),
+                    TopicRow.created_at >= since)
+            .order_by(TopicRow.created_at.desc(), TopicRow.id.desc())
+            .limit(limit)
+            .all()
+        )
+        return [{"date": created.astimezone(IST).date().isoformat() if created else None, "topic_name": name,
+                 "short_brief": brief} for name, brief, created in rows]
 
 
 def get_previously_used_topic_links(industry: str) -> set[str]:

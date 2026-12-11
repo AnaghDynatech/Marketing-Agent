@@ -9,7 +9,7 @@ import contextlib
 import dataclasses
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -45,11 +45,13 @@ def item(src: Source, slug: str, title: str, hours: int = 1, summary: str = "A s
     return Candidate(title, f"{src.url}{slug}", "blog", src.category, src.url, NOW - timedelta(hours=hours), summary)
 
 
-def topic(ids, score, name=None, pillar="Data & BI", primary=None, borderline=False, reason=None, caption=None):
+def topic(ids, score, name=None, pillar="Data & BI", primary=None, borderline=False, reason=None, caption=None,
+          update="minor", update_reason="It adds to a feature that already exists.", unsure=False):
     return {"item_ids": ids, "primary_item_id": ids[0] if primary is None and ids else primary,
             "topic_name": name or f"Topic from items {ids}", "caption": caption or "A caption that fits. It says why.",
             "short_brief": "Why a company audience would care.", "score": score, "pillar": pillar,
-            "borderline": borderline, "borderline_reason": reason}
+            "borderline": borderline, "borderline_reason": reason, "update_type": update,
+            "update_reason": update_reason, "update_unsure": unsure}
 
 
 def response(topics):
@@ -194,9 +196,10 @@ def web_search_response(urls):
 
 
 def _run(mode, answers, sources, items_by_source, judge_out=(), judge_down=False, web=None, config=CONFIG,
-         used_before=frozenset(), web_down=False):
+         used_before=frozenset(), web_down=False, history=()):
     """One whole run with mocks. `web`: {url: the page read from it (a Candidate), or None if unreadable}, the
-    links the web search returns, in order (none by default). `web_down`: the web search can't be reached."""
+    links the web search returns, in order (none by default). `web_down`: the web search can't be reached.
+    `history`: the topics of the last days the improved version shows the model ({date, topic_name, short_brief})."""
     web = web or {}
     calls = SimpleNamespace(fetched=[], web_searches=[], saved=None, instructions=[], inputs=[], judged=[],
                             pages_read=[])
@@ -235,6 +238,7 @@ def _run(mode, answers, sources, items_by_source, judge_out=(), judge_down=False
         st.enter_context(patch.object(cache, "load_cached_run", lambda *a, **k: None))
         st.enter_context(patch.object(cache, "find_last_good_run", lambda *a, **k: None))
         st.enter_context(patch.object(cache, "get_previously_used_topic_links", lambda industry: set(used_before)))
+        st.enter_context(patch.object(cache, "recent_topic_history", lambda industry, days: list(history)))
         st.enter_context(patch.object(cache, "log_fetched_items", lambda *a: None))
         st.enter_context(patch.object(cache, "save_run", lambda config, result: setattr(calls, "saved", result)))
         st.enter_context(patch.object(pipeline, "engine", SimpleNamespace(connect=_no_db)))
@@ -409,7 +413,10 @@ def test_when_the_blogs_give_too_few_topics_a_web_search_fills_the_rest(mode):
 
     (search,) = calls.web_searches
     assert search["tools"] == [{"type": "web_search"}] and search["tool_choice"] == "required"
-    assert "published in the last 15 days, on or after 2026-11-23" in search["instructions"]
+    # the improved version reads the minor-update window, in whole IST days; the current version keeps 15 days
+    expected = ("published in the last 14 days, on or after 2026-11-24" if mode == "improved"
+                else "published in the last 15 days, on or after 2026-11-23")
+    assert expected in search["instructions"]
     assert "  - Fabric billing" in search["instructions"]  # it is told which topics the run already has
     assert "Dynatech" in search["instructions"] and "marketplace" in search["instructions"].lower()  # scope, exclusions
     assert sorted(calls.pages_read) == sorted([fresh.url, "https://news.example/old", "https://news.example/undated",
@@ -574,10 +581,12 @@ def test_an_improved_run_writes_every_step_to_its_own_process_log(_log_dir):
         "STEP 1  Read 2 blog sources, up to 5 newest articles each",
         "read  Microsoft Fabric (https://fabric.example/blog/): 2 articles, newest 2026-12-08",
         "read  Whole D365 (https://d365.example/blog/): 1 article",
-        "only articles from the last 15 days count; when the blogs give too few topics, a web search looks for the rest",
+        "only articles from the last 14 days count; when the blogs give too few topics, a web search looks for the rest",
+        "every topic is a major or minor update (a major update counts only from the last 7 days and gets +5 score; "
+        "a minor one from the last 14 days)",
         "3 articles fetched",
         "3 different articles (0 repeats removed).",
-        "3 articles are from the last 15 days.",
+        "3 articles are from the last 14 days.",
         "None of them was used for a topic before.",
         "Marketing rules, title check (free, before the model): 1 left out.",
         "OUT  Azure Cobalt 200 VMs (Microsoft Fabric): Hardware",
@@ -585,11 +594,18 @@ def test_an_improved_run_writes_every_step_to_its_own_process_log(_log_dir):
         "STEP 3  Topics: one model call writes up to 13 topics (10 + 3 spare",
         "Instructions to the model (the same for every call of this run; shown once)",
         "Marketing rules (from Dynatech's Marketing team)",
+        "Update type (Marketing rules): label every topic as a \"major\" or a \"minor\" update.",
+        "The model also labels every topic a major or minor update; to tell new from already known it sees 0 earlier "
+        "topics made in the last 15 days.",
         "Input to the model:",
+        "<history> Topics already made in the last 15 days",
         "title: Fabric billing update",
         "Model call 1",
         "Its raw answer (the submit_topics call, 2 topics)",
         "The answer passed the code checks: 2 usable topics.",
+        "Update windows: 0 major, 2 minor. A major update counts if its first article is from 2026-12-01 or later "
+        "(the last 7 days) and gets +5 score; a minor one from 2026-11-24 or later (the last 14 days).",
+        "MINOR  Fabric in Dynamics 365 reports (first article 2026-12-08): It adds to a feature that already exists.",
         "STEP 4  Scope judge: one model call checks all 2 topics",
         "Judge input: 2 LinkedIn topics (each built from articles)",
         "#0 OUT        Microsoft earnings call",
@@ -600,7 +616,7 @@ def test_an_improved_run_writes_every_step_to_its_own_process_log(_log_dir):
         "No usable page was found; the run keeps the blog topics.",
         "STEP 6  Final topics: the top 10 by score (equal scores are all kept; on equal scores blog topics come "
         "first, then more sources)",
-        "#1  score 80 | Data & BI | Fabric in Dynamics 365 reports",
+        "#1  score 80 | minor | Data & BI | Fabric in Dynamics 365 reports",
         "main 2026-12-08 | Whole D365 | Fabric in Dynamics 365 reports | https://d365.example/blog/b",
         "Saved to the database (research_runs and topics).",
         "=== Result: partial, 1 topic (fresh).",
@@ -701,7 +717,8 @@ class _FakeSession:
 def _improved_result(mode="improved"):
     t = SimpleNamespace(rank=1, topic_name="Fabric billing", caption="c", short_brief="b", source_type="blog",
                         source_link="https://fabric.example/blog/a", score=90, pillar="Data & BI", needs_review=False,
-                        review_reason=None,
+                        review_reason=None, update_type="major" if mode == "improved" else None,
+                        update_reason="It is now generally available." if mode == "improved" else None,
                         sources=[{"source": "Microsoft Fabric", "title": "Fabric billing", "url": "https://fabric.example/blog/a",
                                   "published": "2026-12-07", "is_primary": True},
                                  {"source": "Whole D365", "title": "Fabric in Dynamics 365 reports", "url": "https://d365.example/blog/b",
@@ -734,6 +751,7 @@ def test_every_topic_with_sources_gets_its_record_in_audit_log_when_saved(mode, 
         assert (a.action, a.entity_type, a.entity_id) == ("topic_sources", "topic", str(topics[0].id))
         expected = ["https://fabric.example/blog/a"] + (["https://d365.example/blog/b"] if mode == "improved" else [])
         assert [s["url"] for s in a.details["sources"]] == expected
+        assert a.details["update_type"] == ("major" if mode == "improved" else None)  # the label is kept with it
 
 
 def test_sources_of_older_improved_runs_are_read_from_the_run_output_file():
@@ -954,3 +972,108 @@ def test_a_step_outside_a_traced_run_sends_nothing(langsmith_on):
     with ls_tracing.step("Write topics") as span:
         span.end(topics=[])
     assert langsmith_on.spans == []
+
+
+# ======================================================== major and minor updates (Marketing team, improved version)
+
+from research_agent import update_rules  # noqa: E402
+
+
+def _labelled(name, kind, first, score=80):
+    return {"topic_name": name, "source_link": f"https://x.example/{name}", "score": score, "update_type": kind,
+            "_first_published": first}
+
+
+def test_a_major_update_counts_for_7_days_and_a_minor_one_for_14_by_its_first_article():
+    today = date(2026, 12, 11)
+    topics = [_labelled("major new", "major", date(2026, 12, 4)),   # 7 days back: the first day that counts
+              _labelled("major old", "major", date(2026, 12, 3)),   # 8 days: left out
+              _labelled("minor old", "minor", date(2026, 11, 27)),  # 14 days: still counts
+              _labelled("minor too old", "minor", date(2026, 11, 26))]
+    kept, left_out = update_rules.apply(topics, today, 7, 14, 5)
+    assert [t["topic_name"] for t in kept] == ["major new", "minor old"]
+    assert left_out == [
+        {"title": "major old", "url": "https://x.example/major old",
+         "reason": "Major update first published on 2026-12-03, older than 7 days (the window starts on 2026-12-04)."},
+        {"title": "minor too old", "url": "https://x.example/minor too old",
+         "reason": "Minor update first published on 2026-11-26, older than 14 days (the window starts on 2026-11-27)."}]
+
+
+def test_major_updates_get_the_score_boost_up_to_100_and_minor_ones_keep_their_score():
+    today = date(2026, 12, 11)
+    topics = [_labelled("a", "major", today, 80), _labelled("b", "major", today, 98), _labelled("c", "minor", today, 80)]
+    kept, _ = update_rules.apply(topics, today, 7, 14, 5)
+    assert [(t["score"], t.get("_model_score")) for t in kept] == [(85, 80), (100, 98), (80, None)]
+
+
+def test_the_windows_count_whole_days_in_india_time():
+    assert update_rules.window_start(date(2026, 12, 11), 7) == datetime(2026, 12, 4, tzinfo=update_rules.IST)
+    # 3 Dec 20:00 UTC is already 4 Dec in India; a date-only value (midnight UTC) stays on its own day
+    assert update_rules.first_published([datetime(2026, 12, 3, 20, 0, tzinfo=timezone.utc),
+                                         datetime(2026, 12, 9, tzinfo=timezone.utc), None]) == date(2026, 12, 4)
+    assert update_rules.first_published([None]) is None
+
+
+def test_an_article_from_the_first_day_of_the_14_day_window_still_reaches_the_model():
+    items = {FABRIC.url: [item(FABRIC, "edge", "OneLake shortcuts", 14 * 24),      # 24 Nov (IST): the first day
+                          item(FABRIC, "old", "Fabric news from last quarter", 15 * 24)]}  # 23 Nov: too old
+    _, calls = _run("improved", [[topic([0], 80)]], [FABRIC], items, config=dataclasses.replace(CONFIG, topics_per_run=1))
+    assert re.findall(r"title: (.*)", calls.inputs[0]) == ["OneLake shortcuts"]
+
+
+def test_a_topic_needs_an_update_type_and_an_unsure_label_asks_for_a_review():
+    bad = dict(topic([0], 80), update_type="huge")
+    kept, problems = improved.check_topics([bad, topic([3], 70, pillar="AI")], CANDS)
+    assert any("update_type must be one of: major, minor" in p for p in problems) and [k["item_ids"] for k in kept] == [[3]]
+    unsure = topic([0], 80, borderline=True, reason="Fabric and Dynamics 365 overlap.", update="major",
+                   update_reason="The summary is one line.", unsure=True)
+    (k,) = improved.check_topics([unsure], CANDS)[0]
+    assert k["update_type"] == "major" and k["needs_review"] is True
+    assert k["review_reason"] == ("Fabric and Dynamics 365 overlap. Major or minor update is unclear: "
+                                  "The summary is one line.")
+
+
+def test_the_model_gets_the_rulebook_and_the_recent_topics_and_the_topic_keeps_its_first_article_day():
+    older = item(FABRIC, "preview", "Fabric billing preview", hours=72)  # 5 Dec
+    newer = item(D365, "ga", "Fabric billing now generally available", hours=2)  # 8 Dec
+    history = [{"date": "2026-12-01", "topic_name": "Fabric billing in preview", "short_brief": "A  new\nbilling model."}]
+    with patch("research_agent.llm_client.OpenAI") as client:
+        create = client.return_value.responses.create
+        create.side_effect = [response([topic([0, 1], 85, update="major", update_reason="Now generally available.")])]
+        (t,) = improved.rank_topics(ResearchLLM(AZURE), "IT", [older, newer], 10, history, 15)
+    sent = create.call_args.kwargs
+    assert "label every topic as a \"major\" or a \"minor\" update" in sent["instructions"]
+    assert "topics already made in the last 15 days" in sent["instructions"]
+    assert "Dynamics 365 Sales introduces an agent" in sent["instructions"]  # an example from the rulebook
+    assert "<history> Topics already made in the last 15 days" in sent["input"]
+    assert "- 2026-12-01 | Fabric billing in preview | A new billing model." in sent["input"]
+    assert (t["update_type"], t["update_reason"]) == ("major", "Now generally available.")
+    assert t["_first_published"] == date(2026, 12, 5)  # the earliest article: when the news came out
+    assert "_first_published" not in improved.public_fields(t)
+
+
+def test_an_old_major_update_is_left_out_and_a_fresh_one_gets_the_boost():
+    items = {FABRIC.url: [item(FABRIC, "new", "Fabric data agents", 24),           # 7 Dec
+                          item(FABRIC, "old", "Fabric SQL databases", 9 * 24),     # 29 Nov: 9 days old
+                          item(FABRIC, "small", "Fabric adds 3 connectors", 2)]}
+    # the model sees the articles newest first: 0 = connectors, 1 = data agents, 2 = SQL databases
+    answer = [topic([1], 80, name="Fabric data agents", update="major"),
+              topic([2], 90, name="Fabric SQL databases", update="major"),
+              topic([0], 82, name="Fabric adds 3 connectors")]
+    result, _ = _run("improved", [answer], [FABRIC], items, config=dataclasses.replace(CONFIG, topics_per_run=2))
+    assert [(t.topic_name, t.score, t.update_type) for t in result.topics] == [
+        ("Fabric data agents", 85, "major"), ("Fabric adds 3 connectors", 82, "minor")]  # 80 + 5 ranks above 82
+    assert result.outside_window == [{
+        "title": "Fabric SQL databases", "url": f"{FABRIC.url}old",
+        "reason": "Major update first published on 2026-11-29, older than 7 days (the window starts on 2026-12-01)."}]
+
+
+def test_a_saved_topic_comes_back_with_its_update_label():
+    row = SimpleNamespace(id=7, rank=1, topic_name="Fabric data agents", caption="c", short_brief="b",
+                          source_type="blog", source_link="https://fabric.example/blog/a", score=85)
+    run = SimpleNamespace(topics=[row], finished_at=NOW, started_at=NOW, warnings=[cache.IMPROVED_RUN_MARKER],
+                          ist_date=date(2026, 12, 8), status="ok", candidate_count=3, skipped_sources=[],
+                          used_web_search=False, topics_per_run=1)
+    details = {7: {"sources": [], "pillar": "Data & BI", "update_type": "major", "update_reason": "A new capability."}}
+    (t,) = cache._row_to_result(run, "IT", details).topics
+    assert (t.update_type, t.update_reason) == ("major", "A new capability.")

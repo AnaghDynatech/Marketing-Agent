@@ -41,6 +41,15 @@ class ResearchConfig:
     # sources give fewer topics than asked for, a web search looks for the missing ones.
     max_article_age_days: int = 15
     web_fill: bool = True
+    # Improved version only (Marketing team): every topic is a major or a minor update, labelled by the model. A
+    # major update counts only if its first article is from the last `major_window_days` days, a minor one from the
+    # last `minor_window_days` days, both counted back in whole days (IST) from the day of the run. Major updates get
+    # `major_score_boost` extra points. The model sees the topics of the last `topic_history_days` days, so it can
+    # tell something new from something already known.
+    major_window_days: int = 7
+    minor_window_days: int = 14
+    major_score_boost: int = 5
+    topic_history_days: int = 15
 
 
 def load_config() -> ResearchConfig:
@@ -61,4 +70,8 @@ def load_config() -> ResearchConfig:
         azure=azure,
         max_article_age_days=int(os.getenv("RESEARCH_MAX_ARTICLE_AGE_DAYS", "15")),
         web_fill=os.getenv("RESEARCH_WEB_FILL", "1").strip().lower() not in ("0", "false", "no", "off"),
+        major_window_days=int(os.getenv("RESEARCH_MAJOR_WINDOW_DAYS", "7")),
+        minor_window_days=int(os.getenv("RESEARCH_MINOR_WINDOW_DAYS", "14")),
+        major_score_boost=int(os.getenv("RESEARCH_MAJOR_SCORE_BOOST", "5")),
+        topic_history_days=int(os.getenv("RESEARCH_TOPIC_HISTORY_DAYS", "15")),
     )

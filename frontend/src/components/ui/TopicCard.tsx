@@ -5,9 +5,16 @@ import { ScoreMeter } from "./ScoreMeter";
 import { ExternalLink } from "./ExternalLink";
 import { sourceTypeInfo } from "../../lib/sourceType";
 
+const UPDATE_LABELS = { major: "Major update", minor: "Minor update" } as const;
+const UPDATE_HINTS = {
+  major: "Something customers could not do before, or must plan for. Counts for 7 days.",
+  minor: "An improvement to something that already exists. Counts for 14 days.",
+} as const;
+
 // One researched topic: rank, source kind, score, title (2 lines), caption (3 lines),
-// "Open source" link and a date label in the footer. An improved-version topic can also show its pillar, a
-// "Needs review" chip (reason on hover) and the articles it is built from.
+// "Open source" link and a date label in the footer. An improved-version topic can also show its pillar, whether it
+// is a major or minor update (the model's reason on hover), a "Needs review" chip (reason on hover) and the articles
+// it is built from.
 export function TopicCard({
   rank,
   sourceType,
@@ -17,6 +24,8 @@ export function TopicCard({
   link,
   dateLabel,
   pillar,
+  updateType,
+  updateReason,
   reviewReason,
   sources,
 }: {
@@ -28,6 +37,9 @@ export function TopicCard({
   link?: string | null;
   dateLabel?: string;
   pillar?: string | null;
+  /** Improved version: a major or a minor update, with the model's one-line reason. */
+  updateType?: "major" | "minor" | null;
+  updateReason?: string | null;
   /** Set when the topic is borderline and needs a person's review. */
   reviewReason?: string | null;
   sources?: { source: string; title: string; url: string; is_primary: boolean }[];
@@ -45,9 +57,16 @@ export function TopicCard({
         <Chip icon={<SourceIcon size={14} stroke={1.75} aria-hidden="true" />}>{source.label}</Chip>
         <ScoreMeter score={score} />
       </div>
-      {(pillar || reviewReason) && (
+      {(pillar || updateType || reviewReason) && (
         <div className="ui-topic-card-flags">
           {pillar && <Chip>{pillar}</Chip>}
+          {updateType && (
+            <Tooltip label={updateReason || UPDATE_HINTS[updateType]} multiline w={300} withinPortal>
+              <span tabIndex={0} className="ui-topic-card-flag">
+                <Chip>{UPDATE_LABELS[updateType]}</Chip>
+              </span>
+            </Tooltip>
+          )}
           {reviewReason && (
             <Tooltip label={reviewReason} multiline w={300} withinPortal>
               <span tabIndex={0} className="ui-topic-card-flag">

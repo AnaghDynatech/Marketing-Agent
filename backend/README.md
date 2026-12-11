@@ -42,10 +42,27 @@ be added later by inserting rows into the `sources`/`industries` tables.
   1. *Topic generation* (Research Agent) reads the **blog sources first**, in
      both versions (current and improved). YouTube and eBook sources never
      become topics. Marketing's rules for every run:
-     - **Maximum article age: 15 days.** Only articles published in the last
-       `RESEARCH_MAX_ARTICLE_AGE_DAYS` days (default 15) can become topics;
-       older articles and articles with no date are left out (the process
-       log names them).
+     - **Maximum article age: 15 days (current version).** Only articles
+       published in the last `RESEARCH_MAX_ARTICLE_AGE_DAYS` days (default
+       15) can become topics; older articles and articles with no date are
+       left out (the process log names them).
+     - **Major and minor updates (improved version).** The model that writes
+       the topics labels each one a *major* update (customers can do something
+       they could not do before, or must act or plan: general availability,
+       licensing, end of support) or a *minor* one (the same thing, better or
+       with more options), with a one-line reason, following Marketing's
+       rulebook and examples (`research_agent/update_rules.py`). To tell new
+       from already known it also sees the topics made in the last
+       `RESEARCH_TOPIC_HISTORY_DAYS` days (default 15). The code then keeps a
+       major update only if its **first** article is from the last
+       `RESEARCH_MAJOR_WINDOW_DAYS` days (default 7) and a minor one from the
+       last `RESEARCH_MINOR_WINDOW_DAYS` days (default 14), counted back in
+       whole days (IST) from the day of the run; articles older than the
+       minor window never reach the model. Major updates get
+       `RESEARCH_MAJOR_SCORE_BOOST` extra points (default 5, at most 100). A
+       topic the model is unsure about is flagged "Needs review". Topics
+       left out by the windows are listed on the Research page and in the
+       log. The label is saved with the topic's details in `audit_log`.
      - **Web search fills the gap.** If the blogs give fewer good topics than
        asked for, the agent searches the web (Foundry's hosted `web_search`
        tool) for recent pages and news inside Dynatech's scope, then makes
