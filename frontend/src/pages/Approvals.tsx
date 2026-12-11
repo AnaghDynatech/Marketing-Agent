@@ -291,6 +291,7 @@ export default function Approvals() {
             {updatedAt ? `Updated ${formatTime(updatedAt, { seconds: true })}` : "Not loaded yet"}
           </FreshnessIndicator>
         }
+        refresh={{ label: "Refresh reviews", onClick: reload, loading }}
       />
       <PageBody>
         <TableCard

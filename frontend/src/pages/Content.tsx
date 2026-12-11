@@ -502,6 +502,7 @@ export default function Content() {
         eyebrow="Create"
         title="Content"
         description="Posts drafted by the Content Agent. Open one to review its versions and request one or more for approval."
+        refresh={{ label: "Refresh posts", onClick: refresh, loading }}
         actions={viewSwitch}
       />
       <PageBody>

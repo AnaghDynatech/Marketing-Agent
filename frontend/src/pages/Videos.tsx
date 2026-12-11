@@ -88,6 +88,7 @@ export default function Videos() {
   // Which query the current `data` / `loadError` answer; `loading` is derived from it.
   const [answered, setAnswered] = useState<{ key: string; error: string | null } | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [refreshing, setRefreshing] = useState(false); // the header's Refresh button was used and its load is running
 
   const [count, setCount] = useState(String(api.DEFAULT_VIDEOS_PER_RUN));
   const [running, setRunning] = useState(false);
@@ -111,11 +112,13 @@ export default function Videos() {
         if (cancelled) return;
         setData(res);
         setAnswered({ key: queryKey, error: null });
+        setRefreshing(false);
       })
       .catch((err) => {
         if (cancelled) return;
         const message = err instanceof ApiError ? err.message : "Failed to load videos.";
         setAnswered({ key: queryKey, error: message });
+        setRefreshing(false);
         notify.error({ title: "Could not load videos", message });
       });
     return () => {
@@ -144,6 +147,7 @@ export default function Videos() {
     setPage(1);
   }
   function reload() {
+    setRefreshing(true);
     setReloadKey((k) => k + 1);
   }
 
@@ -292,6 +296,7 @@ export default function Videos() {
         eyebrow="Create"
         title="Video Agent"
         description="Keeps the newest YouTube videos and Shorts from your YouTube sources that are 3 minutes or shorter and inside Dynatech's scope. A scope judge reads what each video says (its subtitles) and its YouTube description, and leaves out the rest."
+        refresh={{ label: "Refresh videos", onClick: reload, loading: refreshing }}
         actions={
           <div className="ui-video-run-controls">
             <Select

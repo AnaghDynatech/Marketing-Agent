@@ -354,6 +354,7 @@ export default function Approved() {
             {updatedAt ? `Updated ${formatTime(updatedAt, { seconds: true })}` : "Not loaded yet"}
           </FreshnessIndicator>
         }
+        refresh={{ label: "Refresh approved posts", onClick: reload, loading }}
       />
       <PageBody>
         <SectionCard

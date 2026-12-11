@@ -135,6 +135,12 @@ export default function Assets() {
     };
   }, []);
 
+  // Reloads the asset list only (a failed reload keeps the assets shown and says so in a toast).
+  function refresh() {
+    setLoading(true);
+    fetchAssets().then(applyLoaded);
+  }
+
   const finalType = assetType === "other" ? customType.trim() : assetType;
   const liveKey = JSON.stringify([name.trim(), finalType, description.trim()]);
   const [debounced] = useDebouncedValue({ name: name.trim(), type: finalType, description: description.trim() }, 450);
@@ -266,6 +272,8 @@ export default function Assets() {
   }
 
   const all = useMemo(() => assets ?? [], [assets]);
+  // Skeletons only before the first load; a Refresh keeps the assets on screen while they reload.
+  const showSkeleton = loading && assets === null;
   const typeCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const a of all) counts.set(a.asset_type, (counts.get(a.asset_type) ?? 0) + 1);
@@ -296,7 +304,7 @@ export default function Assets() {
   const hasFilters = typeFilter !== "all" || q !== "";
 
   let library;
-  if (loading) {
+  if (showSkeleton) {
     library = (
       <div className="ui-asset-grid" aria-busy="true">
         {Array.from({ length: 3 }).map((_, i) => (
@@ -369,6 +377,7 @@ export default function Assets() {
         eyebrow="Library"
         title="Brand assets"
         description="Logos, badges, icons and fonts the Visual Agent may place. Files are used exactly as uploaded — never redrawn."
+        refresh={{ label: "Refresh assets", onClick: refresh, loading }}
       />
       <PageBody>
         <div className="ui-assets-layout">
@@ -542,12 +551,12 @@ export default function Assets() {
 
           <SectionCard
             title="Library"
-            count={loading ? undefined : all.length}
+            count={showSkeleton ? undefined : all.length}
             caption="Assets marked Auto-placement can be added to images by the Visual Agent."
             busy={loading}
             actions={<SearchField value={query} onChange={setQuery} placeholder="Search assets" />}
           >
-            {!loading && all.length > 0 && (
+            {!showSkeleton && all.length > 0 && (
               <div className="ui-assets-filters">
                 <ChoiceBar
                   variant="pills"

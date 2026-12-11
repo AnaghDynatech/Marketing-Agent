@@ -96,6 +96,7 @@ export default function Topics() {
   // Which query the current `data` / `loadError` answer; `loading` is derived from it.
   const [answered, setAnswered] = useState<{ key: string; error: string | null } | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [refreshing, setRefreshing] = useState(false); // the header's Refresh button was used and its load is running
   const [sourceTypeOptions, setSourceTypeOptions] = useState<string[]>([]);
 
   const [selectedTopic, setSelectedTopic] = useState<api.TopicListItem | null>(null);
@@ -128,11 +129,13 @@ export default function Topics() {
         if (cancelled) return;
         setData(res);
         setAnswered({ key: queryKey, error: null });
+        setRefreshing(false);
       })
       .catch((err) => {
         if (cancelled) return;
         const message = err instanceof ApiError ? err.message : "Failed to load topics.";
         setAnswered({ key: queryKey, error: message });
+        setRefreshing(false);
         notify.error({ title: "Could not load topics", message });
       });
     return () => {
@@ -140,8 +143,8 @@ export default function Topics() {
     };
   }, [industry, sourceType, origin, debouncedSearch, dateFrom, dateTo, page, reloadKey, queryKey]);
 
-  // Pull the full, unfiltered set once to populate the "source" dropdown
-  // with whatever values actually exist, instead of a hardcoded guess.
+  // Pull the full, unfiltered set to populate the "source" dropdown with whatever values actually
+  // exist, instead of a hardcoded guess (again on Refresh, so new kinds of topics show up).
   useEffect(() => {
     api
       .listTopics({ industry: industry || undefined, limit: 500 })
@@ -150,7 +153,7 @@ export default function Topics() {
         setSourceTypeOptions(unique);
       })
       .catch(() => setSourceTypeOptions([]));
-  }, [industry]);
+  }, [industry, reloadKey]);
 
   const total = data?.total ?? 0;
   const items = data?.items ?? [];
@@ -210,6 +213,7 @@ export default function Topics() {
     setPage(1);
   }
   function refresh() {
+    setRefreshing(true);
     setReloadKey((k) => k + 1);
   }
 
@@ -520,6 +524,7 @@ export default function Topics() {
         eyebrow="Create"
         title="Topics"
         description="Every topic the Research Agent generated, plus the ones you added. Select topics to send them to the Content Agent."
+        refresh={{ label: "Refresh topics", onClick: refresh, loading: refreshing }}
       />
       <PageBody>
         <TableCard

@@ -1,17 +1,19 @@
 import { useEffect, useState } from "react";
-import { Title, Text, Paper, Stack, Table, Select, Skeleton } from "@mantine/core";
+import { Title, Text, Paper, Stack, Table, Select, Skeleton, Group } from "@mantine/core";
 import { notify } from "../lib/notify";
 import { IconUsers } from "@tabler/icons-react";
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
 import { ApiError } from "../api";
 import { EmptyState } from "../components/EmptyState";
+import { RefreshButton } from "../components/ui/RefreshButton";
 import { ROLE_OPTIONS } from "../lib/status";
 
 export default function Admin() {
   const { token } = useAuth();
   const [users, setUsers] = useState<api.User[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false); // skeletons only before the first load; Refresh keeps the table
   const [savingId, setSavingId] = useState<number | null>(null);
 
   async function refresh() {
@@ -20,6 +22,7 @@ export default function Admin() {
     try {
       const list = await api.listUsers(token);
       setUsers(list);
+      setLoaded(true);
     } catch (err) {
       notify.error({
         title: "Could not load users",
@@ -56,16 +59,19 @@ export default function Admin() {
 
   return (
     <Stack gap="lg" maw={1200} mx="auto">
-      <div>
-        <Title order={2}>Security Roles</Title>
-        <Text c="dimmed" size="sm">
-          Assign who can submit for approval (User), review and approve/reject (Marketing Head), or
-          also manage roles (Admin).
-        </Text>
-      </div>
+      <Group justify="space-between" align="flex-start" wrap="nowrap">
+        <div>
+          <Title order={2}>Security Roles</Title>
+          <Text c="dimmed" size="sm">
+            Assign who can submit for approval (User), review and approve/reject (Marketing Head), or
+            also manage roles (Admin).
+          </Text>
+        </div>
+        <RefreshButton label="Refresh users" onClick={refresh} loading={loading} />
+      </Group>
 
       <Paper withBorder radius="md" p="lg">
-        {loading ? (
+        {loading && !loaded ? (
           <Stack>
             <Skeleton height={28} />
             <Skeleton height={28} />

@@ -71,6 +71,7 @@ export default function ContentPostDetail() {
     null,
   );
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [liveMessage, setLiveMessage] = useState("");
 
   const [device, setDevice] = useState<"desktop" | "mobile">("desktop");
@@ -84,36 +85,40 @@ export default function ContentPostDetail() {
   const cardRefs = useRef<Record<number, HTMLElement | null>>({});
   const foldChars = device === "desktop" ? config.fold_desktop_chars : config.fold_mobile_chars;
 
-  function load(silent = false) {
+  // "open": skeletons until it lands; "poll": quiet, every 20 s; "refresh": the header button, keeps the
+  // versions on screen while it reloads and says so if it fails.
+  function load(mode: "open" | "poll" | "refresh" = "open") {
     if (!postId) return;
-    if (!silent) setLoading(true);
+    if (mode === "open") setLoading(true);
+    if (mode === "refresh") setRefreshing(true);
     api
       .getContentPost(Number(postId))
       .then((post) => {
         setDetail(post);
         setUpdatedAt(new Date());
         setActiveTab((prev) => prev ?? post.platforms[0]?.platform ?? null);
-        if (!silent) {
+        if (mode !== "poll") {
           const count = post.platforms[0]?.versions.length ?? 0;
           setLiveMessage(`Loaded ${count} version${count === 1 ? "" : "s"} for review.`);
         }
       })
       .catch((err) => {
-        if (!silent) {
+        if (mode !== "poll") {
           notify.error({
-            title: "Could not open post",
+            title: mode === "refresh" ? "Could not refresh this post" : "Could not open post",
             message: err instanceof ApiError ? err.message : "Failed to load this post.",
           });
         }
       })
       .finally(() => {
-        if (!silent) setLoading(false);
+        if (mode === "open") setLoading(false);
+        if (mode === "refresh") setRefreshing(false);
       });
   }
 
   useEffect(() => {
     load();
-    const interval = setInterval(() => load(true), 20_000);
+    const interval = setInterval(() => load("poll"), 20_000);
     api.getContentConfig().then(setConfig).catch(() => setConfig(FALLBACK_CONFIG));
     return () => clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -567,6 +572,7 @@ export default function ContentPostDetail() {
             <FreshnessIndicator state="fresh">Updated {formatTime(updatedAt, { seconds: true })}</FreshnessIndicator>
           ) : undefined
         }
+        refresh={{ label: "Refresh this post", onClick: () => load("refresh"), loading: refreshing || loading }}
       />
 
       <PageBody>{body}</PageBody>

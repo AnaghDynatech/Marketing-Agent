@@ -69,13 +69,31 @@ be added later by inserting rows into the `sources`/`industries` tables.
        topics from them the same way (`research_agent/web_fill.py`). Only the
        links the search really returned are used; the code reads each page
        itself (`fetchers/web_page.py`, the Content Agent's safe download:
-       public sites only, HTML only, 1.5 MB, 10 s) for its real title,
-       summary and published date, and drops pages with no date or older
-       than the age limit. Web topics have `source_type="web_news"` (shown
+       public sites only, HTML only, 1.5 MB; it waits up to 25 s, since
+       Tech Community pages are slow) for its real title, summary and
+       published date, and drops pages with no date or older than the age
+       limit. Pages on Microsoft Learn and docs.microsoft.com (documentation,
+       not news) and on community.fabric.microsoft.com (it refuses automated
+       readers) are never used (`SKIPPED_SITES`); the search is told so, and
+       the code skips them too. Web topics have `source_type="web_news"` (shown
        as "Web search"), go through the same checks (the scope judge in the
        improved version) and come after blog topics with the same score. If
        the web search finds too few as well, the run is `partial` with a
        warning. Switch it off with `RESEARCH_WEB_FILL=0`.
+     - **How a blog source is read** (`research_agent/fetchers/blog_fetcher.py`).
+       Its RSS feed first: the newest `RESEARCH_CANDIDATES_PER_SOURCE` entries
+       (default 5), each with the feed's own title, link, date and summary. An
+       entry the feed gives no date or summary gets them from its article
+       page's metadata (`article:published_time`, `datePublished`, the
+       description), else the date from its link (`/2026/12/10/`). With no
+       feed, the links on the source's page that may be articles are opened
+       (menus, header, footer, other sites and the page itself are skipped;
+       links with a date or inside an `<article>` come first) and only those
+       whose page or link has a publish date are kept, newest first. Pages
+       with no date (product or pricing pages) are dropped, and a source that
+       gives no dated article at all is listed as skipped with that reason.
+       Article pages are read with the same safe download as the web search,
+       four at a time per source.
      - **Broken sources stay.** A blog source that fails (for example HTTP
        404) is only listed as skipped in the run's warnings and the log; it
        is not removed or disabled, so Marketing can decide what to do with it.

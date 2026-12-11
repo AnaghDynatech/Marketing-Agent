@@ -1,9 +1,10 @@
 """Web search fill (Marketing team's suggestion): when the blog sources give fewer topics than asked for, the agent
 looks for the missing ones on the web (news and articles).
 
-1. One model call with the hosted web_search tool, told what Dynatech sells and the 15-day age limit. Only the
-   links the search really returned (its URL citations) are kept, never a link the model writes in its own words.
-2. The code reads every page itself (fetchers/web_page.py) for its real title, summary and publish date.
+1. One model call with the hosted web_search tool, told what Dynatech sells and the age limit. Only the links the
+   search really returned (its URL citations) are kept, never a link the model writes in its own words.
+2. The code reads every page itself (fetchers/web_page.py) for its real title, summary and publish date. Pages on
+   SKIPPED_SITES are never used (documentation is not news; one site refuses automated readers).
 3. The pipeline then treats the pages like blog articles: the age rule (no date or too old: left out), the
    used-before filter, the version's own topic writer, and in the improved version the Marketing title check and
    the scope judge.
@@ -13,6 +14,7 @@ from __future__ import annotations
 import concurrent.futures
 import time
 from datetime import date
+from urllib.parse import urlparse
 
 from scope_judge.scope import EXCLUSIONS, NOT_SOLD, pillars_text
 
@@ -25,6 +27,16 @@ from .models import Candidate
 MAX_PAGES = 20  # pages read per run at most
 MAX_ASKED = 15  # items the search is asked for at most
 
+# Sites whose pages are never used (the site and its subdomains), with the reason. The search is told to avoid them,
+# and the code skips them before and after reading a page (a docs.microsoft.com link redirects to Learn).
+_DOCUMENTATION = "pages are documentation, not news (their date is when the page was last edited)"
+SKIPPED_SITES: dict[str, str] = {
+    "learn.microsoft.com": _DOCUMENTATION,
+    "docs.microsoft.com": _DOCUMENTATION,
+    "community.fabric.microsoft.com": "refuses automated readers (HTTP 403); Fabric news comes from the Fabric "
+                                      "blog's feed instead",
+}
+
 SEARCH_PROMPT = """You are the Research Agent of a B2B marketing system for Dynatech, a Microsoft partner that \
 sells implementation and consulting services. Today is {today} (IST). The company's blog sources did not give \
 enough topics for the industry "{industry}", so use the web_search tool to find recent news and articles for this \
@@ -35,10 +47,11 @@ Find about {n} different news items or articles that:
 - are mainly about one of these Microsoft products (Dynatech's product pillars):
 {pillars}
 - are not about: {never}. {not_sold}
-- come from official Microsoft sites (product blogs, Tech Community, Learn, Microsoft news) or well-known \
+- come from official Microsoft blogs and news (product blogs, Tech Community, Microsoft news) or well-known \
 technology news sites;
-- are each one article or announcement page with its own publish date: not a blog's home, category, tag or \
-search page, and not a product or pricing page;
+- are each one news article or announcement with its own publish date: not documentation, reference, SDK, \
+training or release-notes pages, not a blog's home, category, tag or search page, and not a product or pricing page;
+- are not on these sites, whose pages are never used: {skipped_sites};
 - are not about the same announcement as these topics we already have:
 {covered}
 
@@ -58,8 +71,18 @@ def search_prompt(industry: str, needed: int, covered: list[str], max_age_days: 
     return SEARCH_PROMPT.format(
         today=base._today_ist(), industry=industry, n=asked_count(needed), days=max_age_days,
         cutoff=cutoff.isoformat(), pillars=pillars_text(), never=never, not_sold=NOT_SOLD,
+        skipped_sites=", ".join(SKIPPED_SITES),
         covered="\n".join(f"  - {name}" for name in covered) or "  (none)",
     )
+
+
+def skip_reason(url: str) -> str | None:
+    """Why a page is never used (its site is on SKIPPED_SITES), or None."""
+    host = (urlparse(url).hostname or "").lower()
+    for site, reason in SKIPPED_SITES.items():
+        if host == site or host.endswith("." + site):
+            return f"{site} {reason}"
+    return None
 
 
 def search(llm: ResearchLLM, industry: str, needed: int, covered: list[str], max_age_days: int,
@@ -86,19 +109,27 @@ def search(llm: ResearchLLM, industry: str, needed: int, covered: list[str], max
 
 
 def read_pages(found: list[tuple[str, str]]) -> list[Candidate]:
-    """Reads the pages in parallel; returns the readable ones, in the search's order."""
-    if not found:
-        return []
+    """Reads the pages in parallel; returns the readable ones, in the search's order. A page on SKIPPED_SITES is
+    never downloaded, and is dropped if a redirect led there."""
+    skipped = {url: skip_reason(url) for _, url in found}
+    to_read = [(i, title, url) for i, (title, url) in enumerate(found) if not skipped[url]]
     done: dict[int, Candidate | None] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(found))) as pool:
-        futures = {pool.submit(read_page, url, title): i for i, (title, url) in enumerate(found)}
-        for future in concurrent.futures.as_completed(futures):
-            done[futures[future]] = future.result()
+    if to_read:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(to_read))) as pool:
+            futures = {pool.submit(read_page, url, title): i for i, title, url in to_read}
+            for future in concurrent.futures.as_completed(futures):
+                done[futures[future]] = future.result()
     pages = []
     for i, (title, url) in enumerate(found):
+        if skipped[url]:
+            trace.log("    SKIP  %s: %s", url, skipped[url])
+            continue
         page = done[i]
         if page is None:
             trace.log("    SKIP  %s: the page could not be read", url)
+            continue
+        if skip_reason(page.url):
+            trace.log("    SKIP  %s: led to %s, %s", url, page.url, skip_reason(page.url))
             continue
         trace.log("    read  %s | %s | %s", page.published_at.date().isoformat() if page.published_at else "no date",
                   page.title, page.url)

@@ -90,6 +90,7 @@ export default function Dashboard() {
   const [ownTopics, setOwnTopics] = useState<api.OwnTopic[]>([]);
   const [ownState, setOwnState] = useState<LoadState>("loading");
   const [ownQuery, setOwnQuery] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
 
   const [topicName, setTopicName] = useState("");
   const [caption, setCaption] = useState("");
@@ -148,6 +149,28 @@ export default function Dashboard() {
   function retryOwnTopics() {
     setOwnState("loading");
     loadOwnTopics();
+  }
+
+  // The header's Refresh: reads today's saved run and your own topics again. It never runs the Research Agent
+  // (that is "Generate topics"). What is on screen stays until the new data lands; if a reload fails, the old
+  // data stays and a toast says so (a part that had nothing to show yet shows its error instead).
+  function refreshPage() {
+    const requestId = ++runRequest.current;
+    const hadRun = runState === "ready";
+    const hadOwnTopics = ownState === "ready";
+    setRefreshing(true);
+    Promise.all([fetchTodaysRun(industry, mode), fetchOwnTopics(industry)])
+      .then(([run, own]) => {
+        if (run.state !== "error" || !hadRun) applyRun(requestId, run);
+        if (own.state !== "error" || !hadOwnTopics) applyOwnTopics(own);
+        if (run.state === "error" || own.state === "error") {
+          notify.error({
+            title: "Could not refresh this page",
+            message: "Today's run or your topics couldn't be loaded. What was shown before is still on screen; try again in a moment.",
+          });
+        }
+      })
+      .finally(() => setRefreshing(false));
   }
 
   // Fires the request and leaves it running in the background - the page
@@ -287,6 +310,7 @@ export default function Dashboard() {
         title="Research Agent"
         description="Find trending, source-grounded topics, or add your own."
         meta={freshness}
+        refresh={{ label: "Refresh today's run and your topics", onClick: refreshPage, loading: refreshing }}
       />
 
       <PageBody>

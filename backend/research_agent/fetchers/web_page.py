@@ -1,8 +1,9 @@
 """Reads one page found by the web search: its real title, summary and publish date.
 
 The download goes through the Content Agent's safe reader (content_agent/llm_client.py `_download`): public sites
-only, every redirect checked, HTML only, at most 1.5 MB, 10 s. So a link from a search result can never make the
-server open an internal address.
+only, every redirect checked, HTML only, at most 1.5 MB. So a link from a search result can never make the server
+open an internal address. It waits up to PAGE_TIMEOUT_SECONDS for each step (the Content Agent itself waits 10 s):
+Tech Community pages often take 5 to 15 s before they start to arrive.
 
 The date comes from the page itself (its article:published_time / datePublished tags), never from the model: a page
 whose date can't be read is returned without one, and the pipeline then leaves it out (Marketing's 15-day rule).
@@ -13,6 +14,7 @@ import json
 import logging
 import re
 from datetime import datetime, timezone
+from html import unescape
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
@@ -23,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 WEB_CATEGORY = "Web search"
 MAX_SUMMARY_CHARS = 500
+PAGE_TIMEOUT_SECONDS = 25  # pages are read in parallel, so a slow one delays the run by at most this
 
 # <meta> tags that carry a page's publish date, most specific first.
 _DATE_META = [
@@ -128,14 +131,19 @@ def page_candidate(html: str, url: str, title_hint: str = "") -> Candidate:
     summary = _meta(soup, ("property", "og:description"), ("name", "description"), ("name", "twitter:description"))
     host = urlparse(url).netloc.lower().removeprefix("www.")
     return Candidate(
-        title=re.sub(r"\s+", " ", title).strip()[:300],
+        title=_clean(title)[:300],
         url=url,
         source_type="web_news",
         source_category=f"{WEB_CATEGORY}: {host}",
         origin_url=f"https://{host}/",
         published_at=published_date(soup),
-        summary=re.sub(r"\s+", " ", summary).strip()[:MAX_SUMMARY_CHARS],
+        summary=_clean(summary)[:MAX_SUMMARY_CHARS],
     )
+
+
+def _clean(text: str) -> str:
+    """One line of plain text. Some sites encode their meta text twice, so "&nbsp;" is still left after parsing."""
+    return re.sub(r"\s+", " ", unescape(text)).strip()
 
 
 def read_page(url: str, title_hint: str = "") -> Candidate | None:
@@ -143,7 +151,7 @@ def read_page(url: str, title_hint: str = "") -> Candidate | None:
     from content_agent.llm_client import _download  # imported here: content_agent imports research_agent.config
 
     try:
-        got = _download(url.strip())
+        got = _download(url.strip(), timeout=PAGE_TIMEOUT_SECONDS)
         if got is None:
             return None
         body, charset, final_url = got

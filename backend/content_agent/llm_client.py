@@ -870,7 +870,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _download(url: str) -> tuple[bytes, str, str] | None:
+def _download(url: str, timeout: float | None = None) -> tuple[bytes, str, str] | None:
+    """`timeout`: seconds to wait for each step of each request; _FETCH_TIMEOUT_SECONDS when not given. The Research
+    Agent's web search passes a longer one, since some Microsoft sites (Tech Community) are slow to answer."""
     opener = urllib.request.build_opener(_NoRedirect)
     current = url
     for _ in range(_MAX_REDIRECTS + 1):
@@ -881,7 +883,7 @@ def _download(url: str) -> tuple[bytes, str, str] | None:
             current, headers={"User-Agent": _USER_AGENT, "Accept": "text/html,text/plain;q=0.9,*/*;q=0.1"}
         )
         try:
-            resp = opener.open(req, timeout=_FETCH_TIMEOUT_SECONDS)
+            resp = opener.open(req, timeout=timeout or _FETCH_TIMEOUT_SECONDS)
         except urllib.error.HTTPError as exc:
             if exc.code in (301, 302, 303, 307, 308) and exc.headers.get("Location"):
                 current = urllib.parse.urljoin(current, exc.headers["Location"])

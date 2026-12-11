@@ -111,8 +111,8 @@ def _dedup_and_rank_recency(candidates: list[Candidate], limit: int) -> list[Can
 
 def _recent_only(candidates: list[Candidate], cutoff: datetime, max_age_days: int) -> list[Candidate]:
     """Marketing rule: only articles published on or after `cutoff` (the last `max_age_days` days). An article with
-    no date can't be checked and is left out too; most of those are menu links (such as "Skip to content") read from
-    pages that have no feed."""
+    no date can't be checked and is left out too: neither its feed, nor its page's metadata, nor its link gave one
+    (fetchers/blog_fetcher.py)."""
     undated = [c for c in candidates if c.published_at is None]
     old = [c for c in candidates if c.published_at is not None and c.published_at < cutoff]
     kept = [c for c in candidates if c.published_at is not None and c.published_at >= cutoff]
@@ -410,8 +410,10 @@ def _research(
 
         sources = topic_sources(load_sources(config, industry))
         trace.log("")
-        trace.log("STEP 1  Read %s, up to %d newest articles each (RSS feed, or the page's links when there is "
-                  "no feed).", _plural(len(sources), "blog source", "blog sources"), config.candidates_per_source)
+        trace.log("STEP 1  Read %s, up to %d newest articles each (RSS feed; with no feed, the article links on the "
+                  "page, each opened for its publish date; a date or summary the feed lacks is read from the article "
+                  "page's metadata).", _plural(len(sources), "blog source", "blog sources"),
+                  config.candidates_per_source)
         if not sources:
             return _failed_result(
                 config,

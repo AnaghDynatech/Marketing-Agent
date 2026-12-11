@@ -542,19 +542,95 @@ def test_an_unreadable_web_page_is_skipped_and_never_breaks_the_run():
     from content_agent import llm_client as content_llm
     from research_agent.fetchers import web_page
 
-    with patch.object(content_llm, "_download", lambda url: None):  # refused (private address, not HTML, too big)
+    with patch.object(content_llm, "_download", lambda url, timeout=None: None):  # refused (private, not HTML, ...)
         assert web_page.read_page("https://10.0.0.1/x") is None
 
-    def broken(url):
+    def broken(url, timeout=None):
         raise RuntimeError("connection reset")
 
     with patch.object(content_llm, "_download", broken):
         assert web_page.read_page("https://news.example/x") is None
 
     html = b'<html><head><meta property="article:published_time" content="2026-12-06"></head></html>'
-    with patch.object(content_llm, "_download", lambda url: (html, "utf-8", "https://news.example/final")):
+    with patch.object(content_llm, "_download", lambda url, timeout=None: (html, "utf-8", "https://news.example/final")):
         c = web_page.read_page("https://news.example/x", "Hint")
     assert c.url == "https://news.example/final" and c.published_at == datetime(2026, 12, 6, tzinfo=timezone.utc)
+
+
+def test_a_web_page_gets_a_longer_wait_and_twice_encoded_text_is_decoded():
+    from content_agent import llm_client as content_llm
+    from research_agent.fetchers import web_page
+
+    waits = []
+    html = (b'<html><head><meta property="article:published_time" content="2026-12-10">'
+            b'<meta name="description" content="Connectors now power Work IQ.&amp;nbsp;"></head></html>')
+
+    def download(url, timeout=None):
+        waits.append(timeout)
+        return html, "utf-8", url
+
+    with patch.object(content_llm, "_download", download):
+        c = web_page.read_page("https://techcommunity.example/x", "Hint")
+    assert waits == [web_page.PAGE_TIMEOUT_SECONDS] == [25]  # Tech Community pages take 5 to 15 s to start
+    assert c.summary == "Connectors now power Work IQ."  # the "&nbsp;" left by double encoding is decoded
+
+
+def test_the_content_agent_download_keeps_its_own_10_second_wait():
+    from content_agent import llm_client as content_llm
+
+    waits = []
+
+    class Opener:
+        def open(self, req, timeout):
+            waits.append(timeout)
+            raise OSError("offline")  # stop after the first request
+
+    with patch.object(content_llm, "_url_allowed", lambda url: True), \
+            patch.object(content_llm.urllib.request, "build_opener", lambda *a: Opener()):
+        assert content_llm._download("https://news.example/x") is None
+        assert content_llm._download("https://news.example/x", timeout=25) is None
+    assert waits == [10, 25]
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("https://learn.microsoft.com/en-us/python/api/overview/azure/ml", "learn.microsoft.com pages are documentation"),
+    ("https://docs.microsoft.com/azure/x", "docs.microsoft.com pages are documentation"),
+    ("https://community.fabric.microsoft.com/blog/x/5423020", "community.fabric.microsoft.com refuses automated readers"),
+    ("https://techcommunity.microsoft.com/blog/x/4578134", None),
+    ("https://azure.microsoft.com/en-us/blog/x/", None),
+    ("https://notlearn.microsoft.com/x", None),  # only the site itself and its subdomains
+    ("https://learn.microsoft.com.news.example/x", None),
+])
+def test_documentation_sites_and_a_site_that_refuses_readers_are_never_used(url, expected):
+    reason = web_fill.skip_reason(url)
+    assert reason is None if expected is None else reason.startswith(expected)
+
+
+def test_the_web_search_is_told_to_avoid_documentation_and_the_skipped_sites():
+    prompt = web_fill.search_prompt("IT", 5, [], 14, date(2026, 11, 27))
+    assert "not documentation, reference, SDK, training or release-notes pages" in prompt
+    assert "never used: learn.microsoft.com, docs.microsoft.com, community.fabric.microsoft.com;" in prompt
+    assert "Tech Community, Learn," not in prompt  # Learn is no longer suggested as a source
+
+
+def test_skipped_sites_are_never_downloaded_and_a_redirect_to_one_is_dropped(_log_dir):
+    fresh = page("fresh", "Sentinel connector builder agent now generally available", 2)
+    learn = "https://learn.microsoft.com/en-us/python/api/overview/azure/ml"
+    fabric = "https://community.fabric.microsoft.com/blog/x/5423020"
+    web = {learn: page("ml", "SDK reference", 1, host="learn.microsoft.com"),
+           fabric: page("x", "Fabric feature summary", 2, host="community.fabric.microsoft.com"),
+           "https://news.example/moved": page("moved", "Moved to the docs", 2, host="learn.microsoft.com"),
+           fresh.url: fresh}
+    answers = [[dict(CLASSIC_ANSWER[0], topic_name="Fabric billing")],
+               [dict(CLASSIC_ANSWER[0], topic_name="Sentinel connector builder")]]
+    result, calls = _run("classic", answers, [FABRIC, D365], ITEMS, web=web)
+    assert sorted(calls.pages_read) == [fresh.url, "https://news.example/moved"]  # skipped sites are never opened
+    assert re.findall(r"title: (.*)", calls.inputs[1]) == [fresh.title]  # the page that led to Learn is dropped
+    text = _log_text(result, _log_dir)
+    assert f"SKIP  {learn}: learn.microsoft.com pages are documentation, not news" in text
+    assert f"SKIP  {fabric}: community.fabric.microsoft.com refuses automated readers" in text
+    assert ("SKIP  https://news.example/moved: led to https://learn.microsoft.com/moved, learn.microsoft.com pages "
+            "are documentation") in text
 
 
 # ===================================================================================== the run's process log

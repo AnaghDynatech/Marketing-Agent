@@ -522,6 +522,7 @@ export default function Sources() {
             ? "Websites and videos the Research Agent reads first, before it searches the wider web."
             : "Websites and videos the Research Agent reads first, before it searches the wider web. A Marketing Head or an Admin adds and removes them."
         }
+        refresh={{ label: "Refresh sources", onClick: reload, loading }}
         actions={
           canManage ? (
             <Button

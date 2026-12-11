@@ -1,16 +1,18 @@
 import type { ReactNode } from "react";
 import { IconArrowLeft, type Icon } from "@tabler/icons-react";
 import { IconButton } from "./IconButton";
+import { RefreshButton, type RefreshAction } from "./RefreshButton";
 
 // Page title block: sticky under the app header (static at <=780px), optional back
 // button, 44px gradient icon tile, eyebrow, title, description (2 lines max, full text on
-// hover); `meta` and `actions` on the right.
+// hover); `meta`, the `refresh` button and `actions` on the right.
 export function PageHeader({
   icon: TileIcon,
   eyebrow,
   title,
   description,
   meta,
+  refresh,
   actions,
   back,
 }: {
@@ -19,6 +21,8 @@ export function PageHeader({
   title: string;
   description?: ReactNode;
   meta?: ReactNode;
+  /** Reloads only this page's data (sits right after `meta`, e.g. next to "Updated 10:42:05"). */
+  refresh?: RefreshAction;
   actions?: ReactNode;
   back?: { label: string; onClick: () => void };
 }) {
@@ -41,9 +45,10 @@ export function PageHeader({
           </p>
         )}
       </div>
-      {(meta || actions) && (
+      {(meta || refresh || actions) && (
         <div className="ui-page-header-aside">
           {meta}
+          {refresh && <RefreshButton {...refresh} />}
           {actions}
         </div>
       )}
