@@ -1,4 +1,4 @@
-"""Topics already made (improved Research Agent; the user's rule of 14 Dec 2026): the same topic is never made twice.
+"""Topics already made (Research Agent; the user's rule of 14 Dec 2026): the same topic is never made twice.
 
 The model that writes the topics also gets the topics already made for the industry, as a numbered <history> list. For
 every topic it writes, it names the history topic that already covers the same announcement, if any (`repeat_of`).
@@ -6,8 +6,9 @@ The code leaves those topics out and lists them on the run (`repeats`). The list
 from one already known (the major/minor rules, update_rules.py).
 
 Which topics count: every topic made for the industry in the last `topic_history_days` days (default 30). That is
-longer than the 14-day minor window, because a fresh recap of older news still passes that window. Topics from either
-version and from every refresh count, and so do topics added by hand. A topic whose post was deleted or rejected still
+longer than the 14-day minor window, because a fresh recap of older news still passes that window. Topics from every
+run and refresh count (also those of the earlier, removed version of the Research Agent), and so do topics added by
+hand. A topic whose post was deleted or rejected still
 counts, because its news was covered. Topics of other industries do not count. In the web search step, the topics this
 run has already chosen from the blogs join the list, so the web search can't bring the same announcement back.
 

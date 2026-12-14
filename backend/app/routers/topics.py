@@ -20,7 +20,7 @@ from app.db.session import get_session
 from research_agent.cache import (
     IST,
     TOPIC_SOURCES_ACTION,
-    split_marker,
+    is_marked,
     stored_topic_details,
     topic_details_for_run,
 )
@@ -102,8 +102,9 @@ _SOURCE_LABELS = {"web_news": "Web search", "own_topic": "Added by hand", "video
 
 
 def single_source(topic, item, category: str | None) -> dict:
-    """The one source of a current-version (or user-typed) topic: its stored link, with the article title and the
-    source's name from the fetch log when the link was fetched by the Research Agent."""
+    """The one source of a topic that has only its stored link (a user-typed topic, or one made by the earlier,
+    removed version of the Research Agent): that link, with the article title and the source's name from the fetch
+    log when the link was fetched by the Research Agent."""
     published = item.published_at.date().isoformat() if item is not None and item.published_at else None
     return {
         "source": category or _SOURCE_LABELS.get(topic.source_type, topic.source_type or "Source"),
@@ -116,31 +117,28 @@ def single_source(topic, item, category: str | None) -> dict:
 
 @router.get("/{topic_id}/sources")
 def get_topic_sources(topic_id: int) -> dict:
-    """Where a topic came from: the source(s) recorded when it was created (every article or video of an
-    improved-version topic, main one first; the one source of a current-version or user-typed topic). Topics created
-    before sources were recorded fall back to what can still be found (an improved run's output file, or the topic's
-    own link with its title from the fetch log)."""
+    """Where a topic came from: the source(s) recorded when it was created (every article of a research topic, main
+    one first; the one link of a user-typed topic). Topics created before sources were recorded fall back to what can
+    still be found (the run's output file, or the topic's own link with its title from the fetch log)."""
     with get_session() as session:
         topic = session.get(TopicRow, topic_id)
         if topic is None:
             raise HTTPException(status_code=404, detail="Topic not found.")
         run = session.get(ResearchRunRow, topic.research_run_id) if topic.research_run_id else None
-        mode = split_marker(run.warnings)[1] if run is not None else "classic"
 
         details = stored_topic_details(session, [topic_id]).get(topic_id)
-        if details is None and mode == "improved" and run is not None:
+        if details is None and run is not None and is_marked(run.warnings):
             industry = session.get(Industry, run.industry_id)
             details = topic_details_for_run(session, run, industry.name if industry else "").get(topic_id)
         if details and details.get("sources"):
-            return {"topic_id": topic_id, "research_mode": mode, "sources": list(details["sources"])}
+            return {"topic_id": topic_id, "sources": list(details["sources"])}
 
         if not topic.source_link:
-            return {"topic_id": topic_id, "research_mode": mode, "sources": []}
+            return {"topic_id": topic_id, "sources": []}
         item = session.query(SourceItemRow).filter_by(url=topic.source_link).one_or_none()
         source = session.get(SourceRow, item.source_id) if item is not None else None
         return {
             "topic_id": topic_id,
-            "research_mode": mode,
             "sources": [single_source(topic, item, source.category if source is not None else None)],
         }
 

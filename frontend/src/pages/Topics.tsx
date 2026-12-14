@@ -660,8 +660,8 @@ function OriginCell({ topic }: { topic: api.TopicListItem }) {
   );
 }
 
-// Where the topic came from, loaded when the dialog opens: all the articles/videos an improved-version topic was
-// built from (main one first), or the one source of a current-version or user-typed topic.
+// Where the topic came from, loaded when the dialog opens: all the articles a researched topic was built from (main one
+// first), or the one link of a user-typed topic (or of a topic made by the earlier, removed Research Agent version).
 function TopicSourcesBlock({ topicId }: { topicId: number }) {
   const [loaded, setLoaded] = useState<{ id: number; sources: api.TopicSourceItem[] | null } | null>(null);
 

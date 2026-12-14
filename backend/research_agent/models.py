@@ -47,8 +47,8 @@ class Topic:
     industry: str
     is_own_topic: bool = False
     author_name: Optional[str] = None
-    # Improved version only (empty / None for the current version). Not stored in the database: `source_link`
-    # keeps the main source, and these are returned with the run and written to the run's output file.
+    # Not stored in the topics table: `source_link` keeps the main source; these are kept in audit_log with the topic
+    # (cache.py), returned with the run and written to the run's output file. Empty / None for topics added by hand.
     sources: list[dict] = field(default_factory=list)  # every item the topic was built from, main source first
     pillar: Optional[str] = None  # the Dynatech product pillar (Marketing rules)
     needs_review: bool = False  # borderline topic (Marketing rule 7): confirm before generating content
@@ -81,18 +81,16 @@ class ResearchRunResult:
     # silently returns a cached run of 10, or vice versa.
     topics_per_run: int = 10
     generated_at_utc: str = ""
-    # "classic" (the current Research Agent) or "improved" (several sources per topic, Marketing rules).
-    mode: str = "classic"
-    # Improved version only: fetched items the Marketing rules kept away from the model, with the reason.
+    # Fetched items the Marketing rules kept away from the model, with the reason.
     excluded_items: list[dict] = field(default_factory=list)
-    # Improved version only: topics the scope judge left out ({title, url, reason}). Returned with a fresh run and
-    # written to its output file; not stored in the database.
+    # Topics the scope judge left out ({title, url, reason}). Returned with a fresh run and written to its output
+    # file; not stored in the database.
     judged_out: list[dict] = field(default_factory=list)
-    # Improved version only: topics left out because they are older than their update window ({title, url, reason}):
-    # a major update older than 7 days. Returned with a fresh run and written to its output file; not stored.
+    # Topics left out because they are older than their update window ({title, url, reason}): a major update older
+    # than 7 days. Returned with a fresh run and written to its output file; not stored.
     outside_window: list[dict] = field(default_factory=list)
-    # Improved version only: topics left out because a topic already made covers the same announcement ({title, url,
-    # reason}; topic_history.py). Returned with a fresh run and written to its output file; not stored.
+    # Topics left out because a topic already made covers the same announcement ({title, url, reason};
+    # topic_history.py). Returned with a fresh run and written to its output file; not stored.
     repeats: list[dict] = field(default_factory=list)
     # The step-by-step process log of the run that returned this result (backend/research_agent_logs/...); set on
     # every run, also when it returns today's cached result. Not stored in the database.

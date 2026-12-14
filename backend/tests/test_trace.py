@@ -63,5 +63,5 @@ def test_a_log_that_cannot_be_created_lets_the_run_go_on(tmp_path):
 
 
 def test_file_names_are_safe():
-    stem = trace.file_stem("research", "IT / Cloud", "current")
-    assert stem.startswith("research_") and stem.endswith("_IT_Cloud_current") and "/" not in stem
+    stem = trace.file_stem("research", "IT / Cloud", "Data")
+    assert stem.startswith("research_") and stem.endswith("_IT_Cloud_Data") and "/" not in stem

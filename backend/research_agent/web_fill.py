@@ -6,8 +6,8 @@ looks for the missing ones on the web (news and articles).
 2. The code reads every page itself (fetchers/web_page.py) for its real title, summary and publish date. Pages on
    SKIPPED_SITES are never used (documentation is not news; one site refuses automated readers).
 3. The pipeline then treats the pages like blog articles: the age rule (no date or too old: left out), the
-   used-before filter, the version's own topic writer, and in the improved version the Marketing title check, the
-   topics already made (topic_history.py; the search is told their names too) and the scope judge.
+   used-before filter, the Marketing title check, the topic writer, the topics already made (topic_history.py; the
+   search is told their names too), the major/minor update windows and the scope judge.
 """
 from __future__ import annotations
 

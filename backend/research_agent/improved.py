@@ -1,5 +1,5 @@
-"""The improved Research Agent: works like the current one, with these differences (requested by the user and the
-Marketing team's rules):
+"""How the Research Agent writes topics (the user's requests and the Marketing team's rules). It replaced an earlier
+version that made one topic per article and is the only version now:
 
 1. Several sources per topic: one topic is built from 1 to 5 articles that cover the same announcement or event
    (different announcements are different topics, even about the same product); its main article is the newest
@@ -52,7 +52,7 @@ def filter_items(candidates: list[Candidate]) -> tuple[list[Candidate], list[dic
             continue
         kept.append(c)
     if excluded:
-        logger.info("Improved version left out %d item(s) before the model", len(excluded))
+        logger.info("Marketing rules left out %d item(s) before the model", len(excluded))
     return kept, excluded
 
 
@@ -309,7 +309,7 @@ def rank_topics(llm: ResearchLLM, industry: str, candidates: list[Candidate], to
         base.trace_checks(len(kept), problems, attempt)
         if not problems:
             break
-        logger.warning("Improved research answer broke rules (attempt %d): %s", attempt, problems)
+        logger.warning("Research answer broke rules (attempt %d): %s", attempt, problems)
         note = base._retry_note(problems)
 
     results = []

@@ -9,7 +9,7 @@ LANGSMITH_PROJECT (default "Marketing Agent - Research Agent"):
       Choose articles             how many were too old, undated, used before; the articles the model gets
       Write topics                the topics, with each model call inside it (instructions, input, raw answer,
                                   tokens, time), retries included
-      Scope judge                 improved version: in scope / left out, with the judge's model call
+      Scope judge                 in scope / left out, with the judge's model call
       Web search                  when the blogs are short: the search call, the pages read (with their dates),
                                   and the web topics' own Write topics / Scope judge steps
 

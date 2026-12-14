@@ -37,14 +37,13 @@ class ResearchConfig:
     request_timeout_seconds: int
     transcript_excerpt_chars: int
     azure: AzureOpenAIConfig
-    # Marketing team's rules: articles older than this many days (or with no date) are not used, and when the blog
-    # sources give fewer topics than asked for, a web search looks for the missing ones.
-    max_article_age_days: int = 15
+    # Marketing team's rule: when the blog sources give fewer topics than asked for, a web search looks for the
+    # missing ones.
     web_fill: bool = True
-    # Improved version only (Marketing team): every topic is a major or a minor update, labelled by the model. A
-    # major update counts only if its first article is from the last `major_window_days` days, a minor one from the
-    # last `minor_window_days` days, both counted back in whole days (IST) from the day of the run. Major updates get
-    # `major_score_boost` extra points. The model sees the topics made in the last `topic_history_days` days
+    # Marketing team's rules: every topic is a major or a minor update, labelled by the model. A major update counts
+    # only if its first article is from the last `major_window_days` days, a minor one from the last
+    # `minor_window_days` days, both counted back in whole days (IST) from the day of the run; older articles (or
+    # articles with no date) are not read at all. Major updates get `major_score_boost` extra points. The model sees the topics made in the last `topic_history_days` days
     # (topic_history.py): it must never make one of them again, and it tells something new from something already
     # known. Longer than the minor window, since a fresh recap of older news can still pass that window.
     major_window_days: int = 7
@@ -69,7 +68,6 @@ def load_config() -> ResearchConfig:
         request_timeout_seconds=int(os.getenv("RESEARCH_HTTP_TIMEOUT", "15")),
         transcript_excerpt_chars=int(os.getenv("RESEARCH_TRANSCRIPT_EXCERPT_CHARS", "1500")),
         azure=azure,
-        max_article_age_days=int(os.getenv("RESEARCH_MAX_ARTICLE_AGE_DAYS", "15")),
         web_fill=os.getenv("RESEARCH_WEB_FILL", "1").strip().lower() not in ("0", "false", "no", "off"),
         major_window_days=int(os.getenv("RESEARCH_MAJOR_WINDOW_DAYS", "7")),
         minor_window_days=int(os.getenv("RESEARCH_MINOR_WINDOW_DAYS", "14")),

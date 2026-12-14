@@ -1,15 +1,16 @@
 """Orchestrates one Research Agent topic run: blog sources -> fetch -> rank -> (web search fill) -> cache.
 
-Marketing team's rules, in both versions:
+Marketing team's rules:
 - Topics are made from the blog sources (YouTube videos and Shorts are used only by the Video Agent in
   backend/video_agent; eBook pages are never read).
-- Only recent articles are used: the last 15 days (`max_article_age_days`) in the current version, the last 14 days
-  (`minor_window_days`, whole IST days) in the improved one. An article with no date is left out too, since its age
-  can't be checked (this also drops the menu links read from pages without a feed).
+- Only recent articles are used: the last 14 days (`minor_window_days`, whole IST days). An article with no date is
+  left out too, since its age can't be checked (this also drops the menu links read from pages without a feed).
+- All the articles about the same announcement make one topic, inside Marketing's pillars and exclusions
+  (improved.py).
+- A topic is never made twice: the model sees the topics of the last 30 days (topic_history.py).
+- Every topic is a major or minor update, and a major update counts only for 7 days (update_rules.py).
+- The scope judge checks every topic against Dynatech's scope (scope_judge/judge.py).
 - When the blogs give fewer topics than asked for, a web search looks for the missing ones (web_fill.py).
-The improved version also never makes a topic that a topic of the last 30 days already covers (topic_history.py),
-labels every topic a major or minor update and keeps a major update only for 7 days (update_rules.py), and passes its
-topics through the scope judge (scope_judge/judge.py).
 
 Mirrors the architecture: only one run per industry per IST day is allowed to actually research (others reuse the
 Topic cache); a failed run falls back to the last good cached topics with a warning.
@@ -44,7 +45,6 @@ from .sources import load_sources
 logger = logging.getLogger(__name__)
 
 LOG_DIR = BACKEND_DIR / "research_agent_logs"  # one process log per run
-VERSION_NAMES = {"classic": "current", "improved": "improved"}
 
 
 def _utcnow() -> str:
@@ -127,28 +127,9 @@ def _recent_only(candidates: list[Candidate], cutoff: datetime, max_age_days: in
     return kept
 
 
-def source_entry(candidate: Candidate) -> dict:
-    """How a topic's source is recorded (and shown in the Topics popup): source name, item title, link, date."""
-    return {
-        "source": candidate.source_category,
-        "title": candidate.title,
-        "url": candidate.url,
-        "published": candidate.published_at.date().isoformat() if candidate.published_at else None,
-        "is_primary": True,
-    }
-
-
-def _with_single_source(topic: dict, candidates_by_url: dict[str, Candidate]) -> dict:
-    """A current-version topic rests on one blog article: record it like the improved version does."""
-    if topic.get("sources"):
-        return topic
-    candidate = candidates_by_url.get(topic.get("source_link") or "")
-    return {**topic, "sources": [source_entry(candidate)] if candidate is not None else []}
-
-
 def topic_sources(sources: list) -> list:
-    """The sources read for topics: blog sources only (Marketing team's rule, both versions). The web search fill
-    (web_fill.py) is separate and runs only when these give too few topics."""
+    """The sources read for topics: blog sources only (Marketing team's rule). The web search fill (web_fill.py) is
+    separate and runs only when these give too few topics."""
     return [s for s in sources if s.source_type == "blog"]
 
 
@@ -223,7 +204,6 @@ def _failed_result(
     candidate_count: int = 0,
     skipped: list[SkippedSource] | None = None,
     topics_per_run: int = 10,
-    mode: str = "classic",
 ) -> ResearchRunResult:
     trace.log("")
     trace.log("FAILED: %s", reason)
@@ -236,9 +216,8 @@ def _failed_result(
         warnings=[reason],
         topics_per_run=topics_per_run,
         generated_at_utc=_utcnow(),
-        mode=mode,
     )
-    last_good = cache.find_last_good_run(config, industry, ist_date, mode=mode)
+    last_good = cache.find_last_good_run(config, industry, ist_date)
     if last_good:
         trace.log("  The last good run is shown instead: %s, %s.", last_good.ist_date,
                   _plural(len(last_good.topics), "topic", "topics"))
@@ -275,24 +254,17 @@ def run_research(
     industry: str,
     refresh: bool = False,
     topics_per_run: int | None = None,
-    mode: str = "classic",
 ) -> ResearchRunResult:
     """`topics_per_run` lets the caller ask for a different count than the
     server default (e.g. a user picking 5/10/15 in the UI). A cache hit (no
     `refresh`) only reuses a prior run that asked for this same count.
 
-    `mode`: "classic" (the current Research Agent, unchanged) or "improved" (several sources per topic, the
-    Marketing team's rules, equal scores kept; see improved.py). Each version only reuses its own cached runs.
-
     Every call writes its own process log (backend/research_agent_logs/); `result.log_file` names it."""
-    if mode not in ("classic", "improved"):
-        raise ValueError(f"Unknown research mode {mode!r}. Use classic or improved.")
     requested_count = topics_per_run if topics_per_run and topics_per_run > 0 else config.topics_per_run
-    version = VERSION_NAMES[mode]
 
-    with trace.run_log(LOG_DIR, trace.file_stem("research", industry, version)) as log_path:
+    with trace.run_log(LOG_DIR, trace.file_stem("research", industry)) as log_path:
         started = time.monotonic()
-        trace.log("=== Research Agent run (%s version): industry %s, %s asked for, %s; started %s IST ===", version,
+        trace.log("=== Research Agent run: industry %s, %s asked for, %s; started %s IST ===",
                   industry, _plural(requested_count, "topic", "topics"),
                   "today's cache ignored" if refresh else "today's saved run is reused if there is one",
                   datetime.now(tz=cache.IST).strftime("%Y-%m-%d %H:%M:%S"))
@@ -301,16 +273,15 @@ def run_research(
             # LangSmith (when switched on): the whole run is one trace, each step and model call inside it.
             with ls_tracing.run(
                 "Research Agent run",
-                inputs={"industry": industry, "version": version, "topics_asked": requested_count,
-                        "ignore_todays_cache": refresh},
-                metadata={"industry": industry, "version": version, "topics_asked": requested_count,
+                inputs={"industry": industry, "topics_asked": requested_count, "ignore_todays_cache": refresh},
+                metadata={"industry": industry, "topics_asked": requested_count,
                           "process_log": _project_path(log_path)},
-                tags=["research-agent", f"{version}-version"],
+                tags=["research-agent"],
             ) as run_span:
                 if run_span.trace_id:
                     trace.log("LangSmith: this run is traced in the project '%s' (trace id %s).",
                               ls_tracing.project(), run_span.trace_id)
-                result = _research(config, industry, refresh, requested_count, mode)
+                result = _research(config, industry, refresh, requested_count)
                 run_span.end(**_result_summary(result))
         except Exception as exc:
             trace.log("The run stopped with an unexpected error: %s: %s", type(exc).__name__, exc)
@@ -369,27 +340,23 @@ def _article(c: Candidate) -> dict:
     return {"title": c.title, "source": c.source_category, "published": _day(c.published_at), "link": c.url}
 
 
-def _research(
-    config: ResearchConfig, industry: str, refresh: bool, requested_count: int, mode: str
-) -> ResearchRunResult:
-    is_improved = mode == "improved"
+def _research(config: ResearchConfig, industry: str, refresh: bool, requested_count: int) -> ResearchRunResult:
     ist_date = cache.ist_today()
-    # How far back articles count: the improved version reads the minor-update window (the wider one, in whole IST
-    # days); a major update must also be inside the shorter window (checked once the model has labelled it).
-    age_days = config.minor_window_days if is_improved else config.max_article_age_days
+    # How far back articles count: the minor-update window (the wider one, in whole IST days); a major update must
+    # also be inside the shorter window (checked once the model has labelled it).
+    age_days = config.minor_window_days
     trace.log("Rules: topics are made from the blog sources (YouTube and eBook sources are never used); only articles "
-              "from the last %d days count; when the blogs give too few topics, a web search looks for the rest%s. %s",
-              age_days, "" if config.web_fill else " (switched off now: RESEARCH_WEB_FILL)",
-              "Improved version: all the articles about the same announcement make one topic, Marketing's pillars "
-              f"and exclusions; no topic repeats one made for {industry} in the last {config.topic_history_days} "
-              f"days; every topic is a major or minor update (a major update counts only from the last "
-              f"{config.major_window_days} days and gets +{config.major_score_boost} score; a minor one from the "
-              f"last {config.minor_window_days} days); then the scope judge checks every topic; equal scores are "
-              "kept." if is_improved else
-              "Current version: one article per topic, picked and scored by the model.")
+              "from the last %d days count; when the blogs give too few topics, a web search looks for the rest%s. "
+              "All the articles about the same announcement make one topic, Marketing's pillars and exclusions; no "
+              "topic repeats one made for %s in the last %d days; every topic is a major or minor update (a major "
+              "update counts only from the last %d days and gets +%d score; a minor one from the last %d days); then "
+              "the scope judge checks every topic; equal scores are kept.",
+              age_days, "" if config.web_fill else " (switched off now: RESEARCH_WEB_FILL)", industry,
+              config.topic_history_days, config.major_window_days, config.major_score_boost,
+              config.minor_window_days)
 
     if not refresh:
-        cached = cache.load_cached_run(config, industry, ist_date, topics_per_run=requested_count, mode=mode)
+        cached = cache.load_cached_run(config, industry, ist_date, topics_per_run=requested_count)
         if cached:
             return _cached(cached)
 
@@ -407,7 +374,7 @@ def _research(
 
         # Another request may have finished the run while we waited for the lock.
         if not refresh:
-            cached = cache.load_cached_run(config, industry, ist_date, topics_per_run=requested_count, mode=mode)
+            cached = cache.load_cached_run(config, industry, ist_date, topics_per_run=requested_count)
             if cached:
                 return _cached(cached)
 
@@ -425,7 +392,6 @@ def _research(
                 f"No blog sources set up for industry '{industry}' yet. Topics are made from the blog sources "
                 "(YouTube and eBook sources are not used).",
                 topics_per_run=requested_count,
-                mode=mode,
             )
 
         step = time.monotonic()
@@ -450,15 +416,11 @@ def _research(
                     "All blog sources were unreadable this run.",
                     skipped=skipped,
                     topics_per_run=requested_count,
-                    mode=mode,
                 )
 
-            # Marketing rule: articles from the last `age_days` days only (no date: left out too). The improved
-            # version counts whole days in IST (on 11 Dec, 14 days back starts on 27 Nov at 00:00 IST).
-            if is_improved:
-                cutoff = update_rules.window_start(update_rules.ist_day(_now()), age_days)
-            else:
-                cutoff = _now() - timedelta(days=age_days)
+            # Marketing rule: articles from the last `age_days` days only (no date: left out too), counted in whole
+            # days in IST (on 11 Dec, 14 days back starts on 27 Nov at 00:00 IST).
+            cutoff = update_rules.window_start(update_rules.ist_day(_now()), age_days)
             recent = _recent_only(unique, cutoff, age_days)
             undated = [c for c in unique if c.published_at is None]
             candidates = recent[: config.max_candidates_to_llm]
@@ -479,7 +441,7 @@ def _research(
                 trace.log("  None of them was used for a topic before.")
 
             excluded_items: list[dict] = []
-            if is_improved and candidates:
+            if candidates:
                 # Nothing the Marketing rules exclude reaches the model.
                 candidates, excluded_items = improved.filter_items(candidates)
                 trace.log("  Marketing rules, title check (free, before the model): %d left out.", len(excluded_items))
@@ -496,45 +458,40 @@ def _research(
             llm = ResearchLLM(config.azure, client_wrapper=ls_tracing.wrap)
         except LLMRankingError as exc:
             return _failed_result(config, industry, ist_date, f"LLM ranking failed: {exc}", len(candidates), skipped,
-                                  topics_per_run=requested_count, mode=mode)
+                                  topics_per_run=requested_count)
 
-        web_step = 5 if is_improved else 4
-        asked = requested_count + improved.JUDGE_SPARE_TOPICS if is_improved else requested_count
+        web_step = 5
+        asked = requested_count + improved.JUDGE_SPARE_TOPICS  # spares replace the topics the scope judge leaves out
         ranked: list[dict] = []
         empty_reason = f"No article from the last {age_days} days was left to make topics from."
-        # Improved version: the topics already made for this industry (topic_history.py), so the model never makes one
-        # again and can tell a new update from one already known.
-        saved_history = cache.recent_topic_history(industry, config.topic_history_days) if is_improved else None
-        history = topic_history.numbered(saved_history) if saved_history is not None else None
+        # The topics already made for this industry (topic_history.py), so the model never makes one again and can
+        # tell a new update from one already known.
+        saved_history = cache.recent_topic_history(industry, config.topic_history_days)
+        history = topic_history.numbered(saved_history)
         outside: list[dict] = []
         repeats: list[dict] = []
         trace.log("")
         if candidates:
-            trace.log("STEP 3  Topics: one model call writes up to %d topics%s; the code checks the answer, and the "
-                      "model gets one retry if it broke a rule.", asked,
-                      f" ({requested_count} + {improved.JUDGE_SPARE_TOPICS} spare, so topics the scope judge leaves "
-                      "out can be replaced)" if is_improved else "")
-            if is_improved:
-                _trace_history(saved_history, history, industry, config.topic_history_days)
+            trace.log("STEP 3  Topics: one model call writes up to %d topics (%d + %d spare, so topics the scope "
+                      "judge leaves out can be replaced); the code checks the answer, and the model gets one retry if "
+                      "it broke a rule.", asked, requested_count, improved.JUDGE_SPARE_TOPICS)
+            _trace_history(saved_history, history, industry, config.topic_history_days)
             step = time.monotonic()
             try:
                 with ls_tracing.step("Write topics", "chain", articles=len(candidates), topics_asked=asked) as span:
-                    if is_improved:  # a few spare topics, so the ones the scope judge drops can be replaced
-                        ranked = improved.rank_topics(llm, industry, candidates, asked, history,
-                                                      config.topic_history_days)
-                    else:
-                        ranked = llm.rank_topics(industry, candidates, requested_count)
+                    ranked = improved.rank_topics(llm, industry, candidates, asked, history,
+                                                  config.topic_history_days)
                     span.end(topics=_topic_summary(ranked))
             except LLMRankingError as exc:
                 return _failed_result(config, industry, ist_date, f"LLM ranking failed: {exc}", len(candidates),
-                                      skipped, topics_per_run=requested_count, mode=mode)
+                                      skipped, topics_per_run=requested_count)
             trace.log("  %s from the model [%s]", _plural(len(ranked), "usable topic", "usable topics"), _secs(step))
             empty_reason = "LLM returned no valid topics."
-            if is_improved and ranked:
-                ranked, repeats = _drop_repeats(ranked, history or [])
+            if ranked:
+                ranked, repeats = _drop_repeats(ranked, history)
                 if not ranked:
                     empty_reason = "Every topic the model wrote repeats a topic already made."
-            if is_improved and ranked:
+            if ranked:
                 ranked, outside = _apply_update_windows(config, ranked)
                 if not ranked:
                     empty_reason = "Every topic the model wrote was older than its update window."
@@ -542,43 +499,36 @@ def _research(
             trace.log("STEP 3  Topics: no article is left for the model; the web search (step %d) looks for all %d.",
                       web_step, requested_count)
 
+        # The scope judge: an extra LLM check of every topic against Dynatech's scope; out-of-scope topics go.
         judged_out: list[dict] = []
-        if is_improved:
-            # The scope judge: an extra LLM check of every topic against Dynatech's scope; out-of-scope topics go.
-            trace.log("")
-            if ranked:
-                trace.log("STEP 4  Scope judge: one model call checks all %d topics against Dynatech's scope.",
-                          len(ranked))
-                step = time.monotonic()
-                try:
-                    with ls_tracing.step("Scope judge", "chain", topics=[t["topic_name"] for t in ranked]) as span:
-                        ranked, judged_out = improved.judge_topics(llm, ranked, candidates)
-                        span.end(in_scope=[t["topic_name"] for t in ranked], left_out=judged_out)
-                except LLMRankingError as exc:
-                    return _failed_result(
-                        config, industry, ist_date, f"The scope judge failed: {exc}", len(candidates), skipped,
-                        topics_per_run=requested_count, mode=mode,
-                    )
-                trace.log("  %d in scope, %d left out [%s]", len(ranked), len(judged_out), _secs(step))
-                if not ranked:
-                    empty_reason = "The scope judge found no topic inside Dynatech's scope."
-            else:
-                trace.log("STEP 4  Scope judge: no topic to check.")
-            chosen = improved.select_top(ranked, requested_count)  # top N by score; equal scores are all kept
+        trace.log("")
+        if ranked:
+            trace.log("STEP 4  Scope judge: one model call checks all %d topics against Dynatech's scope.", len(ranked))
+            step = time.monotonic()
+            try:
+                with ls_tracing.step("Scope judge", "chain", topics=[t["topic_name"] for t in ranked]) as span:
+                    ranked, judged_out = improved.judge_topics(llm, ranked, candidates)
+                    span.end(in_scope=[t["topic_name"] for t in ranked], left_out=judged_out)
+            except LLMRankingError as exc:
+                return _failed_result(
+                    config, industry, ist_date, f"The scope judge failed: {exc}", len(candidates), skipped,
+                    topics_per_run=requested_count,
+                )
+            trace.log("  %d in scope, %d left out [%s]", len(ranked), len(judged_out), _secs(step))
+            if not ranked:
+                empty_reason = "The scope judge found no topic inside Dynatech's scope."
         else:
-            ranked.sort(key=lambda r: r["score"], reverse=True)
-            chosen = ranked[:requested_count]
+            trace.log("STEP 4  Scope judge: no topic to check.")
+        chosen = improved.select_top(ranked, requested_count)  # top N by score; equal scores are all kept
         spare = [t for t in ranked if t not in chosen]
 
         # Marketing team's suggestion: when the blogs are short, a web search looks for the missing topics.
         web = _web_fill(config, llm, industry, requested_count, chosen, {c.url for c in unique}, previously_used,
-                        cutoff, is_improved, web_step, saved_history)
+                        cutoff, web_step, saved_history)
         found = chosen + web.topics
-        if is_improved:  # highest score first; equal scores: blog topics before web topics, then more sources first
-            found.sort(key=lambda t: (-t["score"], t["source_type"] == "web_news", -t.get("_support", 1),
-                                      t.get("_order", 0)))
-        else:
-            found.sort(key=lambda t: (-t["score"], t["source_type"] == "web_news"))
+        # Highest score first; equal scores: blog topics before web topics, then more sources first.
+        found.sort(key=lambda t: (-t["score"], t["source_type"] == "web_news", -t.get("_support", 1),
+                                  t.get("_order", 0)))
         spare += web.spare
         judged_out += web.judged_out
         outside += web.outside
@@ -590,7 +540,7 @@ def _research(
             return _failed_result(
                 config, industry, ist_date,
                 empty_reason + (" The web search found none either." if web.ran else ""),
-                len(all_candidates), skipped, topics_per_run=requested_count, mode=mode,
+                len(all_candidates), skipped, topics_per_run=requested_count,
             )
 
         warnings = []
@@ -607,14 +557,10 @@ def _research(
                 warnings.append(f"The blog sources gave {len(chosen)} good topic(s), {short} short of "
                                 f"{requested_count}.")
 
-        if is_improved:
-            found = [improved.public_fields(r) for r in found]
-        else:
-            by_url = {c.url: c for c in all_candidates}
-            found = [_with_single_source(r, by_url) for r in found]
+        found = [improved.public_fields(r) for r in found]
         topics = [Topic(rank=i + 1, industry=industry, **r) for i, r in enumerate(found)]
         status = "ok" if len(topics) >= requested_count else "partial"
-        _trace_final(topics, spare, requested_count, is_improved, web_step + 1)
+        _trace_final(topics, spare, requested_count, web_step + 1)
 
         result = ResearchRunResult(
             industry=industry,
@@ -627,7 +573,6 @@ def _research(
             used_web_search=bool(web.topics),
             topics_per_run=requested_count,
             generated_at_utc=_utcnow(),
-            mode=mode,
             excluded_items=excluded_items,
             judged_out=judged_out,
             outside_window=outside,
@@ -649,8 +594,8 @@ class _WebFill:
     topics: list[dict] = field(default_factory=list)
     spare: list[dict] = field(default_factory=list)
     judged_out: list[dict] = field(default_factory=list)
-    outside: list[dict] = field(default_factory=list)  # improved version: topics older than their update window
-    repeats: list[dict] = field(default_factory=list)  # improved version: topics a topic already made covers
+    outside: list[dict] = field(default_factory=list)  # topics older than their update window
+    repeats: list[dict] = field(default_factory=list)  # topics a topic already made covers
     excluded: list[dict] = field(default_factory=list)
     candidates: list[Candidate] = field(default_factory=list)
 
@@ -664,16 +609,15 @@ def _web_fill(
     seen_urls: set[str],
     used_links: set[str],
     cutoff: datetime,
-    is_improved: bool,
     step_no: int,
-    saved_history: list[dict] | None = None,
+    saved_history: list[dict],
 ) -> _WebFill:
     """Marketing team's suggestion: when the blog sources give fewer topics than asked for, a web search looks for
     the missing ones (web_fill.py). The pages found go through the same rules as blog articles: the age rule, the
-    used-before filter, the version's own topic writer and, in the improved version, the Marketing title check, the
-    topics already made (`saved_history`, with this run's blog topics added), the major/minor update windows and the
-    scope judge. Never fails the run: a problem is logged and the run keeps its blog topics."""
-    age_days = config.minor_window_days if is_improved else config.max_article_age_days
+    used-before filter, the Marketing title check, the topic writer, the topics already made (`saved_history`, with
+    this run's blog topics added), the major/minor update windows and the scope judge. Never fails the run: a problem
+    is logged and the run keeps its blog topics."""
+    age_days = config.minor_window_days
     needed = requested_count - len(chosen)
     trace.log("")
     if needed <= 0:
@@ -689,8 +633,8 @@ def _web_fill(
     with ls_tracing.step("Web search", "chain", topics_needed=needed,
                          topics_from_blogs=[t["topic_name"] for t in chosen],
                          max_age_days=age_days) as span:
-        fill = _web_fill_steps(config, llm, industry, needed, chosen, seen_urls, used_links, cutoff, is_improved,
-                               age_days, saved_history)
+        fill = _web_fill_steps(config, llm, industry, needed, chosen, seen_urls, used_links, cutoff, age_days,
+                               saved_history)
         span.end(topics_added=_topic_summary(fill.topics), pages_used=[_article(c) for c in fill.candidates],
                  left_out_by_marketing_rules=fill.excluded, left_out_as_repeats=fill.repeats,
                  left_out_by_scope_judge=fill.judged_out)
@@ -706,25 +650,22 @@ def _web_fill_steps(
     seen_urls: set[str],
     used_links: set[str],
     cutoff: datetime,
-    is_improved: bool,
     age_days: int,
-    saved_history: list[dict] | None = None,
+    saved_history: list[dict],
 ) -> _WebFill:
     """The web search itself (see _web_fill); each part is its own LangSmith step when tracing is on."""
     fill = _WebFill(ran=True)
     step = time.monotonic()
-    # Improved version: the topics already made, with the ones this run chose from the blogs first (the newest), so
-    # neither the search nor the topic writer brings the same announcement back.
-    history = None
-    if saved_history is not None:
-        today = update_rules.ist_day(_now())
-        history = topic_history.numbered([topic_history.run_entry(t, today) for t in chosen] + list(saved_history))
-        this_run = sum(1 for e in history if e.get("this_run"))
-        trace.log("  The web topics must not repeat %s: this run's %s and %s made for %s in the last %d days.",
-                  _plural(len(history), "topic", "topics"), _plural(this_run, "blog topic", "blog topics"),
-                  _plural(len(history) - this_run, "earlier topic", "earlier topics"), industry,
-                  config.topic_history_days)
-    covered = [e["topic_name"] for e in history] if history is not None else [t["topic_name"] for t in chosen]
+    # The topics already made, with the ones this run chose from the blogs first (the newest), so neither the search
+    # nor the topic writer brings the same announcement back.
+    today = update_rules.ist_day(_now())
+    history = topic_history.numbered([topic_history.run_entry(t, today) for t in chosen] + list(saved_history))
+    this_run = sum(1 for e in history if e.get("this_run"))
+    trace.log("  The web topics must not repeat %s: this run's %s and %s made for %s in the last %d days.",
+              _plural(len(history), "topic", "topics"), _plural(this_run, "blog topic", "blog topics"),
+              _plural(len(history) - this_run, "earlier topic", "earlier topics"), industry,
+              config.topic_history_days)
+    covered = [e["topic_name"] for e in history]
     try:
         with ls_tracing.step("Search the web", "tool", topics_needed=needed) as span:
             found = web_fill.search(llm, industry, needed, covered, age_days, cutoff.date())
@@ -740,7 +681,7 @@ def _web_fill_steps(
         # After redirects a page may turn out to be one already known: check again, and keep each page once.
         pages = list({p.url: p for p in read if p.url not in seen_urls and p.url not in used_links}.values())
         pages = _recent_only(pages, cutoff, age_days)
-        if is_improved and pages:
+        if pages:
             pages, fill.excluded = improved.filter_items(pages)
             for x in fill.excluded:
                 trace.log("    OUT  %s (%s): %s", x["title"], x["source"], x["reason"])
@@ -752,27 +693,21 @@ def _web_fill_steps(
         return fill
     fill.candidates = pages
     try:
-        asked = needed + improved.JUDGE_SPARE_TOPICS if is_improved else needed
+        asked = needed + improved.JUDGE_SPARE_TOPICS
         with ls_tracing.step("Write topics (web pages)", "chain", pages=len(pages), topics_asked=asked) as span:
-            if is_improved:
-                ranked = improved.rank_topics(llm, industry, pages, asked, history, config.topic_history_days)
-            else:
-                ranked = sorted(llm.rank_topics(industry, pages, needed), key=lambda r: r["score"], reverse=True)
+            ranked = improved.rank_topics(llm, industry, pages, asked, history, config.topic_history_days)
             span.end(topics=_topic_summary(ranked))
-        if is_improved:
-            if ranked:
-                ranked, fill.repeats = _drop_repeats(ranked, history or [])
-            if ranked:
-                ranked, fill.outside = _apply_update_windows(config, ranked)
-            if ranked:
-                trace.log("  The scope judge checks the %s.", _plural(len(ranked), "web topic", "web topics"))
-                with ls_tracing.step("Scope judge (web topics)", "chain",
-                                     topics=[t["topic_name"] for t in ranked]) as span:
-                    ranked, fill.judged_out = improved.judge_topics(llm, ranked, pages)
-                    span.end(in_scope=[t["topic_name"] for t in ranked], left_out=fill.judged_out)
-            fill.topics = improved.select_top(ranked, needed)
-        else:
-            fill.topics = ranked[:needed]
+        if ranked:
+            ranked, fill.repeats = _drop_repeats(ranked, history)
+        if ranked:
+            ranked, fill.outside = _apply_update_windows(config, ranked)
+        if ranked:
+            trace.log("  The scope judge checks the %s.", _plural(len(ranked), "web topic", "web topics"))
+            with ls_tracing.step("Scope judge (web topics)", "chain",
+                                 topics=[t["topic_name"] for t in ranked]) as span:
+                ranked, fill.judged_out = improved.judge_topics(llm, ranked, pages)
+                span.end(in_scope=[t["topic_name"] for t in ranked], left_out=fill.judged_out)
+        fill.topics = improved.select_top(ranked, needed)
     except LLMRankingError as exc:
         trace.log("  The web topics could not be written or checked: %s. The run keeps the blog topics.", exc)
         fill.topics, fill.judged_out, fill.outside, fill.repeats = [], [], [], []
@@ -782,9 +717,8 @@ def _web_fill_steps(
     return fill
 
 
-def _trace_history(saved: list[dict] | None, history: list[dict] | None, industry: str, days: int) -> None:
+def _trace_history(saved: list[dict], history: list[dict], industry: str, days: int) -> None:
     """Logs what the model is told about the topics already made (the list itself is in the model's input)."""
-    saved, history = saved or [], history or []
     by_hand = sum(1 for e in history if e.get("own_topic"))
     undated = sum(1 for e in history if not e.get("news_date"))
     trace.log("  Topics already made: the model sees %s made for %s in the last %d days (%d added by hand) and must "
@@ -801,8 +735,8 @@ def _trace_history(saved: list[dict] | None, history: list[dict] | None, industr
 
 
 def _drop_repeats(topics: list[dict], history: list[dict]) -> tuple[list[dict], list[dict]]:
-    """Improved version: leaves out every topic the model marked as covered by a topic already made, and logs what
-    the model said about each topic. Returns (new topics, topics left out)."""
+    """Leaves out every topic the model marked as covered by a topic already made, and logs what the model said
+    about each topic. Returns (new topics, topics left out)."""
     kept, repeats = topic_history.split_repeats(topics, history)
     trace.log("  Topics already made: %s, %s left out.", _plural(len(kept), "new topic", "new topics"),
               _plural(len(repeats), "repeat", "repeats"))
@@ -815,9 +749,9 @@ def _drop_repeats(topics: list[dict], history: list[dict]) -> tuple[list[dict], 
 
 
 def _apply_update_windows(config: ResearchConfig, topics: list[dict]) -> tuple[list[dict], list[dict]]:
-    """Improved version: keeps each topic only inside its update window (major: the last `major_window_days` days,
-    minor: the last `minor_window_days`, by its first article's day), adds the major-update score boost, and logs
-    every label with the model's reason. Returns (kept topics, topics left out)."""
+    """Keeps each topic only inside its update window (major: the last `major_window_days` days, minor: the last
+    `minor_window_days`, by its first article's day), adds the major-update score boost, and logs every label with
+    the model's reason. Returns (kept topics, topics left out)."""
     today = update_rules.ist_day(_now())
     kept, left_out = update_rules.apply(topics, today, config.major_window_days, config.minor_window_days,
                                         config.major_score_boost)
@@ -836,14 +770,12 @@ def _apply_update_windows(config: ResearchConfig, topics: list[dict]) -> tuple[l
     return kept, left_out
 
 
-def _trace_final(topics: list[Topic], spare: list[dict], requested_count: int, is_improved: bool,
-                 step_no: int) -> None:
+def _trace_final(topics: list[Topic], spare: list[dict], requested_count: int, step_no: int) -> None:
     if not trace.enabled():
         return
     trace.log("")
-    trace.log("STEP %d  Final topics: the top %d by score%s", step_no, requested_count,
-              " (equal scores are all kept; on equal scores blog topics come first, then more sources)"
-              if is_improved else "")
+    trace.log("STEP %d  Final topics: the top %d by score (equal scores are all kept; on equal scores blog topics come "
+              "first, then more sources)", step_no, requested_count)
     for t in topics:
         kind = f"{t.update_type} | " if t.update_type else ""
         pillar = f"{t.pillar} | " if t.pillar else ""

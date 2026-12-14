@@ -114,10 +114,7 @@ export interface LoginResponse {
   user: User;
 }
 
-/** Which Research Agent runs: "classic" (the current version) or "improved". */
-export type ResearchMode = "classic" | "improved";
-
-/** One article an improved-version topic is built from. */
+/** One article a researched topic is built from. */
 export interface TopicSourceItem {
   source: string;
   title: string;
@@ -138,13 +135,13 @@ export interface Topic {
   industry: string;
   is_own_topic: boolean;
   author_name: string | null;
-  // Improved version only (empty for the current version): every article the topic is built from, its Dynatech
-  // product pillar, and whether it is borderline (Marketing rules). Returned with the run, not stored per topic.
+  // Every article the topic is built from, its Dynatech product pillar, and whether it is borderline (Marketing
+  // rules). Returned with the run; empty for topics added by hand and for topics of the earlier, removed version.
   sources?: TopicSourceItem[];
   pillar?: string | null;
   needs_review?: boolean;
   review_reason?: string | null;
-  /** Improved version: the model's label (a major update counts for 7 days, a minor one for 14) and its reason. */
+  /** The model's label (a major update counts for 7 days, a minor one for 14) and its reason. */
   update_type?: "major" | "minor" | null;
   update_reason?: string | null;
 }
@@ -168,15 +165,13 @@ export interface ResearchRunResult {
   used_web_search: boolean;
   topics_per_run: number;
   generated_at_utc: string;
-  /** Which version made the run. */
-  mode?: ResearchMode;
-  /** Improved version only: fetched articles the Marketing rules (or a YouTube link) kept away from the model. */
+  /** Fetched articles the Marketing rules (or a YouTube link) kept away from the model. */
   excluded_items?: { title: string; url: string; source: string; reason: string }[];
-  /** Improved version only: topics the scope judge left out as outside Dynatech's scope. */
+  /** Topics the scope judge left out as outside Dynatech's scope. */
   judged_out?: LeftOutItem[];
-  /** Improved version only: topics older than their update window (a major update older than 7 days). */
+  /** Topics older than their update window (a major update older than 7 days). */
   outside_window?: LeftOutItem[];
-  /** Improved version only: topics left out because a topic already made (last 30 days) covers the same announcement. */
+  /** Topics left out because a topic already made (last 30 days) covers the same announcement. */
   repeats?: LeftOutItem[];
   /** The step-by-step process log of the run that returned this result (every run writes one). */
   log_file?: string | null;
@@ -455,31 +450,24 @@ export function triggerResearch(
   industry: string,
   topicsPerRun: number,
   refresh: boolean,
-  mode: ResearchMode = "classic",
 ): Promise<ResearchRunResult> {
   const params = new URLSearchParams({
     industry,
     refresh: String(refresh),
     topics_per_run: String(topicsPerRun),
-    mode,
   });
   return request<ResearchRunResult>(`/research/run?${params}`, { method: "POST" }, token);
 }
 
-export function getTodaysTopics(
-  industry: string,
-  topicsPerRun?: number,
-  mode: ResearchMode = "classic",
-): Promise<ResearchRunResult> {
-  const params = new URLSearchParams({ industry, mode });
+export function getTodaysTopics(industry: string, topicsPerRun?: number): Promise<ResearchRunResult> {
+  const params = new URLSearchParams({ industry });
   if (topicsPerRun) params.set("topics_per_run", String(topicsPerRun));
   return request<ResearchRunResult>(`/research/topics?${params}`);
 }
 
-/** Where a topic came from: every article/video of an improved-version topic, or the one source of the others. */
+/** Where a topic came from: every article of a researched topic, or the one link of the others. */
 export interface TopicSources {
   topic_id: number;
-  research_mode: ResearchMode;
   sources: TopicSourceItem[];
 }
 

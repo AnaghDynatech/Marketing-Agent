@@ -1,4 +1,4 @@
-"""Major and minor updates (improved Research Agent only; requirement from the user and the Marketing team).
+"""Major and minor updates (Research Agent; requirement from the user and the Marketing team).
 
 Every topic is labelled by the model that writes it: a MAJOR update (customers can do something they could not do
 before, or must act or plan) or a MINOR update (the same thing as before, better, faster, in more places or with more

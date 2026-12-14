@@ -339,8 +339,9 @@
   }
 }
 
-/* ---- Research Agent: version hint, and the improved-version parts of a topic card ---- */
-.ui-version-hint {
+/* ---- Research Agent: how topics are made (under the run form), the run's log line, and a topic card's pillar,
+   update type, review flag and sources ---- */
+.ui-run-hint {
   margin: 0;
   font-size: 12px;
   line-height: 18px;

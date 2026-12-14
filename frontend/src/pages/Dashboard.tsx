@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { Button, NumberInput, SegmentedControl, Select, Switch, Textarea, TextInput } from "@mantine/core";
+import { Button, NumberInput, Select, Switch, Textarea, TextInput } from "@mantine/core";
 import {
   IconArrowRight,
   IconChevronDown,
@@ -37,25 +37,18 @@ const MAX_TOPICS_PER_RUN = 10;
 const VISIBLE_TOPICS = 6;
 const BANNER_METRICS = ["Status", "Source", "Articles read", "Generated"];
 
-const VERSION_LABELS: Record<api.ResearchMode, string> = {
-  classic: "Current version",
-  improved: "Improved version",
-};
-const VERSION_HINTS: Record<api.ResearchMode, string> = {
-  classic:
-    "Current version: one article per topic, from articles published in the last 15 days. Topics come from the blog sources; when they give too few, a web search fills the rest. Videos are on the Video Agent page.",
-  improved:
-    "Improved version: each topic is built from all the articles about the same announcement and follows the Marketing team's rules. It never repeats a topic made for this industry in the last 30 days, including topics added by hand. Every topic is a major update (counts for 7 days, with a small score boost) or a minor update (counts for 14 days). When the blog sources give too few topics, a web search fills the rest; a scope judge leaves out topics outside Dynatech's scope, and the top topics are kept by score, equal scores included. Videos are on the Video Agent page.",
-};
+// How the Research Agent makes topics, shown under the run form.
+const RESEARCH_HINT =
+  "Each topic is built from all the articles about the same announcement and follows the Marketing team's rules. It never repeats a topic made for this industry in the last 30 days, including topics added by hand. Every topic is a major update (counts for 7 days, with a small score boost) or a minor update (counts for 14 days). When the blog sources give too few topics, a web search fills the rest; a scope judge leaves out topics outside Dynatech's scope, and the top topics are kept by score, equal scores included. Videos are on the Video Agent page.";
 
 type LoadState = "loading" | "ready" | "none" | "error";
 type RunLoad = { state: LoadState; run: api.ResearchRunResult | null };
 type OwnTopicsLoad = { state: LoadState; topics: api.OwnTopic[] };
 
-// Today's run for an industry and version; a 404 means that version has no run yet today.
-async function fetchTodaysRun(industry: string, mode: api.ResearchMode): Promise<RunLoad> {
+// Today's run for an industry; a 404 means there is no run yet today.
+async function fetchTodaysRun(industry: string): Promise<RunLoad> {
   try {
-    return { state: "ready", run: await api.getTodaysTopics(industry, undefined, mode) };
+    return { state: "ready", run: await api.getTodaysTopics(industry) };
   } catch (err) {
     return { state: err instanceof ApiError && err.status === 404 ? "none" : "error", run: null };
   }
@@ -75,9 +68,6 @@ export default function Dashboard() {
   const [industry, setIndustry] = useState(INDUSTRIES[0]);
   const [topicsPerRun, setTopicsPerRun] = useState<number | string>(10);
   const [forceRefresh, setForceRefresh] = useState(false);
-  // Which Research Agent version runs and whose results are shown (for this visit).
-  const [mode, setMode] = useState<api.ResearchMode>("classic");
-  const modeRef = useRef<api.ResearchMode>("classic");
 
   // Today's run: loaded on open (so results survive navigation and refresh),
   // replaced by the result of "Generate topics".
@@ -112,8 +102,8 @@ export default function Dashboard() {
 
   useEffect(() => {
     const requestId = ++runRequest.current;
-    fetchTodaysRun(industry, mode).then((loaded) => applyRun(requestId, loaded));
-  }, [industry, mode, applyRun]);
+    fetchTodaysRun(industry).then((loaded) => applyRun(requestId, loaded));
+  }, [industry, applyRun]);
 
   useEffect(() => {
     fetchOwnTopics(industry).then(applyOwnTopics);
@@ -122,16 +112,7 @@ export default function Dashboard() {
   function loadTodaysRun() {
     const requestId = ++runRequest.current;
     setRunState("loading");
-    fetchTodaysRun(industry, mode).then((loaded) => applyRun(requestId, loaded));
-  }
-
-  function changeMode(value: string) {
-    const next: api.ResearchMode = value === "improved" ? "improved" : "classic";
-    if (next === mode) return;
-    modeRef.current = next;
-    setMode(next);
-    setRunState("loading");
-    setShowAllTopics(false);
+    fetchTodaysRun(industry).then((loaded) => applyRun(requestId, loaded));
   }
 
   function loadOwnTopics() {
@@ -159,7 +140,7 @@ export default function Dashboard() {
     const hadRun = runState === "ready";
     const hadOwnTopics = ownState === "ready";
     setRefreshing(true);
-    Promise.all([fetchTodaysRun(industry, mode), fetchOwnTopics(industry)])
+    Promise.all([fetchTodaysRun(industry), fetchOwnTopics(industry)])
       .then(([run, own]) => {
         if (run.state !== "error" || !hadRun) applyRun(requestId, run);
         if (own.state !== "error" || !hadOwnTopics) applyOwnTopics(own);
@@ -185,33 +166,28 @@ export default function Dashboard() {
       Math.min(MAX_TOPICS_PER_RUN, Number(topicsPerRun) || MIN_TOPICS_PER_RUN),
     );
     setRunning(true);
-    const runMode = mode;
-    const versionName = VERSION_LABELS[runMode].toLowerCase();
 
     const notifId = `research-run-${Date.now()}`;
     notify.loading({
       id: notifId,
-      title: `Generating topics (${versionName})...`,
+      title: "Generating topics...",
       message: "This can take a minute or two (reading the blog sources). Feel free to keep working.",
     });
 
     try {
-      const run = await api.triggerResearch(token, industry, requestedCount, refresh, runMode);
-      // Show it only if the same version is still selected (a run can finish after the switch was changed).
-      if (modeRef.current === runMode) {
-        runRequest.current++; // a slower page-open load must not overwrite this result
-        setResult(run);
-        setRunState("ready");
-        setShowAllTopics(false);
-      }
+      const run = await api.triggerResearch(token, industry, requestedCount, refresh);
+      runRequest.current++; // a slower page-open load must not overwrite this result
+      setResult(run);
+      setRunState("ready");
+      setShowAllTopics(false);
       notify.update({
         id: notifId,
         tone: getStatus("run", run.status).tone,
         autoClose: 6000,
-        title: `Topics generated (${versionName})`,
+        title: "Topics generated",
         message: `${run.topics.length} topics ready (${run.status}, ${
           run.from_cache ? "from cache" : "freshly generated"
-        })${modeRef.current === runMode ? "" : `. Switch to ${VERSION_LABELS[runMode]} to see them.`}`,
+        })`,
       });
     } catch (err) {
       notify.update({
@@ -282,12 +258,11 @@ export default function Dashboard() {
 
   const generatedAt = result ? formatTime(result.generated_at_utc) : "";
   const topics = result?.topics ?? [];
-  const runMode: api.ResearchMode = result?.mode === "improved" ? "improved" : "classic";
   const excludedItems = result?.excluded_items ?? [];
   const judgedOut = result?.judged_out ?? [];
   const outsideWindow = result?.outside_window ?? [];
   const repeats = result?.repeats ?? [];
-  const runKey = result ? `${runMode}-${result.generated_at_utc}` : "none";
+  const runKey = result ? result.generated_at_utc : "none";
   const shownTopics = showAllTopics ? topics : topics.slice(0, VISIBLE_TOPICS);
   const warnings = result?.warnings ?? [];
   const showRunSkeleton = runState === "loading" || (running && runState !== "ready");
@@ -318,17 +293,6 @@ export default function Dashboard() {
         <SectionCard
           title="New research run"
           caption="Research runs once a day per industry. Running again reuses today's topics unless you ignore the cache."
-          actions={
-            <SegmentedControl
-              aria-label="Research Agent version"
-              value={mode}
-              onChange={changeMode}
-              data={[
-                { value: "classic", label: VERSION_LABELS.classic },
-                { value: "improved", label: VERSION_LABELS.improved },
-              ]}
-            />
-          }
         >
           <FilterBand>
             <Select
@@ -371,7 +335,7 @@ export default function Dashboard() {
               Generate topics
             </Button>
           </FilterBand>
-          <p className="ui-version-hint">{VERSION_HINTS[mode]}</p>
+          <p className="ui-run-hint">{RESEARCH_HINT}</p>
 
           {running && (
             <Notice tone="info">
@@ -413,10 +377,8 @@ export default function Dashboard() {
             card
             compact
             icon={IconNews}
-            title={mode === "improved" ? "No improved run yet today." : "No research run yet today."}
-            description={`Generate topics to see today's ${
-              mode === "improved" ? "improved-version " : ""
-            }topics for ${industry}.`}
+            title="No research run yet today."
+            description={`Generate topics to see today's topics for ${industry}.`}
             action={
               <Button
                 variant="default"
@@ -432,9 +394,9 @@ export default function Dashboard() {
           <>
             <SummaryBanner
               icon={IconNews}
-              eyebrow={`Today's run, ${VERSION_LABELS[runMode].toLowerCase()}`}
+              eyebrow="Today's run"
               title={`${topics.length} ${topics.length === 1 ? "topic" : "topics"} for ${result.industry || industry}`}
-              caption={runMode === "improved" ? "Ranked by score, equal scores kept" : "Ranked by relevance to your sources"}
+              caption="Ranked by score, equal scores kept"
               metrics={[
                 { label: "Status", value: <StatusChip kind="run" value={result.status} /> },
                 { label: "Source", value: result.from_cache ? "From cache" : "Fresh run" },
@@ -503,7 +465,7 @@ export default function Dashboard() {
             />
 
             {result.log_file && (
-              <p className="ui-version-hint ui-run-log">
+              <p className="ui-run-hint ui-run-log">
                 The full process log of this run is saved in <code>{result.log_file}</code>.
               </p>
             )}

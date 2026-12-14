@@ -15,6 +15,9 @@
 /Topics.csv
 *.session.sql
 
+# Local notes: the commands to start the servers
+/command.txt
+
 # Bundled local Postgres/pgAdmin install - not project code, can contain real DB data
 backend/pg/
 

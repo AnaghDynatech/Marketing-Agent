@@ -39,14 +39,16 @@ be added later by inserting rows into the `sources`/`industries` tables.
   Valid range: `MIN_TOPICS_PER_RUN`-`MAX_TOPICS_PER_RUN` in `config.py`
   (currently 1-50).
 - **Topics from blogs, videos from the Video Agent (Marketing team's rule)**:
-  1. *Topic generation* (Research Agent) reads the **blog sources first**, in
-     both versions (current and improved). YouTube and eBook sources never
-     become topics. Marketing's rules for every run:
-     - **Maximum article age: 15 days (current version).** Only articles
-       published in the last `RESEARCH_MAX_ARTICLE_AGE_DAYS` days (default
-       15) can become topics; older articles and articles with no date are
-       left out (the process log names them).
-     - **Major and minor updates (improved version).** The model that writes
+  1. *Topic generation* (Research Agent) reads the **blog sources first**.
+     YouTube and eBook sources never become topics. Each topic is built from
+     all the articles about the same announcement (`research_agent/improved.py`;
+     an earlier version that made one topic per article was removed on
+     14 Dec 2026). Marketing's rules for every run:
+     - **Maximum article age: 14 days.** Only articles published in the last
+       `RESEARCH_MINOR_WINDOW_DAYS` days (default 14, whole IST days) can
+       become topics; older articles and articles with no date are left out
+       (the process log names them).
+     - **Major and minor updates.** The model that writes
        the topics labels each one a *major* update (customers can do something
        they could not do before, or must act or plan: general availability,
        licensing, end of support) or a *minor* one (the same thing, better or
@@ -63,12 +65,13 @@ be added later by inserting rows into the `sources`/`industries` tables.
        topic the model is unsure about is flagged "Needs review". Topics
        left out by the windows are listed on the Research page and in the
        log. The label is saved with the topic's details in `audit_log`.
-     - **Never the same topic twice (improved version).** The model that
+     - **Never the same topic twice.** The model that
        writes the topics also gets every topic made for the industry in the
        last `RESEARCH_TOPIC_HISTORY_DAYS` days (default 30, longer than the
        14-day window because a fresh recap of older news still passes it) as
-       a numbered list (`research_agent/topic_history.py`). That covers both
-       versions, every refresh, and topics added by hand. A topic whose post
+       a numbered list (`research_agent/topic_history.py`). That covers every
+       run and refresh (also the earlier version's topics), and topics added
+       by hand. A topic whose post
        was deleted or rejected still counts; other industries' topics don't.
        Each line has the day its news came out (the earliest stored article
        date; else the fetch log's date of its main article; else "made" and
@@ -97,8 +100,8 @@ be added later by inserting rows into the `sources`/`industries` tables.
        not news) and on community.fabric.microsoft.com (it refuses automated
        readers) are never used (`SKIPPED_SITES`); the search is told so, and
        the code skips them too. Web topics have `source_type="web_news"` (shown
-       as "Web search"), go through the same checks (the scope judge in the
-       improved version) and come after blog topics with the same score. If
+       as "Web search"), go through the same checks (the scope judge too)
+       and come after blog topics with the same score. If
        the web search finds too few as well, the run is `partial` with a
        warning. Switch it off with `RESEARCH_WEB_FILL=0`.
      - **How a blog source is read** (`research_agent/fetchers/blog_fetcher.py`).
@@ -124,7 +127,7 @@ be added later by inserting rows into the `sources`/`industries` tables.
        404) is only listed as skipped in the run's warnings and the log; it
        is not removed or disabled, so Marketing can decide what to do with it.
      - **A link is used once.** An article that was the main or a supporting
-       article of an earlier topic (any run, either version) is not used
+       article of an earlier topic (any run) is not used
        again; deleting a topic frees its links.
   2. *Video Agent* (`video_agent/agent.py`, `POST /videos/run`, the Video
      Agent page) keeps the newest YouTube videos and Shorts from the YouTube
@@ -177,17 +180,16 @@ be added later by inserting rows into the `sources`/`industries` tables.
   item is in scope only with a pillar, at least one listed product and no
   excluded area. It is fail-closed: no clear "in scope" answer means out of
   scope, and a title naming an excluded word is always out of scope. Used by
-  the Video Agent for every video and by the **improved** Research Agent for
-  every topic (it asks for 3 spare topics so dropped ones can be replaced;
-  dropped topics come back as `judged_out`). The current version does not
-  use it.
-- **Research Agent process log**: every research run, in both versions and
-  also when it returns today's cached result, writes a step-by-step log to
-  `backend/research_agent_logs/research_<time>_<industry>_<current|improved>.log`:
+  the Video Agent for every video and by the Research Agent for every topic
+  (it asks for 3 spare topics so dropped ones can be replaced; dropped topics
+  come back as `judged_out`).
+- **Research Agent process log**: every research run, also when it returns
+  today's cached result, writes a step-by-step log to
+  `backend/research_agent_logs/research_<time>_<industry>.log`:
   each blog source read (articles, newest date, time), how many articles
   reach the model and why others were left out, the model's instructions
   (once), input and raw answer, broken rules and the retry, the scope
-  judge's input and verdicts (improved), the final topics with their
+  judge's input and verdicts, the final topics with their
   sources, the result and timings. The run's `log_file` names it (shown on
   the Research Agent page and stored in the run's `audit_log` entry). The
   folder is git-ignored; old logs are kept until deleted by hand. The log
@@ -199,7 +201,7 @@ be added later by inserting rows into the `sources`/`industries` tables.
   "Marketing Agent - Research Agent"), every research run is one trace in
   LangSmith: *Research Agent run* (what was asked, the result) with the steps
   *Read blog sources*, *Choose articles*, *Write topics*, *Scope judge*
-  (improved) and *Web search* (its search, the pages read, and the web topics'
+  and *Web search* (its search, the pages read, and the web topics'
   own Write topics / Scope judge), each model call nested in its step with
   its instructions, input, answer, tokens and time
   (`research_agent/ls_tracing.py`). Only the model calls and short step
@@ -304,7 +306,9 @@ python -m uvicorn app.main:app --reload --port 8000
 - `GET /research/topics?industry=IT&topics_per_run=10` - reads today's cached
   topics only (404 if no matching run has happened yet today).
   `topics_per_run` is optional here too - omit it to get the latest run
-  regardless of count.
+  regardless of count. Runs saved by the earlier, removed version of the
+  Research Agent are never returned here (nor as the last good run when a
+  run fails); their topics stay on the Topics page.
 - `POST /sources/upload` (multipart: `file`, `industry`, optional `category`/
   `note`) - bulk-imports a matching xlsx, or stores+registers any other file
 - `GET /sources?industry=IT` - lists current sources

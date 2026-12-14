@@ -2,7 +2,7 @@
 scope (scope.py). It only judges, it never writes content: for every item it says in or out of scope, the pillar,
 the excluded area if any, and a one-line reason.
 
-It is a separate layer after the agent's own work: the improved Research Agent judges its topics, the Video Agent
+It is a separate layer after the agent's own work: the Research Agent judges its topics, the Video Agent
 judges every video before saving it. All items of a run go to the model in one call.
 
 Fail-closed: an item the judge gives no clear "in scope" answer for is treated as out of scope. Its answer is also

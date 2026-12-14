@@ -12,7 +12,7 @@ const UPDATE_HINTS = {
 } as const;
 
 // One researched topic: rank, source kind, score, title (2 lines), caption (3 lines),
-// "Open source" link and a date label in the footer. An improved-version topic can also show its pillar, whether it
+// "Open source" link and a date label in the footer. A researched topic can also show its pillar, whether it
 // is a major or minor update (the model's reason on hover), a "Needs review" chip (reason on hover) and the articles
 // it is built from.
 export function TopicCard({
@@ -37,7 +37,7 @@ export function TopicCard({
   link?: string | null;
   dateLabel?: string;
   pillar?: string | null;
-  /** Improved version: a major or a minor update, with the model's one-line reason. */
+  /** A major or a minor update, with the model's one-line reason. */
   updateType?: "major" | "minor" | null;
   updateReason?: string | null;
   /** Set when the topic is borderline and needs a person's review. */

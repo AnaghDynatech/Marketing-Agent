@@ -1,4 +1,4 @@
-"""The improved Research Agent version (research_agent/improved.py) and the version switch in the pipeline.
+"""The Research Agent: its topic writer (research_agent/improved.py) and the whole pipeline.
 
 Mocks only: the model, the fetchers and every cache/database function are replaced in memory, and any attempt to
 reach the database fails. No database is created or used.
@@ -160,15 +160,22 @@ def test_top_n_keeps_equal_scores_and_prefers_more_sources():
     assert [t["n"] for t in improved.select_top(ranked, 3)] == ["c", "b", "a"]  # exactly N, ties at the top kept
 
 
-# ================================================================================= same tables, kept per version
+# ======================================================= runs of the earlier, removed version stay in the same tables
 
-def test_an_improved_run_is_marked_in_its_stored_warnings_and_the_mark_is_hidden_again():
-    run = ResearchRunResult(industry="IT", ist_date="2026-12-08", status="ok", warnings=["x"], mode="improved")
+def test_every_run_is_marked_in_its_stored_warnings_and_the_mark_is_hidden_again():
+    run = ResearchRunResult(industry="IT", ist_date="2026-12-08", status="ok", warnings=["x"])
     stored = cache.stored_warnings(run)
     assert stored == ["x", cache.IMPROVED_RUN_MARKER]
-    assert cache.split_marker(stored) == (["x"], "improved")
-    classic = ResearchRunResult(industry="IT", ist_date="2026-12-08", status="ok", warnings=["x"])
-    assert cache.stored_warnings(classic) == ["x"] and cache.split_marker(["x"]) == (["x"], "classic")
+    assert cache.is_marked(stored) and cache.visible_warnings(stored) == ["x"]
+    assert not cache.is_marked(["x"]) and cache.visible_warnings(None) == []  # a run of the earlier, removed version
+
+
+def test_todays_cache_and_the_last_good_run_never_return_a_run_of_the_earlier_version():
+    from sqlalchemy.dialects import postgresql
+
+    sql = str(cache._made_by_this_version().compile(dialect=postgresql.dialect(),
+                                                    compile_kwargs={"literal_binds": True}))
+    assert cache.IMPROVED_RUN_MARKER in sql and "NOT" not in sql.upper()
 
 
 # ============================================================================================ the whole run (mocks)
@@ -196,12 +203,12 @@ def web_search_response(urls):
     return SimpleNamespace(output=[SimpleNamespace(type="web_search_call"), message])
 
 
-def _run(mode, answers, sources, items_by_source, judge_out=(), judge_down=False, web=None, config=CONFIG,
+def _run(answers, sources, items_by_source, judge_out=(), judge_down=False, web=None, config=CONFIG,
          used_before=frozenset(), web_down=False, history=()):
     """One whole run with mocks. `web`: {url: the page read from it (a Candidate), or None if unreadable}, the
     links the web search returns, in order (none by default). `web_down`: the web search can't be reached.
-    `history`: the topics already made that the improved version shows the model (topic_history.saved_entry dicts,
-    newest first, as cache.recent_topic_history returns them)."""
+    `history`: the topics already made that the model is shown (topic_history.saved_entry dicts, newest first, as
+    cache.recent_topic_history returns them)."""
     web = web or {}
     calls = SimpleNamespace(fetched=[], web_searches=[], saved=None, instructions=[], inputs=[], judged=[],
                             pages_read=[])
@@ -253,7 +260,7 @@ def _run(mode, answers, sources, items_by_source, judge_out=(), judge_down=False
         st.enter_context(patch.object(pipeline.notifier, "notify", lambda *a, **k: None))
         client = st.enter_context(patch("research_agent.llm_client.OpenAI"))
         client.return_value.responses.create.side_effect = create
-        result = pipeline.run_research(config, "IT", refresh=True, mode=mode)
+        result = pipeline.run_research(config, "IT", refresh=True)
     return result, calls
 
 
@@ -264,13 +271,8 @@ ITEMS = {FABRIC.url: [item(FABRIC, "a", "Fabric billing update", 1), item(FABRIC
                                  CHANNEL.category, CHANNEL.url, NOW, "A walkthrough.")]}
 
 
-CLASSIC_ANSWER = [{"item_id": 0, "topic_name": "Topic", "caption": "A caption.", "short_brief": "Brief.", "score": 80}]
-
-
-@pytest.mark.parametrize("mode", ["classic", "improved"])
-def test_both_versions_read_the_blog_sources_and_never_youtube_or_ebooks(mode):
-    answer = [topic([0], 80)] if mode == "improved" else CLASSIC_ANSWER
-    result, calls = _run(mode, [answer], [FABRIC, CHANNEL, EBOOK, D365], ITEMS)
+def test_topics_come_from_the_blog_sources_never_youtube_or_ebooks():
+    result, calls = _run([[topic([0], 80)]], [FABRIC, CHANNEL, EBOOK, D365], ITEMS)
     assert sorted(calls.fetched) == sorted([FABRIC.url, D365.url])  # the YouTube and eBook sources are not read
     assert "youtube" not in calls.inputs[0].lower() and "video" not in calls.inputs[0]
     assert all(s.source_type == "blog" for s in result.skipped_sources)  # no notice about the other sources
@@ -282,17 +284,16 @@ def test_both_versions_read_the_blog_sources_and_never_youtube_or_ebooks(mode):
 
 
 def test_a_run_with_no_blog_source_fails_with_a_plain_reason():
-    result, calls = _run("classic", [], [CHANNEL, EBOOK], ITEMS)
+    result, calls = _run([], [CHANNEL, EBOOK], ITEMS)
     assert result.status == "failed" and calls.web_searches == []
     assert result.warnings == ["No blog sources set up for industry 'IT' yet. Topics are made from the blog sources "
                                "(YouTube and eBook sources are not used)."]
 
 
-def test_an_improved_run_applies_the_rules_and_returns_sources():
+def test_a_run_applies_the_rules_and_returns_sources():
     # items newest first: 0 = Fabric billing, 1 = Fabric in D365 (the Cobalt article is left out before the model)
     answer = [topic([0, 1], 80, primary=0)]
-    result, calls = _run("improved", [answer], [FABRIC, D365], ITEMS)
-    assert result.mode == "improved" and calls.saved.mode == "improved"
+    result, calls = _run([answer], [FABRIC, D365], ITEMS)
     assert [x["title"] for x in result.excluded_items] == ["Azure Cobalt 200 VMs"]
     t = result.topics[0]
     assert t.source_link == f"{FABRIC.url}a" and t.pillar == "Data & BI"
@@ -301,9 +302,9 @@ def test_an_improved_run_applies_the_rules_and_returns_sources():
     assert "type: blog | source: Microsoft Fabric" in calls.inputs[0]
 
 
-def test_the_scope_judge_checks_every_improved_topic_and_drops_the_ones_outside_the_scope():
+def test_the_scope_judge_checks_every_topic_and_drops_the_ones_outside_the_scope():
     answer = [topic([0], 90, name="Microsoft earnings call"), topic([1], 80, name="Fabric in Dynamics 365 reports")]
-    result, calls = _run("improved", [answer], [FABRIC, D365], ITEMS, judge_out={"Microsoft earnings call"})
+    result, calls = _run([answer], [FABRIC, D365], ITEMS, judge_out={"Microsoft earnings call"})
     # A few spare topics are asked for, so the ones the judge drops can be replaced: 10 + 3.
     assert f"the {10 + improved.JUDGE_SPARE_TOPICS} best" in calls.instructions[0]
     assert calls.judged == [["Microsoft earnings call", "Fabric in Dynamics 365 reports"]]  # one call for all topics
@@ -325,7 +326,7 @@ def test_the_judge_reads_each_topic_with_its_source_articles():
         return real(llm, items, kind)
 
     with patch.object(scope_judge, "judge", spy):
-        _run("improved", [[topic([0, 1], 85, name="Fabric billing")]], [FABRIC, D365], ITEMS)
+        _run([[topic([0, 1], 85, name="Fabric billing")]], [FABRIC, D365], ITEMS)
     (item,) = seen
     assert item.title == "Fabric billing"
     assert item.fields == [("caption", "A caption that fits. It says why."), ("brief", "Why a company audience would care."),
@@ -335,35 +336,23 @@ def test_the_judge_reads_each_topic_with_its_source_articles():
 
 def test_when_the_judge_is_down_or_finds_nothing_in_scope_the_run_fails_with_a_plain_reason():
     answer = [topic([0], 90, name="Microsoft earnings call")]
-    result, _ = _run("improved", [answer], [FABRIC, D365], ITEMS, judge_down=True)
+    result, _ = _run([answer], [FABRIC, D365], ITEMS, judge_down=True)
     assert result.status == "failed" and result.warnings[0].startswith("The scope judge failed:")
-    result, calls = _run("improved", [list(answer)], [FABRIC, D365], ITEMS, judge_out={"Microsoft earnings call"})
+    result, calls = _run([list(answer)], [FABRIC, D365], ITEMS, judge_out={"Microsoft earnings call"})
     assert len(calls.web_searches) == 1  # the web search looked for all 10, and found none either
     assert result.status == "failed" and result.warnings == [
         "The scope judge found no topic inside Dynatech's scope. The web search found none either."]
 
 
-def test_the_current_version_keeps_its_own_prompt():
-    classic_answer = [{"item_id": 0, "topic_name": "Topic", "caption": "A caption.", "short_brief": "Brief.", "score": 80}]
-    result, calls = _run("classic", [classic_answer], [FABRIC, D365], ITEMS)
-    assert calls.judged == []  # the scope judge is for the improved version only
-    assert result.mode == "classic" and result.excluded_items == [] and result.judged_out == []
-    assert "Marketing rules" not in calls.instructions[0]     # the original prompt
-    assert "blog articles" in calls.instructions[0] and "transcript" not in calls.instructions[0]
-    assert result.topics[0].pillar is None and result.topics[0].needs_review is False
-    # its one source is recorded like the improved version's (title, source name, date), to be stored with it
-    assert result.topics[0].sources == [{"source": "Microsoft Fabric", "title": "Fabric billing update",
-                                         "url": f"{FABRIC.url}a", "published": "2026-12-08", "is_primary": True}]
-    assert calls.saved.topics[0].sources == result.topics[0].sources
+def test_the_research_agent_has_one_version_only():
+    import inspect
+
+    assert "mode" not in inspect.signature(pipeline.run_research).parameters
+    assert not hasattr(pipeline.ResearchLLM, "rank_topics")  # the earlier one-article-per-topic writer is gone
+    assert not hasattr(ResearchRunResult(industry="IT", ist_date="2026-12-08", status="ok"), "mode")
 
 
-def test_an_unknown_mode_is_refused(_log_dir):
-    with pytest.raises(ValueError, match="classic or improved"):
-        pipeline.run_research(CONFIG, "IT", mode="turbo")
-    assert not _log_dir.exists()  # refused before anything ran: no log
-
-
-# ============================== Marketing team's rules: 15-day age limit, web search when short, a link used once
+# ============================== Marketing team's rules: 14-day age limit, web search when short, a link used once
 
 def page(slug, title, days, host="news.example"):
     """A page the web search found, as read by fetchers/web_page.py (days: its age; None: no date on the page)."""
@@ -372,32 +361,29 @@ def page(slug, title, days, host="news.example"):
                      None if days is None else NOW - timedelta(days=days), "What the page says.")
 
 
-def test_articles_older_than_15_days_or_without_a_date_never_reach_the_model(_log_dir):
+def test_articles_older_than_14_days_or_without_a_date_never_reach_the_model(_log_dir):
     menu_link = Candidate("Skip to content", f"{FABRIC.url}#main", "blog", FABRIC.category, FABRIC.url, None, "")
     items = {FABRIC.url: [item(FABRIC, "new", "Fabric billing update", 1), item(FABRIC, "edge", "OneLake shortcuts", 14 * 24),
                           item(FABRIC, "old", "Fabric news from last quarter", 16 * 24), menu_link]}
-    result, calls = _run("classic", [CLASSIC_ANSWER], [FABRIC], items, config=dataclasses.replace(CONFIG, topics_per_run=1))
+    result, calls = _run([[topic([0], 80)]], [FABRIC], items, config=dataclasses.replace(CONFIG, topics_per_run=1))
     assert re.findall(r"title: (.*)", calls.inputs[0]) == ["Fabric billing update", "OneLake shortcuts"]  # 14 days: in
     text = _log_text(result, _log_dir)
     assert "1 article with no publish date left out (their age can't be checked): 'Skip to content'." in text
-    assert "1 article older than 15 days left out (published before 2026-11-23)." in text
-    assert "2 articles are from the last 15 days." in text
+    assert "1 article older than 14 days left out (published before 2026-11-24)." in text
+    assert "2 articles are from the last 14 days." in text
 
 
 def test_when_every_article_is_too_old_the_web_search_looks_for_all_the_topics():
     items = {FABRIC.url: [item(FABRIC, "old", "Fabric news from last quarter", 40 * 24)]}
     fresh = page("fresh", "Fabric data agents now generally available", 2)
-    web_answer = [{"item_id": 0, "topic_name": "Fabric data agents", "caption": "A caption.", "short_brief": "Brief.",
-                   "score": 75}]
-    result, calls = _run("classic", [web_answer], [FABRIC], items, web={fresh.url: fresh})
+    result, calls = _run([[topic([0], 75, name="Fabric data agents")]], [FABRIC], items, web={fresh.url: fresh})
     assert len(calls.inputs) == 1 and "Fabric news from last quarter" not in calls.inputs[0]  # only the web page
     assert [t.source_link for t in result.topics] == [fresh.url] and result.used_web_search is True
     assert result.warnings == ["The blog sources gave 0 good topic(s); a web search added 1.",
                                "Still 9 short of 10: the web search found no more."]
 
 
-@pytest.mark.parametrize("mode", ["classic", "improved"])
-def test_when_the_blogs_give_too_few_topics_a_web_search_fills_the_rest(mode):
+def test_when_the_blogs_give_too_few_topics_a_web_search_fills_the_rest():
     fresh = page("fresh", "Fabric data agents now generally available", 2)
     used = "https://news.example/used-before"
     web = {fresh.url: fresh,
@@ -406,26 +392,19 @@ def test_when_the_blogs_give_too_few_topics_a_web_search_fills_the_rest(mode):
            "https://news.example/broken": None,  # can't be read
            f"{FABRIC.url}a": None,  # already read from a blog: never opened again
            used: None}  # already used by a saved topic: never opened again
-    if mode == "improved":
-        answers = [[topic([0], 80, name="Fabric billing")], [topic([0], 80, name="Fabric data agents")]]
-    else:
-        answers = [[dict(CLASSIC_ANSWER[0], topic_name="Fabric billing")],
-                   [dict(CLASSIC_ANSWER[0], topic_name="Fabric data agents")]]
-    result, calls = _run(mode, answers, [FABRIC, D365], ITEMS, web=web, used_before={used})
+    answers = [[topic([0], 80, name="Fabric billing")], [topic([0], 80, name="Fabric data agents")]]
+    result, calls = _run(answers, [FABRIC, D365], ITEMS, web=web, used_before={used})
 
     (search,) = calls.web_searches
     assert search["tools"] == [{"type": "web_search"}] and search["tool_choice"] == "required"
-    # the improved version reads the minor-update window, in whole IST days; the current version keeps 15 days
-    expected = ("published in the last 14 days, on or after 2026-11-24" if mode == "improved"
-                else "published in the last 15 days, on or after 2026-11-23")
-    assert expected in search["instructions"]
+    # the minor-update window, in whole IST days
+    assert "published in the last 14 days, on or after 2026-11-24" in search["instructions"]
     assert "  - Fabric billing" in search["instructions"]  # it is told which topics the run already has
     assert "Dynatech" in search["instructions"] and "marketplace" in search["instructions"].lower()  # scope, exclusions
     assert sorted(calls.pages_read) == sorted([fresh.url, "https://news.example/old", "https://news.example/undated",
                                                "https://news.example/broken"])
     assert re.findall(r"title: (.*)", calls.inputs[1]) == [fresh.title]  # only the readable, recent page
-    if mode == "improved":
-        assert calls.judged == [["Fabric billing"], ["Fabric data agents"]]  # web topics meet the scope judge too
+    assert calls.judged == [["Fabric billing"], ["Fabric data agents"]]  # web topics meet the scope judge too
 
     assert [t.topic_name for t in result.topics] == ["Fabric billing", "Fabric data agents"]  # equal: blog first
     assert [t.rank for t in result.topics] == [1, 2]
@@ -443,16 +422,16 @@ def test_when_the_blogs_give_too_few_topics_a_web_search_fills_the_rest(mode):
 def test_no_web_topics_when_the_blogs_give_enough_or_the_search_is_off_or_down(case, _log_dir):
     config = {"enough": dataclasses.replace(CONFIG, topics_per_run=1),
               "switched off": dataclasses.replace(CONFIG, web_fill=False)}.get(case, CONFIG)
-    result, calls = _run("classic", [CLASSIC_ANSWER], [FABRIC, D365], ITEMS, config=config, web_down=case == "down")
+    result, calls = _run([[topic([0], 80)]], [FABRIC, D365], ITEMS, config=config, web_down=case == "down")
     assert len(calls.web_searches) == (1 if case == "down" else 0)
     assert len(result.topics) == 1 and result.topics[0].source_type == "blog" and result.used_web_search is False
     text = _log_text(result, _log_dir)
     if case == "enough":
         assert result.status == "ok" and result.warnings == []
-        assert "STEP 4  Web search: not needed, the blogs gave 1 topic." in text
+        assert "STEP 5  Web search: not needed, the blogs gave 1 topic." in text
     elif case == "switched off":
         assert result.warnings == ["The blog sources gave 1 good topic(s), 9 short of 10."]
-        assert "STEP 4  Web search: switched off (RESEARCH_WEB_FILL), so the run stays 9 short." in text
+        assert "STEP 5  Web search: switched off (RESEARCH_WEB_FILL), so the run stays 9 short." in text
         assert "(switched off now: RESEARCH_WEB_FILL)" in text
     else:  # the run keeps its blog topics and says the search added none
         assert result.status == "partial"
@@ -461,7 +440,7 @@ def test_no_web_topics_when_the_blogs_give_enough_or_the_search_is_off_or_down(c
 
 
 def test_an_article_used_before_never_becomes_a_topic_again():
-    result, calls = _run("classic", [CLASSIC_ANSWER], [FABRIC, D365], ITEMS, used_before={f"{FABRIC.url}a"})
+    result, calls = _run([[topic([0], 80)]], [FABRIC, D365], ITEMS, used_before={f"{FABRIC.url}a"})
     assert "Fabric billing update" not in calls.inputs[0] and "Fabric in Dynamics 365 reports" in calls.inputs[0]
 
 
@@ -623,9 +602,8 @@ def test_skipped_sites_are_never_downloaded_and_a_redirect_to_one_is_dropped(_lo
            fabric: page("x", "Fabric feature summary", 2, host="community.fabric.microsoft.com"),
            "https://news.example/moved": page("moved", "Moved to the docs", 2, host="learn.microsoft.com"),
            fresh.url: fresh}
-    answers = [[dict(CLASSIC_ANSWER[0], topic_name="Fabric billing")],
-               [dict(CLASSIC_ANSWER[0], topic_name="Sentinel connector builder")]]
-    result, calls = _run("classic", answers, [FABRIC, D365], ITEMS, web=web)
+    answers = [[topic([0], 80, name="Fabric billing")], [topic([0], 80, name="Sentinel connector builder")]]
+    result, calls = _run(answers, [FABRIC, D365], ITEMS, web=web)
     assert sorted(calls.pages_read) == [fresh.url, "https://news.example/moved"]  # skipped sites are never opened
     assert re.findall(r"title: (.*)", calls.inputs[1]) == [fresh.title]  # the page that led to Learn is dropped
     text = _log_text(result, _log_dir)
@@ -649,13 +627,13 @@ def _log_text(result, log_dir) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def test_an_improved_run_writes_every_step_to_its_own_process_log(_log_dir):
+def test_a_run_writes_every_step_to_its_own_process_log(_log_dir):
     answer = [topic([0], 90, name="Microsoft earnings call"), topic([1], 80, name="Fabric in Dynamics 365 reports")]
-    result, _ = _run("improved", [answer], [FABRIC, D365, EBOOK], ITEMS, judge_out={"Microsoft earnings call"})
-    assert list(_log_dir.glob("research_*_IT_improved.log"))
+    result, _ = _run([answer], [FABRIC, D365, EBOOK], ITEMS, judge_out={"Microsoft earnings call"})
+    assert result.log_file.endswith("_IT.log")
     text = _log_text(result, _log_dir)
     for expected in [
-        "=== Research Agent run (improved version): industry IT, 10 topics asked for, today's cache ignored",
+        "=== Research Agent run: industry IT, 10 topics asked for, today's cache ignored",
         "STEP 1  Read 2 blog sources, up to 5 newest articles each",
         "read  Microsoft Fabric (https://fabric.example/blog/): 2 articles, newest 2026-12-08",
         "read  Whole D365 (https://d365.example/blog/): 1 article",
@@ -706,44 +684,38 @@ def test_an_improved_run_writes_every_step_to_its_own_process_log(_log_dir):
         assert expected in text, expected
 
 
-def test_a_current_version_run_logs_its_model_call_and_a_retry(_log_dir):
-    bad = [{"item_id": 0, "topic_name": "A", "caption": "One.", "short_brief": "Brief.", "score": 80},
-           {"item_id": 1, "topic_name": "B", "caption": "Two.", "short_brief": "Brief.", "score": 80}]  # tied scores
-    good = [{"item_id": 0, "topic_name": "A", "caption": "One.", "short_brief": "Brief.", "score": 80},
-            {"item_id": 1, "topic_name": "B", "caption": "Two.", "short_brief": "Brief.", "score": 70}]
-    result, _ = _run("classic", [bad, good], [FABRIC, D365], ITEMS)
+def test_a_run_logs_a_broken_answer_and_its_retry(_log_dir):
+    bad = [topic([0], 80, name="A", pillar="Gaming"), topic([1], 70, name="B")]  # a pillar Dynatech doesn't have
+    good = [topic([0], 80, name="A"), topic([1], 70, name="B")]
+    result, _ = _run([bad, good], [FABRIC, D365], ITEMS)
     text = _log_text(result, _log_dir)
-    assert "research_" in result.log_file and result.log_file.endswith("_IT_current.log")
     for expected in [
-        "=== Research Agent run (current version)",
-        "Current version: one article per topic",
         "Model call 1",
-        "The answer broke 1 rule(s); 2 topics are usable:",
-        "these scores are used more than once: [80]",
+        "The answer broke 1 rule(s); 1 topics are usable:",
+        "pillar must be one of",
         "Asking once more with these listed.",
         "Model call 2 (retry, with the broken rules listed at the end of the input)",
         "The answer passed the code checks: 2 usable topics.",
-        "STEP 4  Web search: the blogs gave 2 topics, 8 short of 10.",
-        "STEP 5  Final topics: the top 10 by score",
-        "#1  score 80 | A",
-        "#2  score 70 | B",
+        "STEP 5  Web search: the blogs gave 2 topics, 8 short of 10.",
+        "STEP 6  Final topics: the top 10 by score",
+        "#1  score 80 | minor | Data & BI | A",
+        "#2  score 70 | minor | Data & BI | B",
     ]:
         assert expected in text, expected
     assert text.count("Instructions to the model") == 1  # long texts are shown once per run
-    assert "Scope judge" not in text
 
 
 def test_a_cached_result_and_a_failed_run_are_logged_too(_log_dir):
     cached = ResearchRunResult(industry="IT", ist_date="2026-12-08", status="ok", from_cache=True,
                                generated_at_utc="2026-12-08T04:30:00+00:00")
     with patch.object(cache, "load_cached_run", lambda *a, **k: cached):
-        result = pipeline.run_research(CONFIG, "IT", mode="improved")
+        result = pipeline.run_research(CONFIG, "IT")
     assert result is cached and result.log_file
     text = (_project(_log_dir) / result.log_file).read_text(encoding="utf-8")
     assert "Today's saved run is returned: made 2026-12-08 04:30 UTC, 0 topics, status ok." in text
     assert "=== Result: ok, 0 topics (from the cache)." in text
 
-    failed, _ = _run("classic", [], [CHANNEL, EBOOK], ITEMS)
+    failed, _ = _run([], [CHANNEL, EBOOK], ITEMS)
     text = (_project(_log_dir) / failed.log_file).read_text(encoding="utf-8")
     assert "FAILED: No blog sources set up for industry 'IT' yet." in text
     assert "There is no earlier good run to show; the failed run is saved." in text
@@ -795,20 +767,25 @@ class _FakeSession:
         return Q()
 
 
-def _improved_result(mode="improved"):
+def _improved_result(sources="several"):
+    """A saved run with one topic built from several articles, from one, or with none recorded."""
+    several = sources == "several"
     t = SimpleNamespace(rank=1, topic_name="Fabric billing", caption="c", short_brief="b", source_type="blog",
                         source_link="https://fabric.example/blog/a", score=90, pillar="Data & BI", needs_review=False,
-                        review_reason=None, update_type="major" if mode == "improved" else None,
-                        update_reason="It is now generally available." if mode == "improved" else None,
+                        review_reason=None, update_type="major" if several else None,
+                        update_reason="It is now generally available." if several else None,
                         sources=[{"source": "Microsoft Fabric", "title": "Fabric billing", "url": "https://fabric.example/blog/a",
                                   "published": "2026-12-07", "is_primary": True},
                                  {"source": "Whole D365", "title": "Fabric in Dynamics 365 reports", "url": "https://d365.example/blog/b",
-                                  "published": None, "is_primary": False}] if mode == "improved" else [])
-    return ResearchRunResult(industry="IT", ist_date="2026-12-08", status="ok", topics=[t], mode=mode)
+                                  "published": None, "is_primary": False}] if several else [])
+    if sources == "one":
+        t.sources = [{"source": "Microsoft Fabric", "title": "Fabric billing", "url": "https://fabric.example/blog/a",
+                      "published": None, "is_primary": True}]
+    return ResearchRunResult(industry="IT", ist_date="2026-12-08", status="ok", topics=[t])
 
 
-@pytest.mark.parametrize("mode, records", [("improved", 1), ("classic", 0), ("classic-with-source", 1)])
-def test_every_topic_with_sources_gets_its_record_in_audit_log_when_saved(mode, records):
+@pytest.mark.parametrize("sources, records", [("several", 1), ("none", 0), ("one", 1)])
+def test_every_topic_with_sources_gets_its_record_in_audit_log_when_saved(sources, records):
     from app.db.models import AuditLog, Topic as TopicRow
 
     session = _FakeSession(query_rows={"Industry": [SimpleNamespace(id=1)]})
@@ -817,10 +794,7 @@ def test_every_topic_with_sources_gets_its_record_in_audit_log_when_saved(mode, 
     def get_session():
         yield session
 
-    result = _improved_result("classic" if mode.startswith("classic") else mode)
-    if mode == "classic-with-source":
-        result.topics[0].sources = [{"source": "Microsoft Fabric", "title": "Fabric billing", "url": "https://fabric.example/blog/a",
-                                     "published": None, "is_primary": True}]
+    result = _improved_result(sources)
     with patch.object(cache, "get_session", get_session):
         cache.save_run(CONFIG, result)
     audits = [r for r in session.added if isinstance(r, AuditLog)]
@@ -830,12 +804,12 @@ def test_every_topic_with_sources_gets_its_record_in_audit_log_when_saved(mode, 
     if records:
         a = audits[0]
         assert (a.action, a.entity_type, a.entity_id) == ("topic_sources", "topic", str(topics[0].id))
-        expected = ["https://fabric.example/blog/a"] + (["https://d365.example/blog/b"] if mode == "improved" else [])
+        expected = ["https://fabric.example/blog/a"] + (["https://d365.example/blog/b"] if sources == "several" else [])
         assert [s["url"] for s in a.details["sources"]] == expected
-        assert a.details["update_type"] == ("major" if mode == "improved" else None)  # the label is kept with it
+        assert a.details["update_type"] == ("major" if sources == "several" else None)  # the label is kept with it
 
 
-def test_sources_of_older_improved_runs_are_read_from_the_run_output_file():
+def test_sources_of_early_runs_are_read_from_the_run_output_file():
     saved = {"topics": [{"topic_name": "Fabric billing", "source_link": "https://fabric.example/blog/a",
                          "sources": [{"source": "Microsoft Fabric", "title": "Fabric billing", "url": "https://fabric.example/blog/a",
                                       "published": None, "is_primary": True}], "pillar": "Data & BI",
@@ -843,7 +817,7 @@ def test_sources_of_older_improved_runs_are_read_from_the_run_output_file():
     run = SimpleNamespace(ist_date=datetime(2026, 12, 8).date(), topics_per_run=5)
     rows = [SimpleNamespace(id=78, topic_name="Fabric billing", source_link="https://fabric.example/blog/a"),
             SimpleNamespace(id=79, topic_name="Something else", source_link="https://x.example/z")]
-    with patch.object(cache.file_output, "read_output", lambda industry, day, n, mode: saved if (day, n, mode) == ("2026-12-08", 5, "improved") else None):
+    with patch.object(cache.file_output, "read_early_output", lambda industry, day, n: saved if (day, n) == ("2026-12-08", 5) else None):
         details = cache.details_from_output_file(run, "IT", rows)
     assert list(details) == [78] and details[78]["sources"][0]["is_primary"] is True  # only the matching topic
 
@@ -867,21 +841,21 @@ def _call_sources_endpoint(topic, run=None, item=None, source=None, details=None
         return topics_router.get_topic_sources(topic.id)
 
 
-def test_the_popup_lists_every_source_of_an_improved_topic():
+def test_the_popup_lists_every_source_of_a_topic():
     topic = SimpleNamespace(id=78, research_run_id=13, source_type="video", source_link="https://www.youtube.com/watch?v=abc")
     run = SimpleNamespace(id=13, industry_id=1, warnings=[cache.IMPROVED_RUN_MARKER])
     details = _improved_result().topics[0].__dict__ | {}
     body = _call_sources_endpoint(topic, run, details={"sources": details["sources"]})
-    assert body["research_mode"] == "improved" and len(body["sources"]) == 2 and body["sources"][0]["is_primary"]
+    assert len(body["sources"]) == 2 and body["sources"][0]["is_primary"]
 
 
-def test_the_popup_shows_the_one_source_of_a_current_version_topic_with_its_title():
+def test_the_popup_shows_the_one_source_of_a_topic_of_the_earlier_version_with_its_title():
     topic = SimpleNamespace(id=50, research_run_id=11, source_type="blog", source_link="https://fabric.example/blog/a")
     run = SimpleNamespace(id=11, industry_id=1, warnings=[])
     item = SimpleNamespace(title="Fabric on-demand billing", source_id=16, published_at=datetime(2026, 12, 5, tzinfo=timezone.utc))
     source = SimpleNamespace(id=16, category="Microsoft Fabric")
     body = _call_sources_endpoint(topic, run, item, source)
-    assert body == {"topic_id": 50, "research_mode": "classic", "sources": [
+    assert body == {"topic_id": 50, "sources": [
         {"source": "Microsoft Fabric", "title": "Fabric on-demand billing", "url": "https://fabric.example/blog/a",
          "published": "2026-12-05", "is_primary": True}]}
 
@@ -980,7 +954,7 @@ def test_a_traced_run_is_one_trace_with_every_step_and_model_call(langsmith_on, 
     fresh = page("fresh", "Fabric data agents now generally available", 2)
     config = dataclasses.replace(CONFIG, azure=dataclasses.replace(AZURE, api_key="SECRET-AZURE-KEY-123"))
     answers = [[topic([0], 80, name="Fabric billing")], [topic([0], 80, name="Fabric data agents")]]
-    result, _ = _run("improved", answers, [FABRIC, D365], ITEMS, web={fresh.url: fresh}, config=config)
+    result, _ = _run(answers, [FABRIC, D365], ITEMS, web={fresh.url: fresh}, config=config)
 
     spans = langsmith_on.spans
     assert [(s["name"], s["parent"]) for s in spans] == [
@@ -997,8 +971,8 @@ def test_a_traced_run_is_one_trace_with_every_step_and_model_call(langsmith_on, 
     ]
     by_name = {s["name"]: s for s in spans}
     root = by_name["Research Agent run"]
-    assert root["inputs"] == {"industry": "IT", "version": "improved", "topics_asked": 10, "ignore_todays_cache": True}
-    assert root["extra"]["tags"] == ["research-agent", "improved-version"]
+    assert root["inputs"] == {"industry": "IT", "topics_asked": 10, "ignore_todays_cache": True}
+    assert root["extra"]["tags"] == ["research-agent"]
     assert root["extra"]["metadata"]["process_log"] == result.log_file
     assert root["outputs"]["status"] == "partial"
     assert [t["topic_name"] for t in root["outputs"]["topics"]] == ["Fabric billing", "Fabric data agents"]
@@ -1030,13 +1004,13 @@ def test_with_tracing_off_nothing_is_sent_and_the_client_is_not_wrapped(monkeypa
     monkeypatch.setenv("LANGSMITH_API_KEY", "lsv2_tr_fake")  # a key alone doesn't switch it on (conftest: false)
     client = object()
     assert ls_tracing.wrap(client) is client
-    result, _ = _run("classic", [CLASSIC_ANSWER], [FABRIC, D365], ITEMS)
+    result, _ = _run([[topic([0], 80)]], [FABRIC, D365], ITEMS)
     assert len(result.topics) == 1
 
 
 def test_when_langsmith_is_down_the_run_still_works(langsmith_on):
     langsmith_on.down = True
-    result, _ = _run("improved", [[topic([0], 80, name="Fabric billing")]], [FABRIC, D365], ITEMS)
+    result, _ = _run([[topic([0], 80, name="Fabric billing")]], [FABRIC, D365], ITEMS)
     assert [t.topic_name for t in result.topics] == ["Fabric billing"] and langsmith_on.spans == []
 
 
@@ -1055,7 +1029,7 @@ def test_a_step_outside_a_traced_run_sends_nothing(langsmith_on):
     assert langsmith_on.spans == []
 
 
-# ======================================================== major and minor updates (Marketing team, improved version)
+# =================================================================== major and minor updates (Marketing team)
 
 from research_agent import update_rules  # noqa: E402
 
@@ -1098,7 +1072,7 @@ def test_the_windows_count_whole_days_in_india_time():
 def test_an_article_from_the_first_day_of_the_14_day_window_still_reaches_the_model():
     items = {FABRIC.url: [item(FABRIC, "edge", "OneLake shortcuts", 14 * 24),      # 24 Nov (IST): the first day
                           item(FABRIC, "old", "Fabric news from last quarter", 15 * 24)]}  # 23 Nov: too old
-    _, calls = _run("improved", [[topic([0], 80)]], [FABRIC], items, config=dataclasses.replace(CONFIG, topics_per_run=1))
+    _, calls = _run([[topic([0], 80)]], [FABRIC], items, config=dataclasses.replace(CONFIG, topics_per_run=1))
     assert re.findall(r"title: (.*)", calls.inputs[0]) == ["OneLake shortcuts"]
 
 
@@ -1148,7 +1122,7 @@ def test_an_old_major_update_is_left_out_and_a_fresh_one_gets_the_boost():
     answer = [topic([1], 80, name="Fabric data agents", update="major"),
               topic([2], 90, name="Fabric SQL databases", update="major"),
               topic([0], 82, name="Fabric adds 3 connectors")]
-    result, _ = _run("improved", [answer], [FABRIC], items, config=dataclasses.replace(CONFIG, topics_per_run=2))
+    result, _ = _run([answer], [FABRIC], items, config=dataclasses.replace(CONFIG, topics_per_run=2))
     assert [(t.topic_name, t.score, t.update_type) for t in result.topics] == [
         ("Fabric data agents", 85, "major"), ("Fabric adds 3 connectors", 82, "minor")]  # 80 + 5 ranks above 82
     assert result.outside_window == [{
@@ -1167,7 +1141,7 @@ def test_a_saved_topic_comes_back_with_its_update_label():
     assert (t.update_type, t.update_reason) == ("major", "A new capability.")
 
 
-# ================================================= never the same topic twice (the user's rule, improved version)
+# ============================================================ never the same topic twice (the user's rule)
 
 def _saved(name, made, link="", sources=None, pillar="Data & BI", update="minor", own=False, brief="A brief.",
            logged=None):
@@ -1250,7 +1224,7 @@ def test_a_run_leaves_out_a_repeat_and_the_web_search_never_brings_back_a_topic_
     answers = [[topic([0], 90, name="Fabric billing update", repeat_of="H1", note="A recap of H1."),
                 topic([1], 80, name="Fabric in Dynamics 365 reports")],
                [topic([0], 75, name="Fabric data agents")]]
-    result, calls = _run("improved", answers, [FABRIC, D365], ITEMS, web={fresh.url: fresh}, history=[BILLING_GA],
+    result, calls = _run(answers, [FABRIC, D365], ITEMS, web={fresh.url: fresh}, history=[BILLING_GA],
                          config=dataclasses.replace(CONFIG, topics_per_run=2))
     assert [t.topic_name for t in result.topics] == ["Fabric in Dynamics 365 reports", "Fabric data agents"]
     assert result.repeats == calls.saved.repeats == [{
@@ -1282,7 +1256,7 @@ def test_a_web_topic_that_repeats_this_runs_blog_topic_is_left_out_too():
     fresh = page("fresh", "Fabric in Dynamics 365 reports, a recap", 2)
     answers = [[topic([1], 80, name="Fabric in Dynamics 365 reports")],
                [topic([0], 75, name="Dynamics 365 reports recap", repeat_of="H1", note="A recap of H1.")]]
-    result, _ = _run("improved", answers, [FABRIC, D365], ITEMS, web={fresh.url: fresh},
+    result, _ = _run(answers, [FABRIC, D365], ITEMS, web={fresh.url: fresh},
                      config=dataclasses.replace(CONFIG, topics_per_run=2))
     assert [t.topic_name for t in result.topics] == ["Fabric in Dynamics 365 reports"]
     assert result.repeats == [{"title": "Dynamics 365 reports recap", "url": fresh.url,
@@ -1292,7 +1266,7 @@ def test_a_web_topic_that_repeats_this_runs_blog_topic_is_left_out_too():
 
 def test_when_every_topic_repeats_one_already_made_the_run_says_so():
     answer = [topic([0], 90, repeat_of="H1"), topic([1], 80, repeat_of="H1")]
-    result, calls = _run("improved", [answer], [FABRIC, D365], ITEMS, history=[BILLING_GA])
+    result, calls = _run([answer], [FABRIC, D365], ITEMS, history=[BILLING_GA])
     assert len(calls.web_searches) == 1 and calls.judged == []  # nothing left for the judge; the web found none
     assert result.status == "failed" and result.warnings == [
         "Every topic the model wrote repeats a topic already made. The web search found none either."]
