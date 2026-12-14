@@ -2,29 +2,28 @@
 
 The model that writes the topics also gets the topics already made for the industry, as a numbered <history> list. For
 every topic it writes, it names the history topic that already covers the same announcement, if any (`repeat_of`).
-The code leaves those topics out and lists them on the run (`repeats`). The list also lets the model tell a new update
-from one already known (the major/minor rules, update_rules.py).
+The code leaves those topics out and lists them on the run (`repeats`).
 
 Which topics count: every topic made for the industry in the last `topic_history_days` days (default 30). That is
-longer than the 14-day minor window, because a fresh recap of older news still passes that window. Topics from every
-run and refresh count (also those of the earlier, removed version of the Research Agent), and so do topics added by
-hand. A topic whose post was deleted or rejected still
-counts, because its news was covered. Topics of other industries do not count. In the web search step, the topics this
-run has already chosen from the blogs join the list, so the web search can't bring the same announcement back.
+longer than the 14-day article age limit, because a fresh recap of older news still passes that limit. Topics from
+every run and refresh count (also those of the earlier, removed version of the Research Agent), and so do topics added
+by hand. A topic whose post was deleted or rejected still counts, because its news was covered. Topics of other
+industries do not count. In the web search step, the topics this run has already chosen from the blogs join the list,
+so the web search can't bring the same announcement back.
 
-Each topic is one line: an id (H1, H2, ...); the day its news came out; its pillar and update type; its name; and its
-articles' titles (its brief when it has none). The news date is the earliest article's publish date stored with the
-topic, else the fetch log's date for its main article. When neither is known, the line shows "made" and the day the
-topic was made. A topic made twice (same name or same main link) is listed once, newest first.
+Each topic is one line: an id (H1, H2, ...); the day its news came out; its pillar; its name; and its articles' titles
+(its brief when it has none). The news date is the earliest article's publish date stored with the topic, else the
+fetch log's date for its main article. When neither is known, the line shows "made" and the day the topic was made. A
+topic made twice (same name or same main link) is listed once, newest first.
 
 A later, different announcement about the same product or feature is a new topic (for example: in preview, then
-generally available). The major/minor rules label it.
+generally available).
 """
 from __future__ import annotations
 
 from datetime import date, datetime
 
-from . import update_rules
+from . import dates
 
 MAX_HISTORY_TOPICS = 300  # lines sent to the model at most (newest first)
 MAX_TITLES = 3  # article titles per topic, main article first
@@ -35,13 +34,12 @@ _NO_ID = {"", "NONE", "NULL", "N/A"}
 RULES = """Topics already made (rule: never make the same topic twice):
 - <history> lists the topics already made for this industry in the last {days} days, newest first: by earlier runs, \
 added by hand, or chosen earlier in this run ("this run"). Each line has an id (H1, H2, ...), the day its news came \
-out ("news"; when that is unknown, "made" and the day the topic was made), its pillar and update type when known, its \
-name, and its articles' titles (or its brief). They are not items to choose from.
+out ("news"; when that is unknown, "made" and the day the topic was made), its pillar when known, its name, and its \
+articles' titles (or its brief). They are not items to choose from.
 - Never make a topic about an announcement a <history> topic already covers, even when the items are different, newer \
 or recap articles about it. Leave those items out.
 - A later, different announcement about the same product or feature is a new topic (for example: it was in preview \
-and is now generally available; a new price or licence; an end of support; a new capability). Label it with the \
-update type rules.
+and is now generally available; a new price or licence; an end of support; a new capability).
 - repeat_of: the id of the <history> topic that already covers this topic's announcement, else null. A topic with a \
 repeat_of is left out, so make a different topic instead when the items allow it.
 - history_note: one short sentence on what is new compared to the closest <history> topic, naming its id (for \
@@ -59,7 +57,7 @@ def _text(value: object, limit: int) -> str:
 def _day(value: object) -> date | None:
     """A stored date ('2026-12-03', a date or a datetime) as a day; None when it isn't one."""
     if isinstance(value, datetime):
-        return update_rules.ist_day(value)
+        return dates.ist_day(value)
     if isinstance(value, date):
         return value
     try:
@@ -73,8 +71,8 @@ def _day(value: object) -> date | None:
 def saved_entry(topic_name: str, short_brief: str | None, made_at: datetime | None, source_link: str | None,
                 own_topic: bool, details: dict | None = None,
                 logged: tuple[str | None, datetime | None] | None = None) -> dict:
-    """A saved topic as a history entry. `details`: what was stored with it when it was created (its sources, pillar
-    and update type; cache.stored_topic_details). `logged`: the fetch log's (title, publish date) of its main link, for
+    """A saved topic as a history entry. `details`: what was stored with it when it was created (its sources and
+    pillar; cache.stored_topic_details). `logged`: the fetch log's (title, publish date) of its main link, for
     topics saved before their sources were stored."""
     details = details or {}
     sources = [s for s in details.get("sources") or [] if isinstance(s, dict)]
@@ -88,7 +86,7 @@ def saved_entry(topic_name: str, short_brief: str | None, made_at: datetime | No
     return {
         "topic_name": _text(topic_name, 300), "short_brief": _text(short_brief, MAX_BRIEF_CHARS),
         "made_on": _day(made_at), "news_date": news, "pillar": details.get("pillar"),
-        "update_type": details.get("update_type"), "titles": titles[:MAX_TITLES], "source_link": source_link or "",
+        "titles": titles[:MAX_TITLES], "source_link": source_link or "",
         "own_topic": bool(own_topic), "this_run": False,
     }
 
@@ -98,7 +96,6 @@ def run_entry(topic: dict, today: date) -> dict:
     return {
         "topic_name": _text(topic["topic_name"], 300), "short_brief": _text(topic.get("short_brief"), MAX_BRIEF_CHARS),
         "made_on": today, "news_date": topic.get("_first_published"), "pillar": topic.get("pillar"),
-        "update_type": topic.get("update_type"),
         "titles": [_text(s["title"], MAX_TITLE_CHARS) for s in topic.get("sources") or [] if s.get("title")][:MAX_TITLES],
         "source_link": topic.get("source_link") or "", "own_topic": False, "this_run": True,
     }
@@ -136,14 +133,15 @@ def when(entry: dict) -> str:
 
 
 def line(entry: dict) -> str:
-    """'H1 | news 2026-12-03 | Data & BI | major | Topic name | articles: "Title"; "Title"'."""
+    """'H1 | news 2026-12-03 | Data & BI | Topic name | articles: "Title"; "Title"'."""
     news, made = entry.get("news_date"), entry.get("made_on")
     parts = [entry["id"], f"news {news.isoformat()}" if news else f"made {made.isoformat()}" if made else "date unknown"]
     if entry.get("this_run"):
         parts.append("this run")
     elif entry.get("own_topic"):
         parts.append("added by hand")
-    parts += [p for p in (entry.get("pillar"), entry.get("update_type")) if p]
+    if entry.get("pillar"):
+        parts.append(entry["pillar"])
     parts.append(entry["topic_name"])
     if entry.get("titles"):
         parts.append("articles: " + "; ".join(f'"{t}"' for t in entry["titles"]))

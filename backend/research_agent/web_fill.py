@@ -2,12 +2,13 @@
 looks for the missing ones on the web (news and articles).
 
 1. One model call with the hosted web_search tool, told what Dynatech sells and the age limit. Only the links the
-   search really returned (its URL citations) are kept, never a link the model writes in its own words.
+   search really returned (its URL citations) are kept, never a link the model writes in its own words. If the
+   answer cites no page at all, its text goes to the log and the search is asked once more.
 2. The code reads every page itself (fetchers/web_page.py) for its real title, summary and publish date. Pages on
    SKIPPED_SITES are never used (documentation is not news; one site refuses automated readers).
 3. The pipeline then treats the pages like blog articles: the age rule (no date or too old: left out), the
    used-before filter, the Marketing title check, the topic writer, the topics already made (topic_history.py; the
-   search is told their names too), the major/minor update windows and the scope judge.
+   search is told their names too) and the scope judge.
 """
 from __future__ import annotations
 
@@ -102,10 +103,54 @@ def search(llm: ResearchLLM, industry: str, needed: int, covered: list[str], max
             tool_choice="required",
         )
 
+    found = _ask(llm, build_kwargs)
+    if found:
+        return found
+    # Seen in real runs: the answer sometimes cites no page at all (the next run finds a dozen). Ask once more.
+    trace.log("  Asking the search once more, with a note that its last answer cited no pages.")
+
+    def build_retry_kwargs(deployment: str) -> dict:
+        kwargs = build_kwargs(deployment)
+        kwargs["input"] += RETRY_NOTE
+        return kwargs
+
+    return _ask(llm, build_retry_kwargs)
+
+
+RETRY_NOTE = ("\n\nYour last answer cited no web pages, so none of it could be used. Call web_search now, and cite "
+              "the page of every item you list.")
+MAX_LOGGED_ANSWER = 1500  # characters of an answer with no links shown in the log
+
+
+def _ask(llm: ResearchLLM, build_kwargs) -> list[tuple[str, str]]:
+    """One search call: its links (at most MAX_PAGES). An answer that cites no page is written to the log, so the
+    log shows why."""
     started = time.monotonic()
     response = llm._call_with_fallback(build_kwargs)
-    trace.log("  The search answered in %.1f s (%s).", time.monotonic() - started, trace.usage_text(response))
-    return base._extract_citations(response)[:MAX_PAGES]
+    searches = sum(1 for item in response.output if getattr(item, "type", None) == "web_search_call")
+    trace.log("  The search answered in %.1f s (%s); it ran %d web %s.", time.monotonic() - started,
+              trace.usage_text(response), searches, "search" if searches == 1 else "searches")
+    found = base._extract_citations(response)[:MAX_PAGES]
+    if not found:
+        text = _answer_text(response)
+        if len(text) > MAX_LOGGED_ANSWER:
+            text = text[:MAX_LOGGED_ANSWER] + " [...]"
+        trace.log("  Its answer cited no pages, so there are no links to use. What it wrote:\n%s",
+                  trace.indent(text or "(no text)"))
+    return found
+
+
+def _answer_text(response) -> str:
+    """The text the search wrote (its message parts), for the log."""
+    parts = []
+    for item in response.output:
+        if getattr(item, "type", None) != "message":
+            continue
+        for part in getattr(item, "content", None) or []:
+            text = getattr(part, "text", None)
+            if isinstance(text, str) and text.strip():
+                parts.append(text.strip())
+    return "\n".join(parts)
 
 
 def read_pages(found: list[tuple[str, str]]) -> list[Candidate]:

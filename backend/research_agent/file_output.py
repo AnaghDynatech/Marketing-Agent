@@ -6,6 +6,7 @@ import dataclasses
 import json
 from pathlib import Path
 
+from . import citations
 from .config import BACKEND_DIR
 from .models import ResearchRunResult
 
@@ -34,10 +35,6 @@ def _render_txt(result: ResearchRunResult) -> str:
         lines.append(f"Left out by the scope judge: {len(result.judged_out)} topic(s):")
         for x in result.judged_out:
             lines.append(f"  - {x.get('title')}: {x.get('reason')}")
-    if result.outside_window:
-        lines.append(f"Left out by the update windows: {len(result.outside_window)} topic(s):")
-        for x in result.outside_window:
-            lines.append(f"  - {x.get('title')}: {x.get('reason')}")
     if result.repeats:
         lines.append(f"Left out as repeats of topics already made: {len(result.repeats)} topic(s):")
         for x in result.repeats:
@@ -49,10 +46,12 @@ def _render_txt(result: ResearchRunResult) -> str:
         lines.append(f"   Brief:   {t.short_brief}")
         lines.append(f"   Source:  {t.source_link}")
         lines.append(f"   Pillar:  {t.pillar or '-'}" + (f"   NEEDS REVIEW: {t.review_reason}" if t.needs_review else ""))
-        if t.update_type:
-            lines.append(f"   Update:  {t.update_type}" + (f" ({t.update_reason})" if t.update_reason else ""))
-        for s in t.sources:
-            lines.append(f"     {'*' if s.get('is_primary') else '-'} {s.get('source')}: {s.get('title')} <{s.get('url')}>")
+        for n, s in enumerate(t.sources, start=1):
+            lines.append(f"     [{n}] {'*' if s.get('is_primary') else '-'} {s.get('source')}: {s.get('title')} "
+                         f"<{s.get('url')}>")
+        if t.citations:
+            lines.append("   Which line is taken from where:")
+            lines.extend(f"     {line}" for line in citations.lines(t.citations, t.sources))
         lines.append("")
     return "\n".join(lines)
 

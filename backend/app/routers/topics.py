@@ -118,8 +118,10 @@ def single_source(topic, item, category: str | None) -> dict:
 @router.get("/{topic_id}/sources")
 def get_topic_sources(topic_id: int) -> dict:
     """Where a topic came from: the source(s) recorded when it was created (every article of a research topic, main
-    one first; the one link of a user-typed topic). Topics created before sources were recorded fall back to what can
-    still be found (the run's output file, or the topic's own link with its title from the fetch log)."""
+    one first; the one link of a user-typed topic) and its citations (which line of the caption and short brief is
+    taken from which source; research_agent/citations.py). Topics created before sources were recorded fall back to
+    what can still be found (the run's output file, or the topic's own link with its title from the fetch log);
+    topics created before citations were recorded, and topics added by hand, have none."""
     with get_session() as session:
         topic = session.get(TopicRow, topic_id)
         if topic is None:
@@ -131,15 +133,17 @@ def get_topic_sources(topic_id: int) -> dict:
             industry = session.get(Industry, run.industry_id)
             details = topic_details_for_run(session, run, industry.name if industry else "").get(topic_id)
         if details and details.get("sources"):
-            return {"topic_id": topic_id, "sources": list(details["sources"])}
+            return {"topic_id": topic_id, "sources": list(details["sources"]),
+                    "citations": list(details.get("citations") or [])}
 
         if not topic.source_link:
-            return {"topic_id": topic_id, "sources": []}
+            return {"topic_id": topic_id, "sources": [], "citations": []}
         item = session.query(SourceItemRow).filter_by(url=topic.source_link).one_or_none()
         source = session.get(SourceRow, item.source_id) if item is not None else None
         return {
             "topic_id": topic_id,
             "sources": [single_source(topic, item, source.category if source is not None else None)],
+            "citations": [],
         }
 
 

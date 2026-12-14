@@ -53,11 +53,10 @@ def _topic(item_id: int, name: str, score: int) -> dict:
         "pillar": "Business Applications" if item_id == 0 else "Data & BI",
         "borderline": False,
         "borderline_reason": None,
-        "update_type": "minor",
-        "update_reason": "It adds to a feature that already exists.",
-        "update_unsure": False,
         "repeat_of": None,
         "history_note": "Nothing similar in the history.",
+        "citations": [{"sentence": s, "support": []}
+                      for s in ("A caption that fits.", "It says why.", "Why a company audience would care.")],
     }
 
 

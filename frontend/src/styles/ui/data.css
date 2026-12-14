@@ -403,3 +403,61 @@
   font-weight: 600;
   color: var(--text-secondary);
 }
+
+/* ---- Citations: after each sentence of a researched topic, where it is taken from (CitedText) ---- */
+.ui-cite {
+  display: inline-flex;
+  min-width: 16px;
+  height: 16px;
+  margin-left: 3px;
+  padding: 0 4px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  font-style: normal;
+  line-height: 1;
+  vertical-align: 1px;
+  font-variant-numeric: tabular-nums;
+  text-decoration: none;
+  background-color: var(--surface-field);
+  color: var(--text-secondary);
+}
+.ui-cite + .ui-cite {
+  margin-left: 2px;
+}
+.ui-cite[data-tone="source"] {
+  background-color: color-mix(in srgb, var(--action-primary) 12%, var(--surface-raised));
+  color: var(--text-link);
+}
+.ui-cite[data-tone="source"]:hover {
+  background-color: color-mix(in srgb, var(--action-primary) 22%, var(--surface-raised));
+}
+.ui-cite[data-tone="unconfirmed"] {
+  background-color: var(--status-warning-bg);
+  color: var(--status-warning-text);
+}
+.ui-cite[data-tone="index"] {
+  margin: 0 6px 0 0;
+  background-color: color-mix(in srgb, var(--action-primary) 12%, var(--surface-raised));
+  color: var(--text-link);
+}
+.ui-cite:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+.ui-cite svg {
+  flex: none;
+}
+.ui-cite-tip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ui-cite-tip-source {
+  font-weight: 600;
+}
+.ui-cite-tail {
+  white-space: nowrap;
+}

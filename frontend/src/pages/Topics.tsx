@@ -11,6 +11,7 @@ import {
   IconFilterOff,
   IconListDetails,
   IconMoodEmpty,
+  IconPencil,
   IconRefresh,
   IconSelector,
   IconSend,
@@ -35,6 +36,7 @@ import { Avatar } from "../components/ui/Avatar";
 import { ScoreMeter } from "../components/ui/ScoreMeter";
 import { EmptyPanel } from "../components/ui/EmptyPanel";
 import { Notice } from "../components/ui/Notice";
+import { CitedText, SourceNumber } from "../components/ui/CitedText";
 
 const INDUSTRIES = ["IT"];
 const PAGE_SIZE = 8;
@@ -661,25 +663,33 @@ function OriginCell({ topic }: { topic: api.TopicListItem }) {
 }
 
 // Where the topic came from, loaded when the dialog opens: all the articles a researched topic was built from (main one
-// first), or the one link of a user-typed topic (or of a topic made by the earlier, removed Research Agent version).
-function TopicSourcesBlock({ topicId }: { topicId: number }) {
-  const [loaded, setLoaded] = useState<{ id: number; sources: api.TopicSourceItem[] | null } | null>(null);
+// first) with its citations (which line is taken from where), or the one link of a user-typed topic (or of a topic
+// made by the earlier, removed Research Agent version).
+type LoadedSources = { id: number; data: api.TopicSources | null };
+
+function useTopicSources(topicId: number | null): LoadedSources | null {
+  const [loaded, setLoaded] = useState<LoadedSources | null>(null);
 
   useEffect(() => {
+    if (topicId === null) return;
     let cancelled = false;
     api
       .getTopicSources(topicId)
-      .then((res) => !cancelled && setLoaded({ id: topicId, sources: res.sources }))
-      .catch(() => !cancelled && setLoaded({ id: topicId, sources: null }));
+      .then((res) => !cancelled && setLoaded({ id: topicId, data: res }))
+      .catch(() => !cancelled && setLoaded({ id: topicId, data: null }));
     return () => {
       cancelled = true;
     };
   }, [topicId]);
 
-  const current = loaded && loaded.id === topicId ? loaded : null;
-  const sources = current?.sources ?? [];
+  return loaded && loaded.id === topicId ? loaded : null;
+}
+
+function TopicSourcesBlock({ current, isOwnTopic }: { current: LoadedSources | null; isOwnTopic: boolean }) {
+  const sources = current?.data?.sources ?? [];
+  const hasCitations = (current?.data?.citations ?? []).length > 0;
   const title =
-    current && current.sources && sources.length > 0
+    current && current.data && sources.length > 0
       ? `Based on ${sources.length} ${sources.length === 1 ? "source" : "sources"}`
       : "Sources";
 
@@ -690,26 +700,42 @@ function TopicSourcesBlock({ topicId }: { topicId: number }) {
         <p className="ui-topic-block-text">
           <span className="ui-sk ui-sk-text">Loading the sources of this topic</span>
         </p>
-      ) : current.sources === null ? (
+      ) : current.data === null ? (
         <p className="ui-topic-block-text">Couldn't load the sources. Close and open the topic again to retry.</p>
       ) : sources.length === 0 ? (
         <p className="ui-topic-block-text">This topic has no source link.</p>
       ) : (
-        <ul className="ui-topic-sources">
-          {sources.map((s) => (
-            <li key={s.url} className="ui-topic-source">
-              <span className="ui-topic-source-name">
-                {s.source}
-                {s.is_primary && sources.length > 1 && <Chip>Main</Chip>}
-              </span>
-              <a className="ui-topic-source-link" href={s.url} target="_blank" rel="noreferrer">
-                {s.title}
-                <IconExternalLink size={14} stroke={1.75} aria-hidden="true" />
-              </a>
-              {s.published && <span className="ui-topic-source-date">{formatDate(s.published)}</span>}
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="ui-topic-sources">
+            {sources.map((s, i) => (
+              <li key={s.url} className="ui-topic-source">
+                <span className="ui-topic-source-name">
+                  <SourceNumber n={i + 1} />
+                  {s.source}
+                  {s.is_primary && sources.length > 1 && <Chip>Main</Chip>}
+                </span>
+                <a className="ui-topic-source-link" href={s.url} target="_blank" rel="noreferrer">
+                  {s.title}
+                  <IconExternalLink size={14} stroke={1.75} aria-hidden="true" />
+                </a>
+                {s.published && <span className="ui-topic-source-date">{formatDate(s.published)}</span>}
+              </li>
+            ))}
+          </ul>
+          <p className="ui-topic-cite-note">
+            {hasCitations ? (
+              <>
+                The number after each sentence of the caption and short brief is the source it is taken from; hover
+                over it to see the exact words. <IconPencil size={12} stroke={2} aria-hidden="true" /> marks the
+                agent&apos;s own wording.
+              </>
+            ) : isOwnTopic ? (
+              "Added by hand, so its sentences are not linked to sources."
+            ) : (
+              "This topic was made before line-by-line sources were recorded."
+            )}
+          </p>
+        </>
       )}
     </section>
   );
@@ -728,6 +754,9 @@ function TopicDialog({
 }) {
   // The page keeps the last viewed topic, so the content stays while the dialog animates out.
   const t = topic;
+  const loaded = useTopicSources(t?.id ?? null);
+  const citations = loaded?.data?.citations;
+  const sources = loaded?.data?.sources;
 
   return (
     <Modal opened={opened} onClose={onClose} title={t?.topic_name ?? "Topic"} size={560} centered closeButtonProps={{ "aria-label": "Close topic details" }}>
@@ -751,15 +780,19 @@ function TopicDialog({
 
           <section className="ui-topic-block">
             <h3 className="ui-topic-block-title">Caption</h3>
-            <p className="ui-topic-block-text">{t.caption}</p>
+            <p className="ui-topic-block-text">
+              <CitedText text={t.caption} part="caption" citations={citations} sources={sources} />
+            </p>
           </section>
           {t.short_brief && (
             <section className="ui-topic-block">
               <h3 className="ui-topic-block-title">Short brief</h3>
-              <p className="ui-topic-block-text">{t.short_brief}</p>
+              <p className="ui-topic-block-text">
+                <CitedText text={t.short_brief} part="brief" citations={citations} sources={sources} />
+              </p>
             </section>
           )}
-          <TopicSourcesBlock topicId={t.id} />
+          <TopicSourcesBlock current={loaded} isOwnTopic={t.is_own_topic} />
 
           <div className="ui-dialog-footer">
             <Button variant="default" onClick={onClose}>

@@ -124,6 +124,19 @@ export interface TopicSourceItem {
   is_primary: boolean;
 }
 
+/** Where one sentence of a researched topic's caption or short brief is taken from. */
+export interface TopicCitation {
+  part: "caption" | "brief";
+  sentence: string;
+  /**
+   * sourced: the words in `support` were found in those sources; own_words: the agent wrote the sentence itself to
+   * introduce the topic; unconfirmed: the words the agent named were not found in its sources.
+   */
+  status: "sourced" | "own_words" | "unconfirmed";
+  /** The source (by its link, one of the topic's sources) and the exact words taken from it. */
+  support: { url: string; quote: string }[];
+}
+
 export interface Topic {
   rank: number | null;
   topic_name: string;
@@ -138,12 +151,11 @@ export interface Topic {
   // Every article the topic is built from, its Dynatech product pillar, and whether it is borderline (Marketing
   // rules). Returned with the run; empty for topics added by hand and for topics of the earlier, removed version.
   sources?: TopicSourceItem[];
+  /** Which line is taken from where; empty for topics made before 14 Dec 2026 and for topics added by hand. */
+  citations?: TopicCitation[];
   pillar?: string | null;
   needs_review?: boolean;
   review_reason?: string | null;
-  /** The model's label (a major update counts for 7 days, a minor one for 14) and its reason. */
-  update_type?: "major" | "minor" | null;
-  update_reason?: string | null;
 }
 
 export interface SkippedSource {
@@ -169,8 +181,6 @@ export interface ResearchRunResult {
   excluded_items?: { title: string; url: string; source: string; reason: string }[];
   /** Topics the scope judge left out as outside Dynatech's scope. */
   judged_out?: LeftOutItem[];
-  /** Topics older than their update window (a major update older than 7 days). */
-  outside_window?: LeftOutItem[];
   /** Topics left out because a topic already made (last 30 days) covers the same announcement. */
   repeats?: LeftOutItem[];
   /** The step-by-step process log of the run that returned this result (every run writes one). */
@@ -465,10 +475,11 @@ export function getTodaysTopics(industry: string, topicsPerRun?: number): Promis
   return request<ResearchRunResult>(`/research/topics?${params}`);
 }
 
-/** Where a topic came from: every article of a researched topic, or the one link of the others. */
+/** Where a topic came from: every article of a researched topic, or the one link of the others, and its citations. */
 export interface TopicSources {
   topic_id: number;
   sources: TopicSourceItem[];
+  citations?: TopicCitation[];
 }
 
 export function getTopicSources(topicId: number): Promise<TopicSources> {

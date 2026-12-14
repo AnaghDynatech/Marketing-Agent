@@ -526,3 +526,15 @@
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
 }
+.ui-topic-source-name .ui-cite[data-tone="index"] {
+  margin-right: 0;
+}
+.ui-topic-cite-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-tertiary);
+}
+.ui-topic-cite-note svg {
+  vertical-align: -1px;
+}

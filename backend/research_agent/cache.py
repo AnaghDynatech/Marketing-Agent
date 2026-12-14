@@ -49,21 +49,35 @@ def visible_warnings(warnings: list[str] | None) -> list[str]:
     return [w for w in warnings or [] if w != IMPROVED_RUN_MARKER]
 
 
-# The source(s) of every topic created by a research run or added by hand, and its pillar / review flag /
-# major-or-minor update label, are kept in the existing audit_log table when the topic is created: one record per
-# topic, action "topic_sources", entity "topic" / the topic id.
+# The source(s) of every topic created by a research run or added by hand, its citations (which line is taken from
+# where), and its pillar / review flag, are kept in the existing audit_log table when the topic is created: one record
+# per topic, action "topic_sources", entity "topic" / the topic id. (Records made before 14 Dec 2026 have no citations
+# and may also hold a major/minor label, which is no longer read.)
 TOPIC_SOURCES_ACTION = "topic_sources"
-DETAIL_KEYS = ("sources", "pillar", "needs_review", "review_reason", "update_type", "update_reason")
+DETAIL_KEYS = ("sources", "citations", "pillar", "needs_review", "review_reason")
+
+
+# A topic saved before 14 Dec 2026 could be flagged for review only because its major/minor label was unclear. That
+# rule is gone, so the part of a stored review reason it added is dropped when the topic is read (the database keeps it).
+_REMOVED_REVIEW_RULE = "Major or minor update is unclear"
+
+
+def _review(details: dict) -> tuple[bool, str | None]:
+    """(needs review, reason) of a stored topic, without the removed major/minor rule's part."""
+    reason = details.get("review_reason")
+    if reason and _REMOVED_REVIEW_RULE in reason:
+        reason = reason.split(_REMOVED_REVIEW_RULE)[0].strip() or None
+    return bool(details.get("needs_review")) and reason is not None, reason
 
 
 def _topic_details(t: Topic) -> dict:
-    return {"sources": t.sources, "pillar": t.pillar, "needs_review": t.needs_review, "review_reason": t.review_reason,
-            "update_type": t.update_type, "update_reason": t.update_reason}
+    return {"sources": t.sources, "citations": t.citations, "pillar": t.pillar, "needs_review": t.needs_review,
+            "review_reason": t.review_reason}
 
 
 def stored_topic_details(session, topic_ids: list[int]) -> dict[int, dict]:
-    """topic id -> {sources, pillar, needs_review, review_reason, update_type, update_reason} for the topics that
-    have them (older records lack the newer keys)."""
+    """topic id -> {sources, citations, pillar, needs_review, review_reason} for the topics that have them (older
+    records lack the newer keys: topics saved before 14 Dec 2026 have no citations)."""
     if not topic_ids:
         return {}
     rows = (
@@ -132,11 +146,10 @@ def _row_to_result(run_row: ResearchRunRow, industry: str, details: dict[int, di
             score=t.score,
             industry=industry,
             sources=list(details.get(t.id, {}).get("sources") or []),
+            citations=list(details.get(t.id, {}).get("citations") or []),
             pillar=details.get(t.id, {}).get("pillar"),
-            needs_review=bool(details.get(t.id, {}).get("needs_review")),
-            review_reason=details.get(t.id, {}).get("review_reason"),
-            update_type=details.get(t.id, {}).get("update_type"),
-            update_reason=details.get(t.id, {}).get("update_reason"),
+            needs_review=_review(details.get(t.id, {}))[0],
+            review_reason=_review(details.get(t.id, {}))[1],
         )
         for t in sorted(run_row.topics, key=lambda t: (t.rank is None, t.rank or 0))
     ]
