@@ -10,9 +10,7 @@ version that made one topic per article and is the only version now:
 3. Scores may repeat: nothing is dropped because two topics have the same score; the top N by score are kept.
 4. Scope judge: after the topics are written, an LLM judge (scope_judge/judge.py) checks every topic against the
    scope again and drops the ones outside it. A few spare topics are asked for so the dropped ones can be replaced.
-5. Major and minor updates: the model labels every topic, seeing the topics already made to tell new from already
-   known; the code keeps a major update for 7 days and a minor one for 14 (update_rules.py).
-6. Never the same topic twice: the model sees the topics made for the industry in the last 30 days as a numbered
+5. Never the same topic twice: the model sees the topics made for the industry in the last 30 days as a numbered
    <history> list and names the one a topic repeats (`repeat_of`); the code leaves repeats out (topic_history.py).
 
 Same database, same tables: the main source of each topic is stored in `topics.source_link` (what the Content
@@ -29,7 +27,7 @@ from scope_judge import judge as scope_judge
 from scope_judge.scope import EXCLUSIONS, NOT_SOLD, PILLARS, excluded_area, pillars_text
 
 from . import llm_client as base
-from . import topic_history, update_rules
+from . import dates, topic_history
 from .llm_client import ResearchLLM
 from .models import Candidate
 
@@ -104,8 +102,6 @@ the same announcement and never invent a topic.
 
 {marketing}
 
-{update_rules}
-
 {history_rules}
 
 Writing rules:
@@ -148,15 +144,11 @@ TOOL_SCHEMA = {
                         "pillar": {"type": "string", "enum": list(PILLARS)},
                         "borderline": {"type": "boolean"},
                         "borderline_reason": {"type": ["string", "null"]},
-                        "update_type": {"type": "string", "enum": list(update_rules.UPDATE_TYPES)},
-                        "update_reason": {"type": "string"},
-                        "update_unsure": {"type": "boolean"},
                         "repeat_of": {"type": ["string", "null"]},
                         "history_note": {"type": "string"},
                     },
                     "required": ["item_ids", "primary_item_id", "topic_name", "caption", "short_brief", "score",
-                                 "pillar", "borderline", "borderline_reason", "update_type", "update_reason",
-                                 "update_unsure", "repeat_of", "history_note"],
+                                 "pillar", "borderline", "borderline_reason", "repeat_of", "history_note"],
                     "additionalProperties": False,
                 },
             }
@@ -185,7 +177,7 @@ def items_block(candidates: list[Candidate]) -> str:
 def check_topics(raw: list[Any], candidates: list[Candidate],
                  history_ids: frozenset[str] | set[str] = frozenset()) -> tuple[list[dict], list[str]]:
     """(usable topics, every broken rule). A topic with a structural problem (unknown or reused item,
-    main item not in its list, not 1-5 items, unknown pillar or update type, a repeat_of that is not a <history> id
+    main item not in its list, not 1-5 items, unknown pillar, a repeat_of that is not a <history> id
     (`history_ids`), excluded area in its title or brief, empty text) is not usable. Text that is too long is still
     usable (it is trimmed), but is reported for the retry."""
     problems: list[str] = []
@@ -222,8 +214,6 @@ def check_topics(raw: list[Any], candidates: list[Candidate],
             errors.append(f"'{label}': primary_item_id must be one of its item_ids")
         if t.get("pillar") not in PILLARS:
             errors.append(f"'{label}': pillar must be one of: {', '.join(PILLARS)}")
-        if t.get("update_type") not in update_rules.UPDATE_TYPES:
-            errors.append(f"'{label}': update_type must be one of: {', '.join(update_rules.UPDATE_TYPES)}")
         repeat_of = topic_history.clean_id(t.get("repeat_of"))
         if repeat_of is not None and repeat_of not in history_ids:
             errors.append(f"'{label}': repeat_of {t.get('repeat_of')!r} is not an id in the <history> list; use one "
@@ -245,18 +235,14 @@ def check_topics(raw: list[Any], candidates: list[Candidate],
             problems.append(f"short_brief of '{name}' is {len(brief.split())} words; the limit is {base.MAX_BRIEF_WORDS}")
         if base._BANNED_BRIEF_RE.search(brief):
             problems.append(f"short_brief of '{name}' uses a banned word (timely / high-impact)")
-        # A person looks before content is made when the topic is borderline or its update type is unclear.
-        update_reason = " ".join(str(t.get("update_reason") or "").split()) or None
-        review = []
+        # A person looks before content is made when the topic is borderline.
+        review = None
         if t.get("borderline"):
-            review.append(str(t.get("borderline_reason") or "").strip() or "Borderline: fits more than one area")
-        if t.get("update_unsure") is True:
-            review.append(f"Major or minor update is unclear: {update_reason or 'the articles are too thin to tell'}")
+            review = str(t.get("borderline_reason") or "").strip() or "Borderline: fits more than one area"
         kept.append({
             "item_ids": [primary] + [i for i in clean if i != primary],  # main item first
             "topic_name": name, "caption": caption, "short_brief": brief, "score": score_of(t),
-            "pillar": t["pillar"], "needs_review": bool(review), "review_reason": " ".join(review) or None,
-            "update_type": t["update_type"], "update_reason": update_reason,
+            "pillar": t["pillar"], "needs_review": review is not None, "review_reason": review,
             "repeat_of": repeat_of, "history_note": " ".join(str(t.get("history_note") or "").split()) or None,
         })
     openers = sum(1 for k in kept if base._REPEAT_OPENER_RE.match(k["caption"]))
@@ -276,17 +262,16 @@ def newest_first(items: list[Candidate]) -> list[Candidate]:
 def rank_topics(llm: ResearchLLM, industry: str, candidates: list[Candidate], topics_per_run: int,
                 history: list[dict] | None = None, history_days: int = 30) -> list[dict]:
     """One model call (one retry if a rule was broken), then the code keeps only valid topics. Equal scores are
-    fine and never cause a retry. Returns topic dicts with their sources (not cut to N yet), each labelled a major or
-    minor update, with the day its first article came out (`_first_published`, for the update windows) and the
-    <history> id it repeats, if any (`_repeat_of`; topic_history.split_repeats leaves those out).
-    `history`: the topics already made (topic_history.numbered), so the model never makes one again and can tell new
-    from already known."""
+    fine and never cause a retry. Returns topic dicts with their sources (not cut to N yet), with the day their first
+    article came out (`_first_published`, shown in the <history> list) and the <history> id they repeat, if any
+    (`_repeat_of`; topic_history.split_repeats leaves those out).
+    `history`: the topics already made (topic_history.numbered), so the model never makes one again."""
     if not candidates:
         return []
     history = history or []
     instructions = SYSTEM_PROMPT_IMPROVED.format(
         today=base._today_ist(), industry=industry, n=topics_per_run, marketing=_marketing_rules_text(),
-        update_rules=update_rules.rules_text(history_days), history_rules=topic_history.rules_text(history_days),
+        history_rules=topic_history.rules_text(history_days),
     )
     input_text = (f"Industry: {industry}\nPick up to {topics_per_run} topics.\n\n{items_block(candidates)}\n\n"
                   f"{topic_history.history_block(history, history_days)}")
@@ -332,9 +317,7 @@ def rank_topics(llm: ResearchLLM, industry: str, candidates: list[Candidate], to
             "pillar": k["pillar"],
             "needs_review": k["needs_review"],
             "review_reason": k["review_reason"],
-            "update_type": k["update_type"],
-            "update_reason": k["update_reason"],
-            "_first_published": update_rules.first_published(c.published_at for c in items),
+            "_first_published": dates.first_published(c.published_at for c in items),
             "_repeat_of": k["repeat_of"],
             "_history_note": k["history_note"],
             "_support": len({c.origin_url for c in items}),

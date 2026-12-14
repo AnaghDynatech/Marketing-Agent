@@ -53,8 +53,6 @@ class Topic:
     pillar: Optional[str] = None  # the Dynatech product pillar (Marketing rules)
     needs_review: bool = False  # borderline topic (Marketing rule 7): confirm before generating content
     review_reason: Optional[str] = None
-    update_type: Optional[str] = None  # "major" or "minor" update (the model's label; see update_rules.py)
-    update_reason: Optional[str] = None  # the model's one-line reason for that label
 
 
 @dataclass
@@ -86,9 +84,6 @@ class ResearchRunResult:
     # Topics the scope judge left out ({title, url, reason}). Returned with a fresh run and written to its output
     # file; not stored in the database.
     judged_out: list[dict] = field(default_factory=list)
-    # Topics left out because they are older than their update window ({title, url, reason}): a major update older
-    # than 7 days. Returned with a fresh run and written to its output file; not stored.
-    outside_window: list[dict] = field(default_factory=list)
     # Topics left out because a topic already made covers the same announcement ({title, url, reason};
     # topic_history.py). Returned with a fresh run and written to its output file; not stored.
     repeats: list[dict] = field(default_factory=list)

@@ -7,7 +7,7 @@ looks for the missing ones on the web (news and articles).
    SKIPPED_SITES are never used (documentation is not news; one site refuses automated readers).
 3. The pipeline then treats the pages like blog articles: the age rule (no date or too old: left out), the
    used-before filter, the Marketing title check, the topic writer, the topics already made (topic_history.py; the
-   search is told their names too), the major/minor update windows and the scope judge.
+   search is told their names too) and the scope judge.
 """
 from __future__ import annotations
 

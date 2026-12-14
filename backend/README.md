@@ -45,45 +45,31 @@ be added later by inserting rows into the `sources`/`industries` tables.
      an earlier version that made one topic per article was removed on
      14 Dec 2026). Marketing's rules for every run:
      - **Maximum article age: 14 days.** Only articles published in the last
-       `RESEARCH_MINOR_WINDOW_DAYS` days (default 14, whole IST days) can
-       become topics; older articles and articles with no date are left out
-       (the process log names them).
-     - **Major and minor updates.** The model that writes
-       the topics labels each one a *major* update (customers can do something
-       they could not do before, or must act or plan: general availability,
-       licensing, end of support) or a *minor* one (the same thing, better or
-       with more options), with a one-line reason, following Marketing's
-       rulebook and examples (`research_agent/update_rules.py`). To tell new
-       from already known it also sees the topics already made (the next
-       rule). The code then keeps a
-       major update only if its **first** article is from the last
-       `RESEARCH_MAJOR_WINDOW_DAYS` days (default 7) and a minor one from the
-       last `RESEARCH_MINOR_WINDOW_DAYS` days (default 14), counted back in
-       whole days (IST) from the day of the run; articles older than the
-       minor window never reach the model. Major updates get
-       `RESEARCH_MAJOR_SCORE_BOOST` extra points (default 5, at most 100). A
-       topic the model is unsure about is flagged "Needs review". Topics
-       left out by the windows are listed on the Research page and in the
-       log. The label is saved with the topic's details in `audit_log`.
+       `RESEARCH_MAX_ARTICLE_AGE_DAYS` days (default 14, counted back in whole
+       IST days from the day of the run) can become topics, from the blogs and
+       from the web search; older articles and articles with no date are left
+       out (the process log names them). (The major/minor update labels and
+       their 7- and 14-day windows were removed on 14 Dec 2026; that version
+       is kept in the git branch `7-and-14-days-window`.)
      - **Never the same topic twice.** The model that
        writes the topics also gets every topic made for the industry in the
        last `RESEARCH_TOPIC_HISTORY_DAYS` days (default 30, longer than the
-       14-day window because a fresh recap of older news still passes it) as
+       14-day age limit because a fresh recap of older news still passes it) as
        a numbered list (`research_agent/topic_history.py`). That covers every
        run and refresh (also the earlier version's topics), and topics added
        by hand. A topic whose post
        was deleted or rejected still counts; other industries' topics don't.
        Each line has the day its news came out (the earliest stored article
        date; else the fetch log's date of its main article; else "made" and
-       the day it was made), its pillar and update type, its name, and its
+       the day it was made), its pillar, its name, and its
        articles' titles (its brief for topics added by hand). A topic made
        twice is listed once. The model must not make a topic about an
        announcement already in the list, even from different or recap
        articles, and names the one a topic repeats (`repeat_of`). The code
        leaves such topics out and lists them on the Research page, in the
        run's `repeats` and in the log. A later, different announcement on
-       the same feature (preview, then generally available) is a new topic,
-       labelled by the major/minor rules. In the web search step this run's
+       the same feature (preview, then generally available) is a new topic.
+       In the web search step this run's
        blog topics join the list, and the search is told every name in it.
        This is on top of the link rule below, which only catches the exact
        same article.

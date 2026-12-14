@@ -39,7 +39,7 @@ const BANNER_METRICS = ["Status", "Source", "Articles read", "Generated"];
 
 // How the Research Agent makes topics, shown under the run form.
 const RESEARCH_HINT =
-  "Each topic is built from all the articles about the same announcement and follows the Marketing team's rules. It never repeats a topic made for this industry in the last 30 days, including topics added by hand. Every topic is a major update (counts for 7 days, with a small score boost) or a minor update (counts for 14 days). When the blog sources give too few topics, a web search fills the rest; a scope judge leaves out topics outside Dynatech's scope, and the top topics are kept by score, equal scores included. Videos are on the Video Agent page.";
+  "Each topic is built from all the articles about the same announcement and follows the Marketing team's rules. It never repeats a topic made for this industry in the last 30 days, including topics added by hand. Only articles from the last 14 days are read. When the blog sources give too few topics, a web search fills the rest; a scope judge leaves out topics outside Dynatech's scope, and the top topics are kept by score, equal scores included. Videos are on the Video Agent page.";
 
 type LoadState = "loading" | "ready" | "none" | "error";
 type RunLoad = { state: LoadState; run: api.ResearchRunResult | null };
@@ -260,7 +260,6 @@ export default function Dashboard() {
   const topics = result?.topics ?? [];
   const excludedItems = result?.excluded_items ?? [];
   const judgedOut = result?.judged_out ?? [];
-  const outsideWindow = result?.outside_window ?? [];
   const repeats = result?.repeats ?? [];
   const runKey = result ? result.generated_at_utc : "none";
   const shownTopics = showAllTopics ? topics : topics.slice(0, VISIBLE_TOPICS);
@@ -445,16 +444,6 @@ export default function Dashboard() {
             />
 
             <ListNotice
-              key={`window-${runKey}`}
-              tone="info"
-              label={`${outsideWindow.length} ${outsideWindow.length === 1 ? "topic" : "topics"} left out as too old for their update window`}
-              items={outsideWindow.map((x, i) => ({
-                key: `${i}-${x.url}`,
-                content: <LeftOutLine title={x.title} url={x.url} reason={x.reason} />,
-              }))}
-            />
-
-            <ListNotice
               key={`repeats-${runKey}`}
               tone="info"
               label={`${repeats.length} ${repeats.length === 1 ? "topic" : "topics"} left out as repeats of topics already made`}
@@ -509,8 +498,6 @@ export default function Dashboard() {
                         link={t.source_link}
                         dateLabel="Today"
                         pillar={t.pillar}
-                        updateType={t.update_type}
-                        updateReason={t.update_reason}
                         reviewReason={t.needs_review ? (t.review_reason ?? "Borderline topic") : null}
                         sources={t.sources}
                       />

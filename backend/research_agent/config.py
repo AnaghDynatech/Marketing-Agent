@@ -40,15 +40,11 @@ class ResearchConfig:
     # Marketing team's rule: when the blog sources give fewer topics than asked for, a web search looks for the
     # missing ones.
     web_fill: bool = True
-    # Marketing team's rules: every topic is a major or a minor update, labelled by the model. A major update counts
-    # only if its first article is from the last `major_window_days` days, a minor one from the last
-    # `minor_window_days` days, both counted back in whole days (IST) from the day of the run; older articles (or
-    # articles with no date) are not read at all. Major updates get `major_score_boost` extra points. The model sees the topics made in the last `topic_history_days` days
-    # (topic_history.py): it must never make one of them again, and it tells something new from something already
-    # known. Longer than the minor window, since a fresh recap of older news can still pass that window.
-    major_window_days: int = 7
-    minor_window_days: int = 14
-    major_score_boost: int = 5
+    # Only articles from the last `max_article_age_days` days are read (blog articles and web pages), counted back in
+    # whole days (IST) from the day of the run; older articles, and articles with no date, are not read at all.
+    max_article_age_days: int = 14
+    # The model sees the topics made in the last `topic_history_days` days (topic_history.py) and must never make one
+    # of them again. Longer than the article age limit, since a fresh recap of older news can still pass that limit.
     topic_history_days: int = 30
 
 
@@ -69,8 +65,6 @@ def load_config() -> ResearchConfig:
         transcript_excerpt_chars=int(os.getenv("RESEARCH_TRANSCRIPT_EXCERPT_CHARS", "1500")),
         azure=azure,
         web_fill=os.getenv("RESEARCH_WEB_FILL", "1").strip().lower() not in ("0", "false", "no", "off"),
-        major_window_days=int(os.getenv("RESEARCH_MAJOR_WINDOW_DAYS", "7")),
-        minor_window_days=int(os.getenv("RESEARCH_MINOR_WINDOW_DAYS", "14")),
-        major_score_boost=int(os.getenv("RESEARCH_MAJOR_SCORE_BOOST", "5")),
+        max_article_age_days=int(os.getenv("RESEARCH_MAX_ARTICLE_AGE_DAYS", "14")),
         topic_history_days=int(os.getenv("RESEARCH_TOPIC_HISTORY_DAYS", "30")),
     )
