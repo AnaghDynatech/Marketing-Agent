@@ -9,9 +9,10 @@ options). The code then applies the time windows, counted back in whole days (IS
 - anything older is left out (and reported), and major updates get a small score boost.
 
 A topic's date is its EARLIEST article: that is when the news came out, so a later recap article never makes old news
-look new. To tell new from already known, the model also sees the topics made in the last 15 days (`history_block`).
-The rulebook and its examples (`rules_text`) are a first draft for the Marketing team to edit; the examples only use
-products from Dynatech's pillars (scope_judge/scope.py) and are illustrations, not real announcements.
+look new. To tell new from already known, the model also sees the topics made in the last 30 days (the <history> list,
+topic_history.py, which also keeps a topic from being made twice). The rulebook and its examples (`rules_text`) are a
+first draft for the Marketing team to edit; the examples only use products from Dynatech's pillars
+(scope_judge/scope.py) and are illustrations, not real announcements.
 """
 from __future__ import annotations
 
@@ -25,9 +26,6 @@ MINOR = "minor"
 UPDATE_TYPES = (MAJOR, MINOR)
 LABELS = {MAJOR: "Major update", MINOR: "Minor update"}
 
-MAX_HISTORY_TOPICS = 150  # topic history lines sent to the model at most (newest first)
-MAX_HISTORY_BRIEF_CHARS = 200
-
 
 # ------------------------------------------------------------------------------------------------ the rulebook
 
@@ -39,8 +37,9 @@ an end of support, a feature becoming generally available).
 major; "adds support for", "improvements", "more connectors", monthly round-ups of small changes point to minor), \
 then from what you know about the product.
 - Use the <history> list (topics already made in the last {history_days} days): when it already covers the feature \
-and the new articles only add a little to it, the topic is minor. When it covered something in preview and the \
-feature is now generally available, the topic is major.
+and the new announcement only adds a little to it, the topic is minor. When it covered something in preview and the \
+feature is now generally available, the topic is major. (An announcement it already covers is not a topic at all; \
+see the rule on topics already made.)
 - update_reason: one short sentence that names the evidence (for example: 'The article says it is now generally \
 available.').
 - update_unsure: true when the articles are too thin to tell; still give your best label. Otherwise false.
@@ -89,20 +88,6 @@ major; its collection of small changes is minor.
 
 def rules_text(history_days: int) -> str:
     return RULES.format(history_days=history_days)
-
-
-def history_block(history: list[dict], history_days: int) -> str:
-    """The topics made in the last `history_days` days, one line each (date | name | brief), for the model's input.
-    Only for telling new from already known: they are never items to choose from."""
-    lines = [f"<history> Topics already made in the last {history_days} days (newest first). They are not items to "
-             "choose from; use them only to tell a new update from one already known."]
-    for h in history[:MAX_HISTORY_TOPICS]:
-        brief = " ".join(str(h.get("short_brief") or "").split())[:MAX_HISTORY_BRIEF_CHARS]
-        lines.append(f"- {h.get('date') or 'unknown date'} | {h.get('topic_name')} | {brief}")
-    if len(lines) == 1:
-        lines.append("(none)")
-    lines.append("</history>")
-    return "\n".join(lines)
 
 
 # ------------------------------------------------------------------------------------------------ the windows

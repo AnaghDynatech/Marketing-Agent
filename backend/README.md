@@ -52,8 +52,8 @@ be added later by inserting rows into the `sources`/`industries` tables.
        licensing, end of support) or a *minor* one (the same thing, better or
        with more options), with a one-line reason, following Marketing's
        rulebook and examples (`research_agent/update_rules.py`). To tell new
-       from already known it also sees the topics made in the last
-       `RESEARCH_TOPIC_HISTORY_DAYS` days (default 15). The code then keeps a
+       from already known it also sees the topics already made (the next
+       rule). The code then keeps a
        major update only if its **first** article is from the last
        `RESEARCH_MAJOR_WINDOW_DAYS` days (default 7) and a minor one from the
        last `RESEARCH_MINOR_WINDOW_DAYS` days (default 14), counted back in
@@ -63,6 +63,27 @@ be added later by inserting rows into the `sources`/`industries` tables.
        topic the model is unsure about is flagged "Needs review". Topics
        left out by the windows are listed on the Research page and in the
        log. The label is saved with the topic's details in `audit_log`.
+     - **Never the same topic twice (improved version).** The model that
+       writes the topics also gets every topic made for the industry in the
+       last `RESEARCH_TOPIC_HISTORY_DAYS` days (default 30, longer than the
+       14-day window because a fresh recap of older news still passes it) as
+       a numbered list (`research_agent/topic_history.py`). That covers both
+       versions, every refresh, and topics added by hand. A topic whose post
+       was deleted or rejected still counts; other industries' topics don't.
+       Each line has the day its news came out (the earliest stored article
+       date; else the fetch log's date of its main article; else "made" and
+       the day it was made), its pillar and update type, its name, and its
+       articles' titles (its brief for topics added by hand). A topic made
+       twice is listed once. The model must not make a topic about an
+       announcement already in the list, even from different or recap
+       articles, and names the one a topic repeats (`repeat_of`). The code
+       leaves such topics out and lists them on the Research page, in the
+       run's `repeats` and in the log. A later, different announcement on
+       the same feature (preview, then generally available) is a new topic,
+       labelled by the major/minor rules. In the web search step this run's
+       blog topics join the list, and the search is told every name in it.
+       This is on top of the link rule below, which only catches the exact
+       same article.
      - **Web search fills the gap.** If the blogs give fewer good topics than
        asked for, the agent searches the web (Foundry's hosted `web_search`
        tool) for recent pages and news inside Dynatech's scope, then makes
@@ -82,10 +103,15 @@ be added later by inserting rows into the `sources`/`industries` tables.
        warning. Switch it off with `RESEARCH_WEB_FILL=0`.
      - **How a blog source is read** (`research_agent/fetchers/blog_fetcher.py`).
        Its RSS feed first: the newest `RESEARCH_CANDIDATES_PER_SOURCE` entries
-       (default 5), each with the feed's own title, link, date and summary. An
-       entry the feed gives no date or summary gets them from its article
-       page's metadata (`article:published_time`, `datePublished`, the
-       description), else the date from its link (`/2026/12/10/`). With no
+       (default 5), each with the feed's own title, link, publish date and
+       summary. Only publish dates are used, never an "updated" date (an old
+       article edited yesterday is still old): `<pubDate>`, `<published>`,
+       `<issued>`, `dcterms:issued`, and `dc:date` only in a feed with no
+       edited-date tag (`<updated>`, `<modified>`, `dcterms:modified`;
+       feedparser files `dc:date` with those). An entry the feed gives no
+       publish date or summary gets them from its article page's metadata
+       (`article:published_time`, `datePublished`, the description), else
+       the date from its link (`/2026/12/10/`). With no
        feed, the links on the source's page that may be articles are opened
        (menus, header, footer, other sites and the page itself are skipped;
        links with a date or inside an `<article>` come first) and only those

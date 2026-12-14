@@ -1,9 +1,10 @@
 """Fetches recent posts from a blog source: its RSS feed first; when it has none, the article links on its page.
 
-Dates come from the blog itself, never from the model:
-- Feed: each entry's own date and summary. An entry without a date (or a summary) gets it from its article page's
-  metadata (article:published_time, datePublished; see fetchers/web_page.py), else from a date in its link
-  (/2026/12/10/). An entry with neither stays undated and the pipeline leaves it out.
+Dates come from the blog itself, never from the model, and are always PUBLISH dates (an old article edited yesterday
+is still an old article):
+- Feed: each entry's own publish date (see `_feed_date`) and summary. An entry without one (or without a summary)
+  gets it from its article page's metadata (article:published_time, datePublished; see fetchers/web_page.py), else
+  from a date in its link (/2026/12/10/). An entry with none of these stays undated and the pipeline leaves it out.
 - No feed: the links on the page that may be articles are opened (menus, header, footer, other sites and the page
   itself are skipped first; when some links look like articles, by a date in the link or by sitting in an <article>
   or next to a <time>, only those). A link counts only if its page has a publish date in its metadata or its link
@@ -44,8 +45,26 @@ def _candidate_feed_urls(url: str) -> list[str]:
     return list(dict.fromkeys(urls))
 
 
-def _entry_published(entry) -> datetime | None:
-    parsed = entry.get("published_parsed") or entry.get("updated_parsed")
+# feedparser files a feed's date tags under two names. `published`: <pubDate> (RSS), <published> and <issued> (Atom),
+# dcterms:issued; all are publish dates. `updated`: <updated> and <modified> (Atom), dcterms:modified and atom:updated,
+# which are when the article was last EDITED, and also dc:date, which is a publish date. So an "updated" date can be
+# trusted only in a feed whose only date tag of that kind is dc:date (RSS 1.0 and some RSS 2.0 feeds date their
+# entries that way); in every other feed it is never used.
+_DC_DATE_TAG = re.compile(rb"<dc:date[\s>]")
+_EDITED_DATE_TAG = re.compile(rb"<(?:[A-Za-z][\w.-]*:)?(?:updated|modified)[\s>]")
+
+
+def _dc_date_is_publish_date(raw_feed: bytes) -> bool:
+    """True when the feed's "updated" dates can only come from dc:date (see above). Any edited-date tag anywhere in the
+    feed (an Atom feed always has one) makes them untrustworthy for every entry."""
+    return bool(_DC_DATE_TAG.search(raw_feed)) and not _EDITED_DATE_TAG.search(raw_feed)
+
+
+def _feed_date(entry, dc_date_is_publish_date: bool) -> datetime | None:
+    """The entry's publish date as the feed gives it: its `published` date; else, in a feed dated by dc:date only, its
+    `updated` date (which then came from dc:date). Never an edited date: an entry without a publish date gets one from
+    its article page or its link instead (`_fill_from_pages`)."""
+    parsed = entry.get("published_parsed") or (entry.get("updated_parsed") if dc_date_is_publish_date else None)
     if not parsed:
         return None
     return datetime.fromtimestamp(calendar.timegm(parsed), tz=timezone.utc)
@@ -86,6 +105,7 @@ def _from_feed(source: Source, limit: int, timeout: int) -> list[Candidate]:
         parsed = feedparser.parse(resp.content)
         if not parsed.entries:
             continue
+        dc_dated = _dc_date_is_publish_date(resp.content)
         candidates = []
         for entry in parsed.entries[:limit]:
             title = entry.get("title")
@@ -99,7 +119,7 @@ def _from_feed(source: Source, limit: int, timeout: int) -> list[Candidate]:
                     source_type="blog",
                     source_category=source.category,
                     origin_url=source.url,
-                    published_at=_entry_published(entry),
+                    published_at=_feed_date(entry, dc_dated),
                     summary=_entry_summary(entry),
                 )
             )

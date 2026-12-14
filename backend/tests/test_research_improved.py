@@ -17,7 +17,7 @@ import httpx
 import openai
 import pytest
 
-from research_agent import cache, improved, ls_tracing, pipeline, web_fill
+from research_agent import cache, improved, ls_tracing, pipeline, topic_history, web_fill
 from research_agent.config import AzureOpenAIConfig, ResearchConfig
 from research_agent.llm_client import ResearchLLM
 from research_agent.models import Candidate, ResearchRunResult, Source
@@ -46,12 +46,13 @@ def item(src: Source, slug: str, title: str, hours: int = 1, summary: str = "A s
 
 
 def topic(ids, score, name=None, pillar="Data & BI", primary=None, borderline=False, reason=None, caption=None,
-          update="minor", update_reason="It adds to a feature that already exists.", unsure=False):
+          update="minor", update_reason="It adds to a feature that already exists.", unsure=False, repeat_of=None,
+          note="Nothing similar in the history."):
     return {"item_ids": ids, "primary_item_id": ids[0] if primary is None and ids else primary,
             "topic_name": name or f"Topic from items {ids}", "caption": caption or "A caption that fits. It says why.",
             "short_brief": "Why a company audience would care.", "score": score, "pillar": pillar,
             "borderline": borderline, "borderline_reason": reason, "update_type": update,
-            "update_reason": update_reason, "update_unsure": unsure}
+            "update_reason": update_reason, "update_unsure": unsure, "repeat_of": repeat_of, "history_note": note}
 
 
 def response(topics):
@@ -199,7 +200,8 @@ def _run(mode, answers, sources, items_by_source, judge_out=(), judge_down=False
          used_before=frozenset(), web_down=False, history=()):
     """One whole run with mocks. `web`: {url: the page read from it (a Candidate), or None if unreadable}, the
     links the web search returns, in order (none by default). `web_down`: the web search can't be reached.
-    `history`: the topics of the last days the improved version shows the model ({date, topic_name, short_brief})."""
+    `history`: the topics already made that the improved version shows the model (topic_history.saved_entry dicts,
+    newest first, as cache.recent_topic_history returns them)."""
     web = web or {}
     calls = SimpleNamespace(fetched=[], web_searches=[], saved=None, instructions=[], inputs=[], judged=[],
                             pages_read=[])
@@ -671,14 +673,17 @@ def test_an_improved_run_writes_every_step_to_its_own_process_log(_log_dir):
         "Instructions to the model (the same for every call of this run; shown once)",
         "Marketing rules (from Dynatech's Marketing team)",
         "Update type (Marketing rules): label every topic as a \"major\" or a \"minor\" update.",
-        "The model also labels every topic a major or minor update; to tell new from already known it sees 0 earlier "
-        "topics made in the last 15 days.",
+        "no topic repeats one made for IT in the last 30 days;",
+        "Topics already made: the model sees 0 topics made for IT in the last 30 days (0 added by hand) and must not "
+        "make any of them again; it also uses them to label every topic a major or minor update.",
+        "Topics already made (rule: never make the same topic twice)",
         "Input to the model:",
-        "<history> Topics already made in the last 15 days",
+        "<history> Topics already made for this industry in the last 30 days",
         "title: Fabric billing update",
         "Model call 1",
         "Its raw answer (the submit_topics call, 2 topics)",
         "The answer passed the code checks: 2 usable topics.",
+        "Topics already made: 2 new topics, 0 repeats left out.",
         "Update windows: 0 major, 2 minor. A major update counts if its first article is from 2026-12-01 or later "
         "(the last 7 days) and gets +5 score; a minor one from 2026-11-24 or later (the last 14 days).",
         "MINOR  Fabric in Dynamics 365 reports (first article 2026-12-08): It adds to a feature that already exists.",
@@ -1112,20 +1117,27 @@ def test_a_topic_needs_an_update_type_and_an_unsure_label_asks_for_a_review():
 def test_the_model_gets_the_rulebook_and_the_recent_topics_and_the_topic_keeps_its_first_article_day():
     older = item(FABRIC, "preview", "Fabric billing preview", hours=72)  # 5 Dec
     newer = item(D365, "ga", "Fabric billing now generally available", hours=2)  # 8 Dec
-    history = [{"date": "2026-12-01", "topic_name": "Fabric billing in preview", "short_brief": "A  new\nbilling model."}]
+    history = topic_history.numbered([topic_history.saved_entry(
+        "Fabric billing in preview", "A  new\nbilling model.", NOW - timedelta(days=6), "https://fabric.example/blog/p",
+        False, {"sources": [{"title": "Fabric billing enters preview", "url": "https://fabric.example/blog/p",
+                             "published": "2026-12-01"}], "pillar": "Data & BI", "update_type": "major"})])
     with patch("research_agent.llm_client.OpenAI") as client:
         create = client.return_value.responses.create
-        create.side_effect = [response([topic([0, 1], 85, update="major", update_reason="Now generally available.")])]
-        (t,) = improved.rank_topics(ResearchLLM(AZURE), "IT", [older, newer], 10, history, 15)
+        create.side_effect = [response([topic([0, 1], 85, update="major", update_reason="Now generally available.",
+                                              note="H1 covered the preview; this is general availability.")])]
+        (t,) = improved.rank_topics(ResearchLLM(AZURE), "IT", [older, newer], 10, history, 30)
     sent = create.call_args.kwargs
     assert "label every topic as a \"major\" or a \"minor\" update" in sent["instructions"]
-    assert "topics already made in the last 15 days" in sent["instructions"]
+    assert "topics already made in the last 30 days" in sent["instructions"]
     assert "Dynamics 365 Sales introduces an agent" in sent["instructions"]  # an example from the rulebook
-    assert "<history> Topics already made in the last 15 days" in sent["input"]
-    assert "- 2026-12-01 | Fabric billing in preview | A new billing model." in sent["input"]
+    assert "Never make a topic about an announcement a <history> topic already covers" in sent["instructions"]
+    assert "<history> Topics already made for this industry in the last 30 days" in sent["input"]
+    assert ('H1 | news 2026-12-01 | Data & BI | major | Fabric billing in preview | articles: '
+            '"Fabric billing enters preview"') in sent["input"]
     assert (t["update_type"], t["update_reason"]) == ("major", "Now generally available.")
+    assert (t["_repeat_of"], t["_history_note"]) == (None, "H1 covered the preview; this is general availability.")
     assert t["_first_published"] == date(2026, 12, 5)  # the earliest article: when the news came out
-    assert "_first_published" not in improved.public_fields(t)
+    assert not {"_first_published", "_repeat_of", "_history_note"} & set(improved.public_fields(t))
 
 
 def test_an_old_major_update_is_left_out_and_a_fresh_one_gets_the_boost():
@@ -1153,3 +1165,134 @@ def test_a_saved_topic_comes_back_with_its_update_label():
     details = {7: {"sources": [], "pillar": "Data & BI", "update_type": "major", "update_reason": "A new capability."}}
     (t,) = cache._row_to_result(run, "IT", details).topics
     assert (t.update_type, t.update_reason) == ("major", "A new capability.")
+
+
+# ================================================= never the same topic twice (the user's rule, improved version)
+
+def _saved(name, made, link="", sources=None, pillar="Data & BI", update="minor", own=False, brief="A brief.",
+           logged=None):
+    """A saved topic as cache.recent_topic_history gives it (`made`: when it was made; `sources`: stored with it)."""
+    details = {"sources": sources, "pillar": pillar, "update_type": update} if sources is not None else None
+    return topic_history.saved_entry(name, brief, made, link, own, details, logged)
+
+
+def test_a_saved_topic_is_dated_by_its_earliest_article_not_by_the_day_it_was_made():
+    e = _saved("Fabric data agents", datetime(2026, 12, 8, 4, 0, tzinfo=timezone.utc), "https://f.example/new", [
+        {"title": "Data agents are generally available", "url": "https://f.example/new", "published": "2026-12-07"},
+        {"title": "Data agents preview recap", "url": "https://f.example/old", "published": "2026-12-02"}])
+    assert (e["news_date"], e["made_on"]) == (date(2026, 12, 2), date(2026, 12, 8))
+    assert e["titles"] == ["Data agents are generally available", "Data agents preview recap"]  # main article first
+
+
+def test_a_topic_saved_before_its_sources_were_stored_takes_the_fetch_logs_date_else_the_day_it_was_made():
+    made = datetime(2026, 12, 5, 6, 0, tzinfo=timezone.utc)
+    logged = _saved("Old topic", made, "https://f.example/a",
+                    logged=("Fabric adds mirroring", datetime(2026, 12, 3, 20, 0, tzinfo=timezone.utc)))
+    assert (logged["news_date"], logged["titles"]) == (date(2026, 12, 4), ["Fabric adds mirroring"])  # 4 Dec in India
+    bare = _saved("Bare topic", made, "https://f.example/b")
+    assert (bare["news_date"], bare["titles"]) == (None, [])
+    (e,) = topic_history.numbered([bare])
+    assert topic_history.line(e) == "H1 | made 2026-12-05 | Bare topic | brief: A brief."
+
+
+def test_a_topic_added_by_hand_counts_and_is_listed_with_its_brief():
+    link = "https://dynatech.example/webinar"
+    own = _saved("Our Copilot Studio webinar", datetime(2026, 12, 6, tzinfo=timezone.utc), link,
+                 [{"source": "Added by hand", "title": link, "url": link, "published": None}],  # its link, no title
+                 pillar=None, update=None, own=True, brief="Join  our\nwebinar on agents.")
+    (e,) = topic_history.numbered([own])
+    assert topic_history.line(e) == ("H1 | made 2026-12-06 | added by hand | Our Copilot Studio webinar | "
+                                     "brief: Join our webinar on agents.")
+
+
+def test_a_topic_made_twice_is_listed_once_newest_first_and_each_gets_an_id():
+    entries = [_saved(name, NOW, link) for name, link in [
+        ("Fabric data agents", "https://f.example/a"),
+        ("fabric data AGENTS", "https://f.example/b"),     # the same name, made again by a refresh
+        ("Data agents in Fabric", "https://f.example/a"),  # the same main article
+        ("Power BI Copilot", ""), ("Our webinar", "")]]    # no link: never matched by link
+    assert [(e["id"], e["topic_name"]) for e in topic_history.numbered(entries)] == [
+        ("H1", "Fabric data agents"), ("H2", "Power BI Copilot"), ("H3", "Our webinar")]
+    with patch.object(topic_history, "MAX_HISTORY_TOPICS", 2):
+        assert [e["id"] for e in topic_history.numbered(entries)] == ["H1", "H2"]
+    assert topic_history.history_block([], 30).splitlines()[1] == "(none)"
+
+
+def test_repeat_of_must_be_an_id_from_the_history_list():
+    answer = [topic([0], 80, repeat_of="H9"), topic([1], 70, repeat_of="h2"), topic([3], 60, pillar="AI", repeat_of="none")]
+    kept, problems = improved.check_topics(answer, CANDS, frozenset({"H1", "H2"}))
+    assert any("repeat_of 'H9' is not an id in the <history> list" in p for p in problems)
+    assert [(k["item_ids"], k["repeat_of"]) for k in kept] == [([1], "H2"), ([3], None)]
+
+
+def test_a_repeat_is_left_out_with_the_topic_it_repeats():
+    history = topic_history.numbered([_saved(
+        "Fabric data agents generally available", datetime(2026, 12, 6, 6, 0, tzinfo=timezone.utc),
+        "https://f.example/a", [{"title": "GA", "url": "https://f.example/a", "published": "2026-12-05"}])])
+    topics = [{"topic_name": "Data agents recap", "source_link": "https://n.example/x", "_repeat_of": "H1",
+               "_history_note": "A recap of H1."},
+              {"topic_name": "Something new", "source_link": "https://n.example/y", "_repeat_of": None}]
+    kept, repeats = topic_history.split_repeats(topics, history)
+    assert [t["topic_name"] for t in kept] == ["Something new"]
+    assert repeats == [{"title": "Data agents recap", "url": "https://n.example/x",
+                        "reason": "Same announcement as 'Fabric data agents generally available' (news from "
+                                  "2026-12-05, made on 2026-12-06). A recap of H1."}]
+
+
+BILLING_GA = _saved("Fabric billing generally available", datetime(2026, 12, 5, 6, 0, tzinfo=timezone.utc),
+                    "https://elsewhere.example/ga",
+                    [{"title": "Fabric billing is generally available", "url": "https://elsewhere.example/ga",
+                      "published": "2026-12-04"}])
+
+
+def test_a_run_leaves_out_a_repeat_and_the_web_search_never_brings_back_a_topic_already_made(_log_dir):
+    fresh = page("fresh", "Fabric data agents now generally available", 2)
+    answers = [[topic([0], 90, name="Fabric billing update", repeat_of="H1", note="A recap of H1."),
+                topic([1], 80, name="Fabric in Dynamics 365 reports")],
+               [topic([0], 75, name="Fabric data agents")]]
+    result, calls = _run("improved", answers, [FABRIC, D365], ITEMS, web={fresh.url: fresh}, history=[BILLING_GA],
+                         config=dataclasses.replace(CONFIG, topics_per_run=2))
+    assert [t.topic_name for t in result.topics] == ["Fabric in Dynamics 365 reports", "Fabric data agents"]
+    assert result.repeats == calls.saved.repeats == [{
+        "title": "Fabric billing update", "url": f"{FABRIC.url}a",
+        "reason": "Same announcement as 'Fabric billing generally available' (news from 2026-12-04, made on "
+                  "2026-12-05). A recap of H1."}]
+    history_line = ('| news 2026-12-04 | Data & BI | minor | Fabric billing generally available | articles: '
+                    '"Fabric billing is generally available"')
+    assert f"H1 {history_line}" in calls.inputs[0]
+    # The web step: this run's blog topic joins the list (first, as the newest), and the search is told every name.
+    assert ('H1 | news 2026-12-08 | this run | Data & BI | minor | Fabric in Dynamics 365 reports | articles: '
+            '"Fabric in Dynamics 365 reports"') in calls.inputs[1]
+    assert f"H2 {history_line}" in calls.inputs[1]
+    assert ("  - Fabric in Dynamics 365 reports\n  - Fabric billing generally available"
+            in calls.web_searches[0]["instructions"])
+    text = _log_text(result, _log_dir)
+    for expected in [
+        "Topics already made: the model sees 1 topic made for IT in the last 30 days (0 added by hand)",
+        "Topics already made: 1 new topic, 1 repeat left out.",
+        "REPEAT Fabric billing update: Same announcement as 'Fabric billing generally available'",
+        "NEW    Fabric in Dynamics 365 reports: Nothing similar in the history.",
+        "The web topics must not repeat 2 topics: this run's 1 blog topic and 1 earlier topic made for IT in the "
+        "last 30 days.",
+    ]:
+        assert expected in text, expected
+
+
+def test_a_web_topic_that_repeats_this_runs_blog_topic_is_left_out_too():
+    fresh = page("fresh", "Fabric in Dynamics 365 reports, a recap", 2)
+    answers = [[topic([1], 80, name="Fabric in Dynamics 365 reports")],
+               [topic([0], 75, name="Dynamics 365 reports recap", repeat_of="H1", note="A recap of H1.")]]
+    result, _ = _run("improved", answers, [FABRIC, D365], ITEMS, web={fresh.url: fresh},
+                     config=dataclasses.replace(CONFIG, topics_per_run=2))
+    assert [t.topic_name for t in result.topics] == ["Fabric in Dynamics 365 reports"]
+    assert result.repeats == [{"title": "Dynamics 365 reports recap", "url": fresh.url,
+                               "reason": "Same announcement as 'Fabric in Dynamics 365 reports' (made in this run). "
+                                         "A recap of H1."}]
+
+
+def test_when_every_topic_repeats_one_already_made_the_run_says_so():
+    answer = [topic([0], 90, repeat_of="H1"), topic([1], 80, repeat_of="H1")]
+    result, calls = _run("improved", [answer], [FABRIC, D365], ITEMS, history=[BILLING_GA])
+    assert len(calls.web_searches) == 1 and calls.judged == []  # nothing left for the judge; the web found none
+    assert result.status == "failed" and result.warnings == [
+        "Every topic the model wrote repeats a topic already made. The web search found none either."]

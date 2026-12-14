@@ -45,7 +45,7 @@ const VERSION_HINTS: Record<api.ResearchMode, string> = {
   classic:
     "Current version: one article per topic, from articles published in the last 15 days. Topics come from the blog sources; when they give too few, a web search fills the rest. Videos are on the Video Agent page.",
   improved:
-    "Improved version: each topic is built from all the articles about the same announcement and follows the Marketing team's rules. Every topic is a major update (counts for 7 days, with a small score boost) or a minor update (counts for 14 days). When the blog sources give too few topics, a web search fills the rest; a scope judge leaves out topics outside Dynatech's scope, and the top topics are kept by score, equal scores included. Videos are on the Video Agent page.",
+    "Improved version: each topic is built from all the articles about the same announcement and follows the Marketing team's rules. It never repeats a topic made for this industry in the last 30 days, including topics added by hand. Every topic is a major update (counts for 7 days, with a small score boost) or a minor update (counts for 14 days). When the blog sources give too few topics, a web search fills the rest; a scope judge leaves out topics outside Dynatech's scope, and the top topics are kept by score, equal scores included. Videos are on the Video Agent page.",
 };
 
 type LoadState = "loading" | "ready" | "none" | "error";
@@ -286,6 +286,7 @@ export default function Dashboard() {
   const excludedItems = result?.excluded_items ?? [];
   const judgedOut = result?.judged_out ?? [];
   const outsideWindow = result?.outside_window ?? [];
+  const repeats = result?.repeats ?? [];
   const runKey = result ? `${runMode}-${result.generated_at_utc}` : "none";
   const shownTopics = showAllTopics ? topics : topics.slice(0, VISIBLE_TOPICS);
   const warnings = result?.warnings ?? [];
@@ -486,6 +487,16 @@ export default function Dashboard() {
               tone="info"
               label={`${outsideWindow.length} ${outsideWindow.length === 1 ? "topic" : "topics"} left out as too old for their update window`}
               items={outsideWindow.map((x, i) => ({
+                key: `${i}-${x.url}`,
+                content: <LeftOutLine title={x.title} url={x.url} reason={x.reason} />,
+              }))}
+            />
+
+            <ListNotice
+              key={`repeats-${runKey}`}
+              tone="info"
+              label={`${repeats.length} ${repeats.length === 1 ? "topic" : "topics"} left out as repeats of topics already made`}
+              items={repeats.map((x, i) => ({
                 key: `${i}-${x.url}`,
                 content: <LeftOutLine title={x.title} url={x.url} reason={x.reason} />,
               }))}

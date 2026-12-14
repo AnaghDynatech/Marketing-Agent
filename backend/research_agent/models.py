@@ -91,6 +91,9 @@ class ResearchRunResult:
     # Improved version only: topics left out because they are older than their update window ({title, url, reason}):
     # a major update older than 7 days. Returned with a fresh run and written to its output file; not stored.
     outside_window: list[dict] = field(default_factory=list)
+    # Improved version only: topics left out because a topic already made covers the same announcement ({title, url,
+    # reason}; topic_history.py). Returned with a fresh run and written to its output file; not stored.
+    repeats: list[dict] = field(default_factory=list)
     # The step-by-step process log of the run that returned this result (backend/research_agent_logs/...); set on
     # every run, also when it returns today's cached result. Not stored in the database.
     log_file: str | None = None

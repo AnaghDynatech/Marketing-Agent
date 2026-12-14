@@ -38,6 +38,10 @@ def _render_txt(result: ResearchRunResult) -> str:
         lines.append(f"Left out by the update windows: {len(result.outside_window)} topic(s):")
         for x in result.outside_window:
             lines.append(f"  - {x.get('title')}: {x.get('reason')}")
+    if result.repeats:
+        lines.append(f"Left out as repeats of topics already made: {len(result.repeats)} topic(s):")
+        for x in result.repeats:
+            lines.append(f"  - {x.get('title')}: {x.get('reason')}")
     lines.append("")
     for t in result.topics:
         lines.append(f"{t.rank}. {t.topic_name}  (score {t.score}, {t.source_type})")

@@ -17,7 +17,7 @@ from app.db.models import SourceItem as SourceItemRow
 from app.db.models import Topic as TopicRow
 from app.db.session import get_session
 
-from . import file_output
+from . import file_output, topic_history
 from .config import ResearchConfig
 from .models import Candidate, ResearchRunResult, SkippedSource, Topic
 
@@ -234,24 +234,43 @@ def save_run(config: ResearchConfig, result: ResearchRunResult) -> None:
                 )
 
 
-def recent_topic_history(industry: str, days: int, limit: int = 150) -> list[dict]:
-    """The research topics made for this industry in the last `days` days, newest first: {date, topic_name,
-    short_brief}. The improved version shows them to the model so it can tell a new update from one already known."""
+def recent_topic_history(industry: str, days: int, limit: int = 500) -> list[dict]:
+    """Every topic made for this industry in the last `days` days, newest first, as topic_history entries (not numbered
+    yet): by either version and every refresh, and the topics added by hand. A topic whose post was deleted or rejected
+    stays: the app never deletes a topic. The improved version shows them to the model so it never makes one again
+    and can tell a new update from one already known.
+
+    The day a topic's news came out is the earliest publish date stored with its sources. A topic saved before its
+    sources were stored gets the fetch log's date and title of its main link instead."""
     since = datetime.now(tz=timezone.utc) - timedelta(days=days)
     with get_session() as session:
         industry_row = session.query(Industry).filter_by(name=industry).one_or_none()
         if industry_row is None:
             return []
         rows = (
-            session.query(TopicRow.topic_name, TopicRow.short_brief, TopicRow.created_at)
-            .filter(TopicRow.industry_id == industry_row.id, TopicRow.research_run_id.isnot(None),
-                    TopicRow.created_at >= since)
+            session.query(TopicRow)
+            .filter(TopicRow.industry_id == industry_row.id, TopicRow.created_at >= since)
             .order_by(TopicRow.created_at.desc(), TopicRow.id.desc())
             .limit(limit)
             .all()
         )
-        return [{"date": created.astimezone(IST).date().isoformat() if created else None, "topic_name": name,
-                 "short_brief": brief} for name, brief, created in rows]
+        details = stored_topic_details(session, [r.id for r in rows])
+
+        def has_dates(topic_id: int) -> bool:
+            return any(isinstance(s, dict) and s.get("published") for s in details.get(topic_id, {}).get("sources") or [])
+
+        missing = {r.source_link for r in rows if r.source_link and not has_dates(r.id)}
+        logged = {
+            url: (title, published)
+            for url, title, published in session.query(SourceItemRow.url, SourceItemRow.title, SourceItemRow.published_at)
+            .filter(SourceItemRow.url.in_(missing))
+            .all()
+        } if missing else {}
+        return [
+            topic_history.saved_entry(r.topic_name, r.short_brief, r.created_at, r.source_link, r.is_own_topic,
+                                      details.get(r.id), logged.get(r.source_link))
+            for r in rows
+        ]
 
 
 def get_previously_used_topic_links(industry: str) -> set[str]:

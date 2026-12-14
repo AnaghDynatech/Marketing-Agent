@@ -252,3 +252,80 @@ def test_with_no_feed_at_most_three_links_per_article_asked_for_are_opened(stop_
 ])
 def test_a_date_is_read_from_a_link_only_when_it_is_a_whole_day(url, expected):
     assert blog_fetcher.date_in_link(url) == expected
+
+
+# ====================================================== publish dates only, never the day an article was last edited
+
+def atom(*entries: str) -> str:
+    return ('<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Blog</title>'
+            f'<updated>2026-12-10T10:00:00Z</updated>{"".join(entries)}</feed>')
+
+
+def atom_entry(title: str, link: str, published: str | None = None, updated: str | None = None) -> str:
+    return (f'<entry><title>{title}</title><link href="{link}"/>'
+            + (f"<published>{published}</published>" if published else "")
+            + (f"<updated>{updated}</updated>" if updated else "") + "<summary>Its summary</summary></entry>")
+
+
+def rss_dublin_core(*items: str) -> str:
+    return ('<?xml version="1.0"?><rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" '
+            f'xmlns:dcterms="http://purl.org/dc/terms/"><channel><title>Blog</title>{"".join(items)}</channel></rss>')
+
+
+def test_an_atom_entrys_updated_date_is_never_used_as_its_publish_date(stop_patches):
+    edited = "2026-12-10T10:00:00Z"  # yesterday's edit: it must never make these articles look new
+    body = atom(
+        atom_entry("Published, then edited", f"{SITE}/posts/one/", "2026-11-01T10:00:00Z", edited),
+        atom_entry("Edited only, its page has a date", f"{SITE}/posts/two/", updated=edited),
+        atom_entry("Edited only, its link has a date", f"{SITE}/2026/11/20/three/", updated=edited),
+        atom_entry("Edited only, no other date", f"{SITE}/posts/four/", updated=edited),
+    )
+    pages = {f"{SITE}/posts/two/": page(f"{SITE}/posts/two/", utc(2026, 10, 5)),
+             f"{SITE}/2026/11/20/three/": None,                       # can't be read
+             f"{SITE}/posts/four/": page(f"{SITE}/posts/four/", None)}  # no date in its metadata
+    opened, stack = fetching({SOURCE.url + "feed/": body}, pages)
+    stop_patches.extend(stack)
+
+    got = {c.title: c.published_at for c in blog_fetcher.fetch_blog_candidates(SOURCE, 5, 15)}
+
+    assert got == {"Published, then edited": utc(2026, 11, 1, 10),          # its publish date, not the edit
+                   "Edited only, its page has a date": utc(2026, 10, 5),    # the page's publish date
+                   "Edited only, its link has a date": utc(2026, 11, 20),
+                   "Edited only, no other date": None}                      # the pipeline leaves it out
+    assert sorted(opened) == sorted(pages)  # the entry with a publish date opens no page
+
+
+def test_a_feed_dated_by_dc_date_keeps_it_as_the_publish_date(stop_patches):
+    body = rss_dublin_core(f"<item><title>A</title><link>{SITE}/posts/a/</link>"
+                           "<dc:date>2026-12-08T10:00:00Z</dc:date><description>Summary A</description></item>")
+    opened, stack = fetching({SOURCE.url + "feed/": body}, {})
+    stop_patches.extend(stack)
+
+    (got,) = blog_fetcher.fetch_blog_candidates(SOURCE, 5, 15)
+
+    assert got.published_at == utc(2026, 12, 8, 10) and opened == []
+
+
+def test_dc_date_is_not_trusted_in_a_feed_that_also_carries_edited_dates(stop_patches):
+    # feedparser keeps one "updated" date per entry, and here the edit date overwrites dc:date.
+    body = rss_dublin_core(f"<item><title>A</title><link>{SITE}/posts/a/</link>"
+                           "<dc:date>2026-11-02T10:00:00Z</dc:date>"
+                           "<dcterms:modified>2026-12-09T10:00:00Z</dcterms:modified>"
+                           "<description>Summary A</description></item>")
+    opened, stack = fetching({SOURCE.url + "feed/": body}, {f"{SITE}/posts/a/": page(f"{SITE}/posts/a/", utc(2026, 11, 2))})
+    stop_patches.extend(stack)
+
+    (got,) = blog_fetcher.fetch_blog_candidates(SOURCE, 5, 15)
+
+    assert got.published_at == utc(2026, 11, 2) and opened == [f"{SITE}/posts/a/"]  # from its page instead
+
+
+@pytest.mark.parametrize("text, trusted", [
+    ("<item><dc:date>x</dc:date></item>", True),
+    ("<sy:updatePeriod>hourly</sy:updatePeriod><item><dc:date>x</dc:date></item>", True),  # not an edited date
+    ("<item><dc:date>x</dc:date><atom:updated>x</atom:updated></item>", False),
+    ("<feed><updated>x</updated><entry><dc:date>x</dc:date></entry></feed>", False),  # Atom: never
+    ("<item><pubDate>x</pubDate></item>", False),  # no dc:date: nothing to trust (pubDate is used as it is)
+])
+def test_an_updated_date_is_trusted_only_when_it_can_only_come_from_dc_date(text, trusted):
+    assert blog_fetcher._dc_date_is_publish_date(text.encode()) is trusted

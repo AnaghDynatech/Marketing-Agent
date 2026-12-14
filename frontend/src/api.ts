@@ -176,6 +176,8 @@ export interface ResearchRunResult {
   judged_out?: LeftOutItem[];
   /** Improved version only: topics older than their update window (a major update older than 7 days). */
   outside_window?: LeftOutItem[];
+  /** Improved version only: topics left out because a topic already made (last 30 days) covers the same announcement. */
+  repeats?: LeftOutItem[];
   /** The step-by-step process log of the run that returned this result (every run writes one). */
   log_file?: string | null;
 }

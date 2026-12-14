@@ -44,12 +44,13 @@ class ResearchConfig:
     # Improved version only (Marketing team): every topic is a major or a minor update, labelled by the model. A
     # major update counts only if its first article is from the last `major_window_days` days, a minor one from the
     # last `minor_window_days` days, both counted back in whole days (IST) from the day of the run. Major updates get
-    # `major_score_boost` extra points. The model sees the topics of the last `topic_history_days` days, so it can
-    # tell something new from something already known.
+    # `major_score_boost` extra points. The model sees the topics made in the last `topic_history_days` days
+    # (topic_history.py): it must never make one of them again, and it tells something new from something already
+    # known. Longer than the minor window, since a fresh recap of older news can still pass that window.
     major_window_days: int = 7
     minor_window_days: int = 14
     major_score_boost: int = 5
-    topic_history_days: int = 15
+    topic_history_days: int = 30
 
 
 def load_config() -> ResearchConfig:
@@ -73,5 +74,5 @@ def load_config() -> ResearchConfig:
         major_window_days=int(os.getenv("RESEARCH_MAJOR_WINDOW_DAYS", "7")),
         minor_window_days=int(os.getenv("RESEARCH_MINOR_WINDOW_DAYS", "14")),
         major_score_boost=int(os.getenv("RESEARCH_MAJOR_SCORE_BOOST", "5")),
-        topic_history_days=int(os.getenv("RESEARCH_TOPIC_HISTORY_DAYS", "15")),
+        topic_history_days=int(os.getenv("RESEARCH_TOPIC_HISTORY_DAYS", "30")),
     )
