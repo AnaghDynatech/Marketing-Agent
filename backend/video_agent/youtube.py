@@ -4,7 +4,9 @@ backend/.env).
 For each YouTube source, two calls:
 - channels.list finds the channel from the source's link (@handle, /channel/ id or /user/ name) and gives YouTube's
   own channel name and the channel's uploads list;
-- playlistItems.list gives the channel's newest uploads (videos and Shorts) with title, description and upload date.
+- playlistItems.list gives the channel's newest regular videos with title, description and upload date. Shorts are
+  never read (Marketing team: video posts are regular YouTube videos only): the list read is the channel's own list of
+  regular videos, which YouTube keeps next to its uploads list (see regular_videos_playlist).
 For the videos that pass the free title check, videos.list gives the length, the full description and whether the
 video is live or still upcoming, for up to 50 videos in one call.
 
@@ -122,6 +124,16 @@ def channel_query(url: str) -> dict[str, str]:
                      "or /channel/ link")
 
 
+def regular_videos_playlist(uploads_playlist: str) -> str:
+    """The channel's list of regular videos: its uploads without the Shorts. YouTube keeps it next to every channel's
+    uploads list, with "UU" at the start of the id changed to "UULF" (UUSH is the Shorts list). The Data API reads it
+    like any other playlist but doesn't document it, so a missing list is an error for that channel, never a reason to
+    read the uploads list with its Shorts instead."""
+    if not uploads_playlist.startswith("UU"):
+        raise FetchError("YouTube gives no list of regular videos (without Shorts) for this channel")
+    return "UULF" + uploads_playlist[2:]
+
+
 def parse_duration(value: str | None) -> int | None:
     """Seconds from an ISO 8601 duration such as PT2M5S; None when it can't be read."""
     match = _ISO_DURATION.match(value or "")
@@ -188,10 +200,18 @@ class YouTubeClient:
         return Channel(item.get("id", ""), ((item.get("snippet") or {}).get("title") or "").strip(), uploads)
 
     def channel_videos(self, source: Source, limit: int = UPLOADS_PER_CHANNEL) -> list[ChannelVideo]:
-        """The channel's newest public uploads. Raises FetchError when the channel can't be read."""
+        """The channel's newest public regular videos; Shorts are never read. Raises FetchError when the channel can't
+        be read."""
         channel = self.channel(source.url)
-        data = self._get("playlistItems", part="snippet,contentDetails", playlistId=channel.uploads_playlist,
-                         maxResults=limit)
+        try:
+            data = self._get("playlistItems", part="snippet,contentDetails",
+                             playlistId=regular_videos_playlist(channel.uploads_playlist), maxResults=limit)
+        except YouTubeAccessError:
+            raise
+        except FetchError as exc:
+            if "playlistNotFound" in str(exc):  # YouTube has no such list: the channel has only Shorts, or nothing
+                raise FetchError("the channel has no public regular videos (Shorts are not read)") from None
+            raise
         name = channel.name or source.category
         videos = []
         for item in data.get("items") or []:
@@ -207,7 +227,7 @@ class YouTubeClient:
                 description=(snippet.get("description") or "").strip(), published_at=_time(published), channel=name,
             ))
         if not videos:
-            raise FetchError("the channel has no public uploads")
+            raise FetchError("the channel has no public regular videos (Shorts are not read)")
         return videos
 
     def details(self, video_ids: list[str]) -> dict[str, VideoDetails]:

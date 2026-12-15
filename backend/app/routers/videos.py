@@ -1,12 +1,13 @@
-"""Video Agent: the YouTube videos and Shorts it kept (3 minutes or shorter, inside Dynatech's scope) and the button
-that runs it. Topics never come from videos; see video_agent/agent.py.
+"""Video Agent: the regular YouTube videos (never Shorts) it kept (3 minutes or shorter, inside Dynatech's scope)
+and the button that runs it. Topics never come from videos; see video_agent/agent.py.
 
 Like a research run, a Video Agent run is tracked as a `jobs` row and an `audit_log` entry and runs inside the request.
 
 Save downloads a kept video from YouTube in its highest resolution, in the background (app/video_saves.py), into the
 app's file storage, recorded in `saved_videos`. A saved video plays in the app (Preview) through a short-lived link.
 The app doesn't post to LinkedIn itself: the person downloads the MP4, posts it there and confirms it here
-(mark-posted), as for approved posts.
+(mark-posted), as for approved posts. The Post on LinkedIn dialog offers a caption, written by AI from the video's
+transcript, which is stored when the video is saved (app/video_captions.py).
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from pydantic import BaseModel
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 
-from app import video_saves
+from app import video_captions, video_saves
 from app.auth import CurrentUser, get_current_user, get_signed_in_user_id
 from app.db.models import AuditLog, Industry, Job, SavedVideo, User
 from app.db.models import Video as VideoRow
@@ -40,6 +41,10 @@ NO_SAVED_VIDEO = "This saved video doesn't exist any more."
 
 class MarkVideoPostedRequest(BaseModel):
     post_url: str | None = None
+    caption: str | None = None  # the caption it was posted with, as the dialog showed it (kept in audit_log)
+
+
+CAPTION_MAX_CHARS = 3000  # LinkedIn's limit for a post's text
 
 
 class DeleteSavedVideosRequest(BaseModel):
@@ -386,6 +391,25 @@ def get_saved_video_file(saved_id: int, key: str, download: bool = False) -> Fil
     )
 
 
+@router.post("/saved/{saved_id}/caption")
+def saved_video_caption(
+    saved_id: int, rewrite: bool = False, current_user: CurrentUser = Depends(get_current_user)
+) -> dict:
+    """The caption for posting the saved video on LinkedIn: the one written before or, when there is none yet (or
+    rewrite), a new one written by AI from the video's stored transcript. A new one takes as long as the model does
+    (seconds). Answers caption, hashtags, text (the caption and hashtags as one post text), from, note (where it came
+    from, in a sentence), written_at and written_by."""
+    with get_session() as session:
+        saved = session.get(SavedVideo, saved_id)
+        if saved is None:
+            raise HTTPException(status_code=404, detail=NO_SAVED_VIDEO)
+        video_row_id = saved.video_id
+    try:
+        return video_captions.caption_for(video_row_id, saved_id, current_user.id, rewrite=rewrite)
+    except video_captions.CaptionError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+
 @router.post("/saved/{saved_id}/mark-posted")
 def mark_video_posted(
     saved_id: int, payload: MarkVideoPostedRequest, current_user: CurrentUser = Depends(get_current_user)
@@ -397,6 +421,11 @@ def mark_video_posted(
         raise HTTPException(status_code=400, detail="The link to the post should start with https://")
     if url is not None and len(url) > 1000:
         raise HTTPException(status_code=400, detail="The link to the post is too long.")
+    caption = (payload.caption or "").strip() or None
+    if caption is not None and len(caption) > CAPTION_MAX_CHARS:
+        raise HTTPException(
+            status_code=400, detail=f"The caption is longer than LinkedIn's {CAPTION_MAX_CHARS:,} characters."
+        )
     with get_session() as session:
         saved = session.get(SavedVideo, saved_id)
         if saved is None:
@@ -414,7 +443,7 @@ def mark_video_posted(
                 action="mark_video_posted",
                 entity_type="video",
                 entity_id=str(saved.video_id),
-                details={"post_url": url},
+                details={"post_url": url, "caption": caption},
             )
         )
         session.flush()

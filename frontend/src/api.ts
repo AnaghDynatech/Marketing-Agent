@@ -520,7 +520,7 @@ export function getTopicSources(topicId: number): Promise<TopicSources> {
   return request<TopicSources>(`/topics/${topicId}/sources`);
 }
 
-// ---- Video Agent: YouTube videos and Shorts, 3 minutes or shorter, inside Dynatech's scope (never topics) ----
+// ---- Video Agent: regular YouTube videos (never Shorts), 3 minutes or shorter, inside Dynatech's scope (never topics) ----
 
 export const DEFAULT_VIDEOS_PER_RUN = 3;
 export const MAX_VIDEOS_PER_RUN = 10;
@@ -715,12 +715,34 @@ export function saveVideoAgain(token: string, savedId: number): Promise<VideoIte
 }
 
 /** Someone posted the saved video on LinkedIn and confirms it here, optionally with the link to the post. */
-export function markVideoPosted(token: string, savedId: number, postUrl?: string): Promise<VideoItem> {
+export function markVideoPosted(
+  token: string,
+  savedId: number,
+  postUrl?: string,
+  caption?: string,
+): Promise<VideoItem> {
   return request<VideoItem>(
     `/videos/saved/${savedId}/mark-posted`,
-    { method: "POST", body: JSON.stringify({ post_url: postUrl ?? null }) },
+    { method: "POST", body: JSON.stringify({ post_url: postUrl ?? null, caption: caption ?? null }) },
     token,
   );
+}
+
+// The LinkedIn caption for a saved video, written by AI from the video's transcript (stored when it was saved).
+export type VideoCaption = {
+  caption: string;
+  hashtags: string[]; // with the #
+  text: string; // the caption, then the hashtags on their own line: what goes in the post
+  from: "transcript" | "no_transcript" | "transcript_unreadable";
+  note: string; // where the caption came from, as one sentence
+  written_at: string | null;
+  written_by: string | null;
+  fresh: boolean; // written just now (the dialog types it out), not one kept from before
+};
+
+/** The caption written before, or (none yet, or rewrite) a new one; a new one takes the model's time (seconds). */
+export function getVideoCaption(token: string, savedId: number, rewrite = false): Promise<VideoCaption> {
+  return request<VideoCaption>(`/videos/saved/${savedId}/caption${rewrite ? "?rewrite=true" : ""}`, { method: "POST" }, token);
 }
 
 export function submitOwnTopic(

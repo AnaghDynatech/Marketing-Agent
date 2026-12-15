@@ -1,0 +1,324 @@
+"""Saved videos: the transcript is stored when a video is saved, and the LinkedIn caption is written by AI from it
+(video_agent/transcripts.py, video_agent/caption.py, app/video_captions.py, POST /videos/saved/{id}/caption).
+
+No real database, network, YouTube or model: an in-memory SQLite database stands in for Postgres, the subtitles
+reader and the model are fakes, and any network connection other than loopback fails the test.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import socket
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app import video_captions, video_saves
+from app.auth import CurrentUser, get_current_user
+from app.db.models import AuditLog, Base, Industry, Platform, SavedVideo, User, Video, VideoTranscript
+from app.routers import videos as videos_router
+from content_agent.llm_client import ContentLLMError
+from research_agent.fetchers._http import FetchError
+from video_agent import caption as writer
+from video_agent import transcripts
+from video_agent.subtitles import Subtitles
+
+URL = "https://www.youtube.com/watch?v=AAAAAAAAAAA"
+SAID = ("Supplier engagement in Dynamics 365 Supply Chain Management lets buyers send purchase orders to suppliers "
+        "and see their confirmations in one workspace. Late confirmations are flagged so buyers can act early.")
+
+GOOD_CAPTION = (
+    "Late supplier confirmations stall purchasing long before anyone notices.\n\n"
+    "Supplier engagement in Dynamics 365 Supply Chain Management puts purchase orders and supplier confirmations "
+    "in one workspace, and flags the late ones so buyers can act early.\n\n"
+    "At DynaTech Systems we help teams get more from Dynamics 365, and this short demo from Microsoft shows the "
+    "workflow end to end.\n\n"
+    "Watch the demo above to see how late confirmations are flagged."
+)
+GOOD_TAGS = ["Dynamics365", "SupplyChain", "Procurement"]
+
+
+# --------------------------------------------------------------------------------------------- test doubles
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """Any connection other than loopback (TestClient's own on Windows) fails the test."""
+    real_connect = socket.socket.connect
+
+    def guarded(self, address):
+        host = address[0] if isinstance(address, tuple) else address
+        if host not in ("127.0.0.1", "::1", "localhost"):
+            raise AssertionError(f"test tried to reach the network: {address!r}")
+        return real_connect(self, address)
+
+    monkeypatch.setattr(socket.socket, "connect", guarded)
+
+
+@pytest.fixture
+def db(monkeypatch):
+    """An in-memory database with one kept video, its saved copy, a user and the LinkedIn platform."""
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, future=True)
+
+    @contextlib.contextmanager
+    def get_session():
+        session = factory()
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    for module in (transcripts, video_captions, video_saves, videos_router):
+        monkeypatch.setattr(module, "get_session", get_session)
+    monkeypatch.setattr(video_captions, "_locks", {})
+    with get_session() as s:
+        s.add_all([
+            Industry(id=1, name="IT"),
+            User(id=7, email="person@example.com", name="Joydeep", role="user"),
+            Platform(id=1, name="LinkedIn", is_enabled=True, tone_rules={"tone": "professional"}),
+            Video(id=5, industry_id=1, video_id="AAAAAAAAAAA", url=URL, title="Supplier Engagement in Dynamics 365",
+                  description="Send purchase orders to suppliers and track confirmations.", duration_seconds=74,
+                  channel="Microsoft Dynamics 365"),
+        ])
+        s.flush()
+        s.add(SavedVideo(id=30, video_id=5, status="ready", file_link="x.mp4", saved_by_id=7))
+    return get_session
+
+
+class FakeSubtitles:
+    """Stands in for YouTube's subtitles: counts the reads."""
+
+    def __init__(self, result):
+        self.result, self.calls = result, 0
+
+    def __call__(self, url):
+        self.calls += 1
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+@pytest.fixture
+def youtube(monkeypatch):
+    fake = FakeSubtitles(Subtitles(True, SAID, "en"))
+    monkeypatch.setattr(transcripts, "fetch_subtitles", fake)
+    return fake
+
+
+class FakeLLM:
+    """Stands in for the Content Agent's model: answers each call with the next (caption, hashtags) pair."""
+
+    def __init__(self, *answers):
+        self.answers, self.calls = list(answers), []
+
+    def _call_with_fallback(self, build_kwargs):
+        kwargs = build_kwargs("content-model")
+        self.calls.append(kwargs)
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        caption, tags = answer
+        call = SimpleNamespace(type="function_call", name=writer.TOOL_NAME,
+                               arguments=json.dumps({"caption": caption, "hashtags": tags}))
+        return SimpleNamespace(output=[call])
+
+
+@pytest.fixture
+def llm(monkeypatch):
+    fake = FakeLLM((GOOD_CAPTION, GOOD_TAGS))
+    monkeypatch.setattr(video_captions, "ContentLLM", lambda _config: fake)
+    monkeypatch.setattr(video_captions, "load_content_config", lambda: SimpleNamespace(azure=None))
+    return fake
+
+
+@pytest.fixture
+def client(db):
+    app = FastAPI()
+    app.include_router(videos_router.router)
+    app.dependency_overrides[get_current_user] = lambda: CurrentUser(7, "person@example.com", "Joydeep", "user")
+    return TestClient(app)
+
+
+def _captions_written(get_session) -> list[dict]:
+    with get_session() as s:
+        return [r.details for r in s.query(AuditLog).filter_by(action=video_captions.ACTION).order_by(AuditLog.id)]
+
+
+# --------------------------------------------------------------------------------------- the stored transcript
+
+def test_the_transcript_is_read_from_youtube_once_and_kept(db, youtube):
+    first = transcripts.keep_transcript(URL, 74)
+    again = transcripts.keep_transcript(URL, 74)
+    assert youtube.calls == 1
+    assert first == again == transcripts.Transcript(True, SAID, "en")
+    with db() as s:
+        row = s.query(VideoTranscript).one()
+        assert (row.video_url, row.video_id, row.has_transcript, row.duration_seconds) == (URL, "AAAAAAAAAAA", True, 74)
+
+
+def test_no_subtitles_on_youtube_is_kept_as_a_fact(db, monkeypatch):
+    fake = FakeSubtitles(Subtitles(False))
+    monkeypatch.setattr(transcripts, "fetch_subtitles", fake)
+    assert transcripts.keep_transcript(URL).available is False
+    assert transcripts.keep_transcript(URL).available is False
+    assert fake.calls == 1
+
+
+def test_a_read_that_failed_this_time_is_not_kept_so_the_next_try_reads_again(db, monkeypatch):
+    fake = FakeSubtitles(FetchError("YouTube is blocking subtitle requests"))
+    monkeypatch.setattr(transcripts, "fetch_subtitles", fake)
+    with pytest.raises(FetchError):
+        transcripts.keep_transcript(URL)
+    assert transcripts.stored_transcript(URL) is None
+    fake.result = Subtitles(True, SAID, "en")
+    assert transcripts.keep_transcript(URL).text == SAID
+    assert fake.calls == 2
+
+
+def test_a_transcript_stored_under_another_link_to_the_same_video_is_used(db, youtube):
+    with db() as s:
+        s.add(VideoTranscript(video_url="https://youtu.be/AAAAAAAAAAA", video_id="AAAAAAAAAAA", has_transcript=True,
+                              transcript_text=SAID, transcript_language="en"))
+    assert transcripts.keep_transcript(URL).text == SAID
+    assert youtube.calls == 0
+
+
+def test_saving_a_video_stores_its_transcript_and_a_transcript_problem_never_fails_the_save(db, youtube, monkeypatch):
+    video_saves.keep_transcript(URL, 74)
+    assert transcripts.stored_transcript(URL).text == SAID
+
+    monkeypatch.setattr(transcripts, "keep_transcript", FakeSubtitles(FetchError("blocked")))
+    video_saves.keep_transcript(URL, 74)  # no exception
+    monkeypatch.setattr(transcripts, "keep_transcript", FakeSubtitles(RuntimeError("bug")))
+    video_saves.keep_transcript(URL, 74)  # no exception
+
+
+# ----------------------------------------------------------------------------------------- the caption writer
+
+def test_the_caption_is_written_from_the_transcript_with_the_house_rules():
+    fake = FakeLLM((GOOD_CAPTION, GOOD_TAGS))
+    written = writer.write_caption(fake, title="Supplier Engagement", channel="Microsoft Dynamics 365",
+                                   duration_seconds=74, description="Track confirmations.", transcript=SAID,
+                                   tone_rules={"tone": "professional"})
+    assert len(fake.calls) == 1 and written.problems == []
+    assert written.hashtags == ["#Dynamics365", "#SupplyChain", "#Procurement"]
+    assert written.text == GOOD_CAPTION + "\n\n#Dynamics365 #SupplyChain #Procurement"
+    sent = fake.calls[0]
+    assert SAID in sent["input"] and "length: 1:14" in sent["input"]
+    assert "Microsoft Dynamics 365" in sent["instructions"]
+    assert "Never say or suggest that DynaTech made the video" in sent["instructions"]
+    assert "transcript" in sent["instructions"] and '"professional"' in sent["instructions"]
+    assert sent["tool_choice"] == {"type": "function", "name": writer.TOOL_NAME}
+
+
+def test_without_a_transcript_the_caption_is_written_from_the_title_and_description_only():
+    fake = FakeLLM((GOOD_CAPTION, GOOD_TAGS))
+    writer.write_caption(fake, title="T", channel="C", duration_seconds=None, description="D", transcript=None)
+    assert "There is no transcript" in fake.calls[0]["instructions"]
+    assert "transcript (what is said" not in fake.calls[0]["input"]
+
+
+def test_a_caption_that_breaks_the_house_rules_is_sent_back_once():
+    bad = ("Too short, with an emoji 🚀 and a link https://example.com", ["OnlyOne"])
+    fake = FakeLLM(bad, (GOOD_CAPTION, GOOD_TAGS))
+    written = writer.write_caption(fake, title="T", channel="C", duration_seconds=60, description="D", transcript=SAID)
+    assert len(fake.calls) == 2
+    assert "Your previous answer broke these rules" in fake.calls[1]["input"]
+    assert "emoji" in fake.calls[1]["input"] and "hashtags" in fake.calls[1]["input"]
+    assert written.caption == GOOD_CAPTION and written.problems == []
+
+
+def test_a_very_long_transcript_is_cut_and_says_so():
+    fake = FakeLLM((GOOD_CAPTION, GOOD_TAGS))
+    writer.write_caption(fake, title="T", channel="C", duration_seconds=60, description="D",
+                         transcript="word " * 5000)
+    assert "[... the rest is cut]" in fake.calls[0]["input"]
+
+
+# --------------------------------------------------------------------------------- written once, then kept
+
+def test_the_caption_is_written_once_then_kept_and_write_again_writes_a_new_one(db, youtube, llm):
+    first = video_captions.caption_for(5, 30, 7)
+    again = video_captions.caption_for(5, 30, 7)
+    assert len(llm.calls) == 1
+    assert first["fresh"] is True and again["fresh"] is False  # only a new caption is typed out in the dialog
+    assert {**first, "fresh": False} == again
+    assert first["from"] == "transcript" and first["written_by"] == "Joydeep"
+    assert first["text"].endswith("#Dynamics365 #SupplyChain #Procurement")
+    assert "transcript" in first["note"]
+
+    video_captions.caption_for(5, 30, 7, rewrite=True)
+    assert len(llm.calls) == 2
+    assert [d["rewrite"] for d in _captions_written(db)] == [False, True]
+
+
+def test_the_caption_uses_the_transcript_stored_when_the_video_was_saved(db, youtube, llm):
+    video_saves.keep_transcript(URL, 74)  # Save
+    assert youtube.calls == 1
+    video_captions.caption_for(5, 30, 7)
+    assert youtube.calls == 1  # not read again
+    assert SAID in llm.calls[0]["input"]
+
+
+def test_when_youtube_has_no_transcript_the_caption_says_where_it_came_from(db, monkeypatch, llm):
+    monkeypatch.setattr(transcripts, "fetch_subtitles", FakeSubtitles(Subtitles(False)))
+    item = video_captions.caption_for(5, 30, 7)
+    assert item["from"] == video_captions.NO_TRANSCRIPT
+    assert "YouTube has no transcript" in item["note"]
+
+
+def test_when_youtube_cant_be_read_the_caption_is_written_from_the_description_and_says_so(db, monkeypatch, llm):
+    monkeypatch.setattr(transcripts, "fetch_subtitles", FakeSubtitles(FetchError("blocked")))
+    item = video_captions.caption_for(5, 30, 7)
+    assert item["from"] == video_captions.TRANSCRIPT_UNREADABLE and "Write again" in item["note"]
+    assert "There is no transcript" in llm.calls[0]["instructions"]
+
+
+def test_when_the_model_fails_nothing_is_kept_and_the_reason_is_a_plain_sentence(db, youtube, monkeypatch):
+    fake = FakeLLM(ContentLLMError("all deployments failed: 500"))
+    monkeypatch.setattr(video_captions, "ContentLLM", lambda _config: fake)
+    monkeypatch.setattr(video_captions, "load_content_config", lambda: SimpleNamespace(azure=None))
+    with pytest.raises(video_captions.CaptionError, match="couldn't write a caption"):
+        video_captions.caption_for(5, 30, 7)
+    assert _captions_written(db) == []
+
+
+# ------------------------------------------------------------------------------------------------ the API
+
+def test_the_api_answers_the_caption_and_404s_for_an_unknown_saved_video(client, youtube, llm):
+    answer = client.post("/videos/saved/30/caption")
+    assert answer.status_code == 200
+    assert answer.json()["caption"] == GOOD_CAPTION
+    assert client.post("/videos/saved/999/caption").status_code == 404
+
+
+def test_the_api_says_plainly_when_the_caption_cant_be_written(client, youtube, monkeypatch):
+    fake = FakeLLM(ContentLLMError("boom"))
+    monkeypatch.setattr(video_captions, "ContentLLM", lambda _config: fake)
+    monkeypatch.setattr(video_captions, "load_content_config", lambda: SimpleNamespace(azure=None))
+    answer = client.post("/videos/saved/30/caption")
+    assert answer.status_code == 502
+    assert answer.json()["detail"].startswith("The AI model couldn't write a caption")
+
+
+def test_marking_a_video_posted_keeps_the_caption_it_was_posted_with(client, db):
+    answer = client.post("/videos/saved/30/mark-posted", json={"post_url": None, "caption": "  My edited caption  "})
+    assert answer.status_code == 200
+    with db() as s:
+        details = s.query(AuditLog).filter_by(action="mark_video_posted").one().details
+    assert details == {"post_url": None, "caption": "My edited caption"}
+
+
+def test_a_caption_over_linkedins_limit_is_refused(client):
+    answer = client.post("/videos/saved/30/mark-posted", json={"caption": "x" * 3001})
+    assert answer.status_code == 400

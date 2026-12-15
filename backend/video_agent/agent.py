@@ -1,12 +1,12 @@
-"""The Video Agent: finds the newest YouTube videos and Shorts from the YouTube sources that are 3 minutes or shorter
-and inside Dynatech's scope, and saves them (title, YouTube description, duration and channel name, plus the link,
-YouTube id and upload date). Topics never come from videos: the Research Agent reads blogs only.
+"""The Video Agent: finds the newest regular YouTube videos (never Shorts) from the YouTube sources that are 3 minutes
+or shorter and inside Dynatech's scope, and saves them (title, YouTube description, duration and channel name, plus
+the link, YouTube id and upload date). Topics never come from videos: the Research Agent reads blogs only.
 
 YouTube is read through the YouTube Data API v3 (video_agent/youtube.py; key in YOUTUBE_API_KEY). One run does the
 cheapest checks first, so the paid step only sees videos that can still be kept:
 
-1. Read every YouTube source's channel and its newest uploads (Data API). Newest upload first; videos already saved or
-   already turned down are skipped.
+1. Read every YouTube source's channel and its newest regular videos (Data API); Shorts are never read (Marketing
+   team). Newest upload first; videos already saved or already turned down are skipped.
 2. Title check (free): a title naming an excluded word (hardware, Marketplace...) is left out.
 3. Length check: one Data API call gives the batch's lengths; longer than 3 minutes is left out.
 4. Subtitles: what is said in the video (youtube-transcript-api; the Data API gives captions only to a video's
@@ -350,8 +350,8 @@ def _run(config: ResearchConfig, industry: str, count: int, user_id: int | None,
          client: YouTubeClient | None) -> None:
     trace.log("=== Video Agent run: industry %s, keep up to %s, started %s IST ===", industry,
               _plural(count, "video", "videos"), datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-    trace.log("Rules: newest upload first; keep only videos and Shorts of %s or shorter that the scope judge finds "
-              "inside Dynatech's scope; look at %d videos at most in one run.",
+    trace.log("Rules: newest upload first; Shorts are never read; keep only videos of %s or shorter that the scope "
+              "judge finds inside Dynatech's scope; look at %d videos at most in one run.",
               format_duration(MAX_DURATION_SECONDS), MAX_CHECKS_PER_RUN)
 
     industry_id = _industry_id(industry)
@@ -380,8 +380,9 @@ def _run(config: ResearchConfig, industry: str, count: int, user_id: int | None,
 
     trace.log("")
     trace.log("STEP 1  Read %s through the YouTube Data API (blog and eBook sources are not read): the channel "
-              "(channels.list) and its newest %d uploads with title, link, description and upload date "
-              "(playlistItems.list).", _plural(len(sources), "YouTube source", "YouTube sources"), UPLOADS_PER_CHANNEL)
+              "(channels.list) and its newest %d regular videos with title, link, description and upload date "
+              "(playlistItems.list on the channel's list of regular videos, so Shorts are never read).",
+              _plural(len(sources), "YouTube source", "YouTube sources"), UPLOADS_PER_CHANNEL)
     step = time.monotonic()
     try:
         feed, result.skipped_sources = _read_channels(client, sources)

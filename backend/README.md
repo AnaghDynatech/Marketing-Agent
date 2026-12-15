@@ -132,16 +132,17 @@ be added later by inserting rows into the `sources`/`industries` tables.
        article of an earlier topic (any run) is not used
        again; deleting a topic frees its links.
   2. *Video Agent* (`video_agent/agent.py`, `POST /videos/run`, the Video
-     Agent page) keeps the newest YouTube videos and Shorts from the YouTube
-     sources that are **3 minutes or shorter** and **inside Dynatech's
+     Agent page) keeps the newest regular YouTube videos (never Shorts) from the
+     YouTube sources that are **3 minutes or shorter** and **inside Dynatech's
      scope** (1-10 per run). YouTube is read through the **YouTube Data API
      v3**: set `YOUTUBE_API_KEY` in `backend/.env` (a Google Cloud API key
      with the YouTube Data API v3 enabled; read at run time, so no restart
      is needed). Without a key, or when the key is refused or the daily
      quota is used up, the run stops with a plain message. Cheapest checks
      first: each source's channel (`channels.list`, from its `@handle`,
-     `/channel/` or `/user/` link) and its 15 newest uploads
-     (`playlistItems.list`; newest first; videos already kept or turned
+     `/channel/` or `/user/` link) and its 15 newest regular videos
+     (`playlistItems.list` on the channel's `UULF` list, so Shorts are never
+     read; newest first; videos already kept or turned
      down are skipped) -> title word check -> length and full description
      for the batch in one call (`videos.list`; live and upcoming videos
      wait) -> subtitles (via `youtube-transcript-api`: the Data API gives
@@ -167,6 +168,19 @@ be added later by inserting rows into the `sources`/`industries` tables.
      can be compared; the run's notice on the Video Agent page names the
      file. The folder is git-ignored; old logs are kept until deleted by
      hand.
+     **Caption for posting a saved video** (`app/video_captions.py`,
+     `video_agent/transcripts.py`, `video_agent/caption.py`): when a video
+     is saved, its transcript (YouTube subtitles) is stored once in
+     `video_transcripts`; a transcript YouTube couldn't give at that moment
+     is read when the caption is first written. The Post on LinkedIn dialog
+     asks `POST /videos/saved/{id}/caption`: the Content Agent's model
+     writes a caption from the stored transcript (title and YouTube
+     description when there is none), with the Content Agent's house caption
+     rules checked in code and one retry. The caption is kept in `audit_log`
+     (action `video_caption_written`, entity = the kept video), so opening
+     the dialog again costs nothing; `?rewrite=true` (Write again) writes a
+     new one. The person can edit it, copies it into LinkedIn, and
+     `mark-posted` keeps the caption it was posted with.
 - **Scope judge (LLM as a judge)**: `scope_judge/scope.py` holds Dynatech's
   scope from the Marketing team (5 product pillars and their products, 4
   excluded areas: hardware, pure Microsoft 365 / Office consumer apps,

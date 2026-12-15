@@ -73,7 +73,7 @@ names from the list can be given: an item whose main subject is a product not in
 - excluded_area: the excluded area it is mainly about, spelled exactly as above, or "none"
 - reason: one short sentence"""
 
-_KIND_PLURAL = {"topic": "LinkedIn topics (each built from articles)", "video": "YouTube videos and Shorts"}
+_KIND_PLURAL = {"topic": "LinkedIn topics (each built from articles)", "video": "YouTube videos"}
 _KIND_NOTE = {
     "topic": "Each topic comes with its caption, its brief and the articles it was built from (blog articles, or "
              "pages found by a web search). The title, caption and brief were written by another model and may name "

@@ -12,6 +12,8 @@ it.
   link can use without the sign-in header. Each saved video also has a poster (a still from it, <stem>.jpg beside the
   MP4, made when it's saved or when first asked for) behind a signed link that names the file (poster_link).
 - Deleting a video that is still saving stops its download (stop); the download then removes its own part files.
+- Once a video is saved, its transcript (what is said in it) is stored in the database (keep_transcript), so its
+  LinkedIn caption (app/video_captions.py) is written from it without reading YouTube again.
 """
 from __future__ import annotations
 
@@ -28,6 +30,8 @@ from app.auth import link_signer, stable_signer
 from app.db.models import AuditLog, Notification, SavedVideo
 from app.db.session import get_session
 from app.storage import SAVED_VIDEO_ROOT, resolve_saved_video_path
+from research_agent.fetchers._http import FetchError
+from video_agent import transcripts
 from video_agent.downloader import (
     FINISHING,
     PREPARING,
@@ -194,6 +198,18 @@ def _download_and_record(saved_id: int, url: str, title: str, user_id: int | Non
     else:
         _done_at[saved_id] = time.monotonic()
         _progress[saved_id] = {**_progress[saved_id], "stage": DONE, "percent": 100}
+        keep_transcript(url, duration)
+
+
+def keep_transcript(url: str, duration: int | None) -> None:
+    """Stores the saved video's transcript (once; video_agent/transcripts.py), for its LinkedIn caption. Never fails the
+    save: a transcript YouTube couldn't give this time is read when the caption is first written."""
+    try:
+        transcripts.keep_transcript(url, duration)
+    except FetchError as exc:
+        logger.info("Transcript of %s not stored now (%s); it's read when its caption is written.", url, exc)
+    except Exception:
+        logger.exception("Storing the transcript of %s failed.", url)
 
 
 def _fail(saved_id: int, title: str, user_id: int | None, reason: str) -> None:

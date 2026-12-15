@@ -85,7 +85,7 @@ def test_one_call_judges_every_item_and_the_prompt_carries_the_scope():
         assert pillar in sent["instructions"]
     for area in EXCLUSIONS:
         assert area in sent["instructions"]
-    assert "YouTube videos and Shorts" in sent["instructions"] and "untrusted" in sent["instructions"]
+    assert "YouTube videos" in sent["instructions"] and "untrusted" in sent["instructions"]
     assert "its subtitles, when YouTube has them) and its YouTube description" in sent["instructions"]
     assert "[id: 0]\ntitle: Fabric billing in 60 seconds\nsummary of the subtitles: How Fabric" in sent["input"]
     assert sent["tool_choice"] == {"type": "function", "name": "submit_verdicts"}

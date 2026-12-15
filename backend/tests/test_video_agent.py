@@ -114,7 +114,8 @@ def test_a_channel_and_its_newest_uploads_come_from_the_data_api_in_two_calls():
         first, short = client.channel_videos(AZURE_CHANNEL)
     assert calls == [
         ("channels", {"part": "snippet,contentDetails", "forHandle": "@MicrosoftAzure", "key": KEY}),
-        ("playlistItems", {"part": "snippet,contentDetails", "playlistId": "UUownuploads",
+        # The channel's list of regular videos (UULF...), never its uploads list (UU...) with the Shorts in it.
+        ("playlistItems", {"part": "snippet,contentDetails", "playlistId": "UULFownuploads",
                            "maxResults": youtube.UPLOADS_PER_CHANNEL, "key": KEY}),
     ]
     assert client.calls == 2  # 2 quota units
@@ -146,8 +147,30 @@ def test_an_unknown_channel_and_a_channel_without_public_uploads_are_errors():
     with patch.object(youtube.requests, "get", get), pytest.raises(FetchError, match="no channel for this link"):
         _client().channel_videos(AZURE_CHANNEL)
     get, _ = fake_api({"channels": CHANNEL, "playlistItems": Answer({"items": []})})
-    with patch.object(youtube.requests, "get", get), pytest.raises(FetchError, match="no public uploads"):
+    with patch.object(youtube.requests, "get", get), pytest.raises(FetchError, match="no public regular videos"):
         _client().channel_videos(AZURE_CHANNEL)
+
+
+def test_shorts_are_never_read_a_channel_with_only_shorts_is_an_error_not_a_fallback_to_all_uploads():
+    """Marketing team: video posts are regular YouTube videos only. YouTube answers playlistNotFound when a channel
+    has no list of regular videos (only Shorts, or nothing): the channel is reported, the uploads list is not read."""
+    not_found = Answer({"error": {"code": 404, "errors": [{"reason": "playlistNotFound"}]}}, status=404)
+    get, calls = fake_api({"channels": CHANNEL, "playlistItems": not_found})
+    with patch.object(youtube.requests, "get", get), pytest.raises(FetchError) as caught:
+        _client().channel_videos(AZURE_CHANNEL)
+    assert str(caught.value) == "the channel has no public regular videos (Shorts are not read)"
+    assert not isinstance(caught.value, youtube.YouTubeAccessError)  # one channel, not the whole run
+    assert [c[1].get("playlistId") for c in calls if c[0] == "playlistItems"] == ["UULFownuploads"]
+
+
+@pytest.mark.parametrize("uploads, regular", [("UUownuploads", "UULFownuploads"), ("UUabc_-123", "UULFabc_-123")])
+def test_the_list_of_regular_videos_sits_next_to_the_uploads_list(uploads, regular):
+    assert youtube.regular_videos_playlist(uploads) == regular
+
+
+def test_an_uploads_list_of_an_unknown_shape_is_an_error_not_a_guess():
+    with pytest.raises(FetchError, match="without Shorts"):
+        youtube.regular_videos_playlist("PLsomeplaylist")
 
 
 def test_lengths_and_full_descriptions_come_in_one_call_for_up_to_50_videos():

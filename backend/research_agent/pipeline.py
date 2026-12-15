@@ -1,7 +1,7 @@
 """Orchestrates one Research Agent topic run: blog sources -> fetch -> rank -> (web search fill) -> cache.
 
 Marketing team's rules:
-- Topics are made from the blog sources (YouTube videos and Shorts are used only by the Video Agent in
+- Topics are made from the blog sources (YouTube videos are used only by the Video Agent in
   backend/video_agent; eBook pages are never read).
 - Only recent articles are used: the last 14 days (`max_article_age_days`, whole IST days). An article with no date
   is left out too, since its age can't be checked (this also drops the menu links read from pages without a feed).
