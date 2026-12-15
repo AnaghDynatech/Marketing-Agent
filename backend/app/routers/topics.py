@@ -126,25 +126,26 @@ def get_topic_sources(topic_id: int) -> dict:
         topic = session.get(TopicRow, topic_id)
         if topic is None:
             raise HTTPException(status_code=404, detail="Topic not found.")
-        run = session.get(ResearchRunRow, topic.research_run_id) if topic.research_run_id else None
+        sources, citations = topic_sources(session, topic)
+        return {"topic_id": topic_id, "sources": sources, "citations": citations}
 
-        details = stored_topic_details(session, [topic_id]).get(topic_id)
-        if details is None and run is not None and is_marked(run.warnings):
-            industry = session.get(Industry, run.industry_id)
-            details = topic_details_for_run(session, run, industry.name if industry else "").get(topic_id)
-        if details and details.get("sources"):
-            return {"topic_id": topic_id, "sources": list(details["sources"]),
-                    "citations": list(details.get("citations") or [])}
 
-        if not topic.source_link:
-            return {"topic_id": topic_id, "sources": [], "citations": []}
-        item = session.query(SourceItemRow).filter_by(url=topic.source_link).one_or_none()
-        source = session.get(SourceRow, item.source_id) if item is not None else None
-        return {
-            "topic_id": topic_id,
-            "sources": [single_source(topic, item, source.category if source is not None else None)],
-            "citations": [],
-        }
+def topic_sources(session, topic) -> tuple[list[dict], list[dict]]:
+    """(sources, citations) of a topic, as GET /topics/{id}/sources returns them; also what the Content agent reads
+    and numbers for a post's citations (app/routers/content.py)."""
+    run = session.get(ResearchRunRow, topic.research_run_id) if topic.research_run_id else None
+    details = stored_topic_details(session, [topic.id]).get(topic.id)
+    if details is None and run is not None and is_marked(run.warnings):
+        industry = session.get(Industry, run.industry_id)
+        details = topic_details_for_run(session, run, industry.name if industry else "").get(topic.id)
+    if details and details.get("sources"):
+        return list(details["sources"]), list(details.get("citations") or [])
+
+    if not topic.source_link:
+        return [], []
+    item = session.query(SourceItemRow).filter_by(url=topic.source_link).one_or_none()
+    source = session.get(SourceRow, item.source_id) if item is not None else None
+    return [single_source(topic, item, source.category if source is not None else None)], []
 
 
 @router.get("/own")

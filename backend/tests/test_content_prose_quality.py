@@ -80,7 +80,7 @@ def test_build_instructions_adds_watch_cta_rule_only_for_video_source():
     common = dict(
         industry="IT", platform="LinkedIn", topic_name="Example Topic",
         caption="Example caption.", short_brief="Example brief.",
-        source_title=None, transcript_excerpt=None, source_page=None,
+        sources=[],
         tone_rules=None, voice_guide=None, version_count=1,
     )
     video_instructions = llm.build_instructions(**common, source_type="video")

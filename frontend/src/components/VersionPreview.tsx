@@ -7,9 +7,10 @@ import { StatusChip } from "./ui/StatusChip";
 import { Notice } from "./ui/Notice";
 import { Disclosure } from "./ui/Disclosure";
 import { Chip } from "./ui/Chip";
+import { VersionSources } from "./VersionSources";
 
 // What one version says and shows, read-only: its warnings, the LinkedIn preview, the hook check, the image brief,
-// what the image should contain and the version's angle. One definition for the post page's version cards and the
+// what the image should contain, where each line comes from and the version's angle. One definition for the post page's version cards and the
 // Approvals preview, so a reviewer sees exactly what the creator saw.
 
 const LAYOUT_LABELS: Record<string, string> = {
@@ -155,6 +156,8 @@ export function VersionPreview({
       </div>
 
       <ImageContent layout={version.layout} graphic={version.graphic} visualDirection={version.visual_direction} />
+
+      <VersionSources version={version} />
 
       {version.post_description && (
         <p className="ui-version-angle">

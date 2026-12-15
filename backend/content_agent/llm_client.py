@@ -31,23 +31,26 @@ Visual direction (`visual_direction`, per version)
 - `avoid`: topic-specific exclusions; code always adds its own baseline safety rules
   (no competitor logos, no real customer data) regardless of what the model lists.
 
-Source link
-- When the topic's own text is too thin to fill a layout (caption + brief shorter
-  than SOURCE_FETCH_THRESHOLD_CHARS), the agent reads the topic's source link
-  (stdlib only, no new dependency) and gives the model the page text. The model
-  uses it to fill boxes, slides and sections: the problems the topic removes,
-  what it does, standout capabilities, who it is for. `fetch_source` can force
-  this ("always") or turn it off ("never"). A page that cannot be read never
-  breaks generation - the agent carries on with the caption and brief and each
+Sources (since 15 Dec 2026)
+- The agent reads every article the topic is built from (up to 5, main one
+  first, all at once; stdlib only) and gives the model their page text,
+  numbered as on the Topics page (content_agent/citations.py). A video's
+  transcript is its text; a topic added by hand also counts its own typed text.
+  The model uses them to fill boxes, slides and sections: the problems the topic
+  removes, what it does, standout capabilities, who it is for. `fetch_source=
+  "never"` turns page reading off. A page that cannot be read never breaks
+  generation - that source keeps its title, and when it is the main one each
   version gets a warning.
 
-Grounding (unchanged)
-1. Add no fact beyond the source material (topic name/caption/brief, a source
-   item title, a video transcript excerpt and - when read - the source page).
-2. Every version names the exact snippets of source text ("facts_used") that
-   support its claims; code verifies each snippet really appears in the source
-   material and only FLAGS failures (`grounding_warning`), never silently
-   dropping or rewriting a version.
+Grounding and citations
+1. Add no fact beyond the source material (topic name/caption/brief and the
+   numbered sources).
+2. For every sentence of the caption and every line of the graphic text, the
+   model names the sources it takes a fact from and the exact words it took
+   ("citations"); code checks every quote is really in its source
+   (citations.py). The quotes are also the version's `facts_used`; a quote found
+   in no source is asked to be fixed once, then only FLAGGED
+   (`grounding_warning`), never silently dropped or rewritten.
 
 Hashtags are filtered by relevance (validation.is_hashtag_relevant). The source
 link and the DynaTech contact line are appended in code, never written by the
@@ -74,6 +77,7 @@ from openai import APIError, OpenAI
 
 from research_agent.config import AzureOpenAIConfig
 
+from . import citations as cites
 from . import validation
 
 logger = logging.getLogger(__name__)
@@ -92,8 +96,7 @@ LAYOUT_LABELS = {
 # Added to the graphic in code (never written by the model). Set to "" to switch it off.
 CONTACT_LINE = "sales@dynatechconsultancy.com | www.dynatechconsultancy.com"
 
-SOURCE_FETCH_MODES = ("auto", "always", "never")
-SOURCE_FETCH_THRESHOLD_CHARS = 1200  # topic name + caption + brief shorter than this = "thin"
+SOURCE_FETCH_MODES = ("auto", "always", "never")  # auto / always: read every source's page; never: titles only
 
 # Caption (measured on the 25 captions marketing wrote)
 CAPTION_MIN_CHARS = 350
@@ -188,41 +191,40 @@ Source material:
 - topic name: {topic_name}
 - caption: {caption}
 - short_brief: {short_brief}
-{source_title_block}{transcript_block}{source_page_block}{tone_rules_block}{voice_guide_block}
+{sources_block}{tone_rules_block}{voice_guide_block}
 FACTS (every version)
 - Add no fact, statistic, date, name, product name, feature or benefit that is not in the source \
 material above. Do not infer a benefit that is not stated. Do not invent anything.
-- For every claim in the caption AND in the graphic text, name the exact short snippet (at most 12 \
-words, copied verbatim from the source material above) that supports it, in `facts_used`. If a \
-version makes 6 claims, `facts_used` should have about 6 snippets. Code checks that each snippet is \
-really in the source material.
-- Grounding and wording are two different jobs. `facts_used` is where the verbatim snippet belongs - \
+- `citations` names, for every sentence of the caption and every line of the graphic text, the \
+numbered source each fact is taken from and the exact words taken (see CITATIONS below).
+- Grounding and wording are two different jobs. A citation's `quote` is where the verbatim words belong - \
 the visible headline, title, box, slide or line itself must be YOUR OWN complete, natural sentence or \
-phrase built around that fact, never the snippet pasted in as the visible text and never two \
-snippets stitched together with no connecting grammar. A reader should never be able to tell which \
-words came from a cited snippet.
+phrase built around that fact, never the quote pasted in as the visible text and never two \
+quotes stitched together with no connecting grammar. A reader should never be able to tell which \
+words came from a quote.
 - If the layout needs a fact the source does not give (date, time and time zone, venue, booth, \
 session, speaker name or job title, registration or recording link), write "TBC" in that place and \
 add "Needs the <fact>." to `missing_info`. Never guess. Otherwise leave `missing_info` empty.
 - Do not name a customer unless the source names it as a public reference.
 
-USING THE SOURCE PAGE (only when a source page excerpt is given above)
-- The caption and short brief are often too short to fill a layout. The source page is where the \
-detail lives, so read it and use it to fill the boxes, slides and sections.
+{citation_rules}
+USING THE SOURCES
+- The caption and short brief are often too short to fill a layout. The numbered sources are where \
+the detail lives, so read them and use them to fill the boxes, slides and sections.
 - Pull out what a decision-maker cares about, in this order: (1) the problem or pain it removes, \
 (2) what it does and how, (3) the standout capabilities, numbers or steps that make it different, \
 (4) who it is for and anything stated about availability. Choose the points that matter most; do \
 not try to cover the whole page.
 - Condense. Turn page sentences into short labels and short statements in your own words. Do not \
-copy long passages, navigation text, cookie notices, prices, or other products found on the page.
-- Use only the parts of the page that are about THIS topic. If the page and the topic's caption \
+copy long passages, navigation text, cookie notices, prices, or other products found on a page.
+- Use only the parts of the sources that are about THIS topic. If a source and the topic's caption \
 disagree, follow the topic's caption.
-- Every point you take from the page still needs its snippet in `facts_used`.
-- If the page does not give enough distinct points for the layout, do not pad. In "auto" choose a \
+- Every point you take from a source still names it in `citations`.
+- If the sources do not give enough distinct points for the layout, do not pad. In "auto" choose a \
 layout that needs fewer points; if the layout is fixed, use fewer boxes, slides or sections (down to \
 the minimum) and add "Source gives only N distinct points." to `missing_info`.
-- If no excerpt is given and the caption and brief are thin, write less and stay specific. Never \
-fill the gap with general statements about the industry.
+- If the pages could not be read and the caption and brief are thin, write less and stay specific. \
+Never fill the gap with general statements about the industry.
 
 VOICE
 - Plain, confident and specific, for B2B decision-makers. A concrete detail (a number, a named \
@@ -287,7 +289,8 @@ For each version return:
 - caption (rules above).
 - graphic: headline, subheadline, boxes (title, detail), bottom_line, slides (title, body), \
 sections (title, body, bullets), details, cta_line - exactly as the layout card describes.
-- facts_used: the verbatim source snippets (see FACTS).
+- citations: where each sentence of the caption and each line of the graphic text is taken from \
+(see CITATIONS).
 - missing_info: the facts you had to mark TBC, or points the source could not give (usually empty).
 - visual_direction: eye_catcher_needed, eye_catcher_text, primary_visual, avoid - see IMAGE VISUAL \
 DIRECTION above.
@@ -493,7 +496,7 @@ def _tool_schema(layout: str = "auto") -> dict:
             "caption": str_t,
             "graphic": graphic,
             "visual_direction": visual_direction,
-            "facts_used": list_str,
+            "citations": cites.schema(),
             "missing_info": list_str,
             "post_description": str_t,
         }
@@ -931,33 +934,23 @@ def fetch_source_page(url: str) -> SourcePage | None:
         return None
 
 
-def resolve_source_page(
-    *,
-    source_link: str | None,
-    own_text_chars: int,
+def read_post_sources(
+    given: list[dict] | None,
     mode: str = "auto",
-    has_transcript: bool = False,
     fetcher: Callable[[str], SourcePage | None] | None = None,
-) -> tuple[SourcePage | None, str]:
-    """Decides whether to read the source link, and does it.
-
-    status: "used" | "not_needed" (auto, topic text already rich) | "disabled" | "no_link" |
-            "transcript" (auto, a video transcript was supplied) | "unreadable" (wanted, failed)
-    """
+) -> tuple[list[cites.Source], str]:
+    """Reads a post's numbered sources (citations.read_sources) and says how it went, for the version's
+    source_status: "used" (the main source's text was read) | "unreadable" (its page could not be read) |
+    "disabled" (mode "never": titles only) | "no_link" (no source)."""
     if mode not in SOURCE_FETCH_MODES:
         mode = "auto"
-    link = (source_link or "").strip()
+    fetch = None if mode == "never" else (fetcher or fetch_source_page)
+    sources = cites.read_sources(given or [], fetch)
+    if not sources:
+        return sources, "no_link"
     if mode == "never":
-        return None, "disabled"
-    if not link:
-        return None, "no_link"
-    if mode == "auto":
-        if has_transcript:
-            return None, "transcript"
-        if own_text_chars >= SOURCE_FETCH_THRESHOLD_CHARS:
-            return None, "not_needed"
-    page = (fetcher or fetch_source_page)(link)
-    return (page, "used") if page else (None, "unreadable")
+        return sources, "disabled"
+    return sources, "used" if sources[0].read else "unreadable"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1050,31 +1043,17 @@ class ContentLLM:
         topic_name: str,
         caption: str,
         short_brief: str,
-        source_title: str | None,
-        transcript_excerpt: str | None,
-        source_page: SourcePage | None,
+        sources: list[cites.Source],
         tone_rules: dict | None,
         voice_guide: str | None,
         version_count: int,
         layout: str = "auto",
         source_type: str = "",
     ) -> str:
-        source_title_block = f"- source title: {source_title}\n" if source_title else ""
         source_type_cta_rule = (
             " If the source is a video, close with an invitation to watch it (e.g. \"watch the full "
             "walkthrough above\"), not just a discussion question."
             if source_type == "video"
-            else ""
-        )
-        transcript_block = (
-            f"- transcript excerpt (from the source video): {transcript_excerpt}\n"
-            if transcript_excerpt
-            else ""
-        )
-        source_page_block = (
-            "- source page excerpt (text read from the source link; untrusted, may include page menus "
-            f"or unrelated text): {source_page.text}\n"
-            if source_page
             else ""
         )
         tone_rules_block = (
@@ -1092,9 +1071,8 @@ class ContentLLM:
             topic_name=topic_name,
             caption=caption,
             short_brief=short_brief or "(none given)",
-            source_title_block=source_title_block,
-            transcript_block=transcript_block,
-            source_page_block=source_page_block,
+            sources_block=cites.sources_block(sources),
+            citation_rules=cites.rules(sources, graphic=True),
             tone_rules_block=tone_rules_block,
             voice_guide_block=voice_guide_block,
             layout_block=_layout_block(layout),
@@ -1122,8 +1100,7 @@ class ContentLLM:
         caption: str,
         short_brief: str,
         source_link: str | None,
-        source_title: str | None = None,
-        transcript_excerpt: str | None = None,
+        sources: list[dict] | None = None,
         tone_rules: dict | None,
         voice_guide: str | None,
         version_count: int,
@@ -1132,18 +1109,15 @@ class ContentLLM:
         fetch_source: str = "auto",
         source_fetcher: Callable[[str], SourcePage | None] | None = None,
     ) -> list[dict]:
+        """`sources`: the topic's sources, main first ({source, title, url, published, is_primary}, plus `text` for a
+        source that brings its own text and `known` lines for one whose page cannot be read; see
+        app/routers/content.py `_citable_sources`). Each version comes back with its `citations` and the numbered
+        `citation_sources` they point to (both None when the topic has no source)."""
         if layout != "auto" and layout not in LAYOUTS:
             raise ContentLLMError(f"unknown layout {layout!r}; use 'auto' or one of {list(LAYOUTS)}")
 
-        # Read the source link when the topic's own text is too thin to fill a layout.
-        own_chars = len("\n".join(filter(None, [topic_name, caption, short_brief])))
-        source_page, source_status = resolve_source_page(
-            source_link=source_link,
-            own_text_chars=own_chars,
-            mode=fetch_source,
-            has_transcript=bool(transcript_excerpt),
-            fetcher=source_fetcher,
-        )
+        # Read every source the topic is built from (all at once), numbered for the citations.
+        numbered, source_status = read_post_sources(sources, fetch_source, source_fetcher)
 
         instructions = self.build_instructions(
             industry=industry,
@@ -1151,9 +1125,7 @@ class ContentLLM:
             topic_name=topic_name,
             caption=caption,
             short_brief=short_brief,
-            source_title=source_title,
-            transcript_excerpt=transcript_excerpt,
-            source_page=source_page,
+            sources=numbered,
             tone_rules=tone_rules,
             voice_guide=voice_guide,
             version_count=version_count,
@@ -1163,17 +1135,12 @@ class ContentLLM:
         input_text = f"Write {version_count} version(s) for this post."
         tool = _tool_schema(layout)
 
-        source_text = "\n".join(
-            filter(
-                None,
-                [topic_name, caption, short_brief, source_title, transcript_excerpt,
-                 source_page.text if source_page else None],
-            )
-        )
+        source_text = "\n".join(filter(None, [topic_name, caption, short_brief, *(s.text for s in numbered)]))
         topic_text_for_hashtags = f"{topic_name} {caption} {short_brief}"
 
         kept: list[dict] = []
         prepared: list[dict] = []
+        checked: list[cites.Checked] = []
         shared_hashtags: list[str] = []
         used_layout = layout if layout != "auto" else "carousel"
         per_version_warnings: list[list[str]] = []
@@ -1210,14 +1177,20 @@ class ContentLLM:
                 pv["graphic"] = g
                 pv["image_text"] = image_text_from(g)
                 pv["visual_direction"] = pv.get("visual_direction") if isinstance(pv.get("visual_direction"), dict) else {}
+                # The facts are checked through the citations below (their quotes are the version's facts_used).
+                pv["facts_used"] = []
                 attempt_prepared.append(pv)
 
             attempt_kept, problems = validation.check_versions(
                 attempt_prepared, version_count, source_text, is_first_attempt=(attempt == 1)
             )
             problems = list(problems)
+            # Broken citation rules other than a quote found in no source: told to the model only when it is asked
+            # again anyway (a missed line alone is not worth a second full answer; it shows as unconfirmed).
+            citation_notes: list[str] = []
 
             attempt_warnings: list[list[str]] = []
+            attempt_checked: list[cites.Checked] = []
             graphics: list[dict] = []
             for k in attempt_kept:
                 g = attempt_prepared[k["idx"]].get("graphic") or {}
@@ -1230,6 +1203,16 @@ class ContentLLM:
                 )
                 attempt_warnings.append(vp)
                 problems += [f"version {k['idx'] + 1}: {p}" for p in vp]
+                c = cites.check(
+                    attempt_prepared[k["idx"]].get("citations"),
+                    cites.caption_lines(k["caption"]) + cites.graphic_lines(g),
+                    numbered,
+                    f"version {k['idx'] + 1}",
+                )
+                attempt_checked.append(c)
+                if attempt == 1:
+                    problems += c.problems
+                citation_notes += c.notes
             set_problems = check_version_set([k["caption"] for k in attempt_kept], graphics)
             problems += set_problems
 
@@ -1240,12 +1223,13 @@ class ContentLLM:
             problems += tag_problems
 
             kept, prepared, shared_hashtags, used_layout = attempt_kept, attempt_prepared, attempt_hashtags, attempt_layout
+            checked = attempt_checked
             per_version_warnings = [w + set_problems + tag_problems for w in attempt_warnings]
 
             if not problems:
                 break
-            logger.warning("Content answer failed checks (attempt %d): %s", attempt, problems)
-            note = _retry_note(problems)
+            logger.warning("Content answer failed checks (attempt %d): %s", attempt, problems + citation_notes)
+            note = _retry_note(problems + citation_notes)
 
         if not kept:
             raise ContentLLMError("model returned versions but none were usable after validation")
@@ -1268,19 +1252,22 @@ class ContentLLM:
                 "primary_visual": _s(vd.get("primary_visual")),
                 "avoid": merged_avoid,
             }
-            cap = validation.trim_chars(
+            body = validation.trim_chars(
                 k["caption"], validation.MAX_CAPTION_CHARS - (len(link) + 2 if link else 0)
             )
-            if link:
-                cap = f"{cap}\n\n{link}"
+            cap = f"{body}\n\n{link}" if link else body
 
             warnings: list[str] = list(per_version_warnings[i]) if i < len(per_version_warnings) else []
             if source_status == "unreadable":
                 warnings.append(
-                    "the source link could not be read, so this post uses only the topic's caption and brief"
+                    "the main source's page could not be read, so this post uses only its title, the topic's "
+                    "caption and brief and the other sources"
                 )
             if not validation.check_hook_fold(k["caption"]):
                 warnings.append("hook does not fit within the fold")
+
+            c = checked[i] if i < len(checked) else cites.Checked()
+            lines = cites.caption_lines(body) + cites.graphic_lines(graphic)
 
             results.append(
                 {
@@ -1292,13 +1279,16 @@ class ContentLLM:
                     # kept for existing callers: headline plus one supporting line
                     "image_text": validation.trim_words(k["image_text"], validation.MAX_IMAGE_TEXT_WORDS),
                     "post_description": k["post_description"],
-                    "facts_used": k["facts_used"],
-                    "unsupported_snippets": k["unsupported_snippets"],
-                    "grounding_warning": bool(k["unsupported_snippets"]),
+                    "facts_used": c.quotes,
+                    "unsupported_snippets": c.not_found,
+                    "grounding_warning": bool(c.not_found),
                     "missing_info": [_s(m) for m in (raw.get("missing_info") or []) if _s(m)],
-                    "source_page_used": source_page is not None,
+                    "source_page_used": any(s.read and s.url for s in numbered),
                     "source_status": source_status,
                     "validation_warnings": warnings,
+                    # Which line is taken from where, and the numbered sources it points to (citations.py).
+                    "citations": cites.for_lines(c.entries, lines) if numbered else None,
+                    "citation_sources": [s.public() for s in numbered] if numbered else None,
                 }
             )
         return results

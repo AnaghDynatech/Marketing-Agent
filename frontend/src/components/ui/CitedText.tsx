@@ -1,13 +1,17 @@
 import { Tooltip } from "@mantine/core";
-import { IconPencil } from "@tabler/icons-react";
+import { IconPencil, IconUser } from "@tabler/icons-react";
 import type { ReactElement, ReactNode } from "react";
 import type { TopicCitation } from "../../api";
 
 type CitedSource = { source: string; title: string; url: string };
 
+/** One source number after a line: which source (as numbered in its list) and every quote taken from it. */
+export type CitationMark = { n: number; source: { source: string; title: string; url: string | null }; quotes: string[] };
+
 const OWN_WORDS_HINT = "The agent's own wording: this sentence introduces the topic and takes no fact from a source.";
 const UNCONFIRMED_HINT =
   "Source not confirmed: the words the agent named for this sentence were not found in its sources.";
+const EDITED_HINT = "Written or changed by hand, so it is not linked to a source.";
 const TOOLTIP_EVENTS = { hover: true, focus: true, touch: true };
 
 const squash = (text: string) => text.replace(/\s+/g, " ").trim();
@@ -62,6 +66,7 @@ function Mark({ hint, wide, children }: { hint: ReactNode; wide?: boolean; child
   );
 }
 
+// A researched topic's sentence: its sources are named by link.
 function CitationMarks({
   citation,
   sources,
@@ -71,19 +76,6 @@ function CitationMarks({
   sources: CitedSource[];
   compact: boolean;
 }) {
-  // A focusable mark with its own name for the keyboard and screen readers; on a compact card, mouse-only.
-  const reach = (label: string) => (compact ? { "aria-hidden": true } : { tabIndex: 0, "aria-label": label });
-
-  if (citation.status === "own_words") {
-    return (
-      <Mark hint={OWN_WORDS_HINT}>
-        <span className="ui-cite" data-tone="own" {...reach("The agent's own wording")}>
-          <IconPencil size={12} stroke={2} aria-hidden="true" />
-        </span>
-      </Mark>
-    );
-  }
-
   // One number per source; every quote taken from it goes in its tooltip.
   const quotesBySource = new Map<string, string[]>();
   if (citation.status === "sourced") {
@@ -93,8 +85,45 @@ function CitationMarks({
     const index = sources.findIndex((s) => s.url === url);
     return index < 0 ? [] : [{ n: index + 1, source: sources[index], quotes }];
   });
+  return <LineMarks status={citation.status} marks={marks} compact={compact} />;
+}
 
-  if (marks.length === 0) {
+/**
+ * The marks after one cited line: the number of each source it is taken from (hover or focus it for the exact words,
+ * click it to open the page), a pencil for the agent's own wording, a person for a line edited by hand, or "?" when
+ * the source could not be confirmed. `compact`: mouse-only pointers (topic cards, whose text is cut).
+ */
+export function LineMarks({
+  status,
+  marks,
+  compact = false,
+}: {
+  status: "sourced" | "own_words" | "unconfirmed" | "edited";
+  marks: CitationMark[];
+  compact?: boolean;
+}) {
+  // A focusable mark with its own name for the keyboard and screen readers; on a compact card, mouse-only.
+  const reach = (label: string) => (compact ? { "aria-hidden": true } : { tabIndex: 0, "aria-label": label });
+
+  if (status === "own_words") {
+    return (
+      <Mark hint={OWN_WORDS_HINT}>
+        <span className="ui-cite" data-tone="own" {...reach("The agent's own wording")}>
+          <IconPencil size={12} stroke={2} aria-hidden="true" />
+        </span>
+      </Mark>
+    );
+  }
+  if (status === "edited") {
+    return (
+      <Mark hint={EDITED_HINT}>
+        <span className="ui-cite" data-tone="own" {...reach("Edited by hand")}>
+          <IconUser size={12} stroke={2} aria-hidden="true" />
+        </span>
+      </Mark>
+    );
+  }
+  if (status !== "sourced" || marks.length === 0) {
     return (
       <Mark hint={UNCONFIRMED_HINT}>
         <span className="ui-cite" data-tone="unconfirmed" {...reach("Source not confirmed")}>
@@ -118,23 +147,21 @@ function CitationMarks({
             ))}
           </span>
         );
+        const label = `Source ${n}: ${source.title}. Words taken: ${quotes.join("; ")}`;
         return (
           <Mark key={n} hint={hint} wide>
             {compact ? (
               <span className="ui-cite" data-tone="source" aria-hidden="true">
                 {n}
               </span>
-            ) : (
-              <a
-                className="ui-cite"
-                data-tone="source"
-                href={source.url}
-                target="_blank"
-                rel="noreferrer"
-                aria-label={`Source ${n}: ${source.title}. Words taken: ${quotes.join("; ")}`}
-              >
+            ) : source.url ? (
+              <a className="ui-cite" data-tone="source" href={source.url} target="_blank" rel="noreferrer" aria-label={label}>
                 {n}
               </a>
+            ) : (
+              <span className="ui-cite" data-tone="source" tabIndex={0} aria-label={label}>
+                {n}
+              </span>
             )}
           </Mark>
         );

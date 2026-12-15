@@ -41,14 +41,14 @@ def normalize(text: str) -> str:
     return _SPACE_RE.sub(" ", (text or "").translate(_FOLD)).strip().lower()
 
 
-def _bare(text: str) -> str:
+def bare(text: str) -> str:
     return normalize(text).strip(" .!?;:,\"'")
 
 
-def _same_sentence(a: str, b: str) -> bool:
+def same_sentence(a: str, b: str) -> bool:
     """Whether two texts are the same sentence: equal, or one is part of the other (the model split its sentences
     differently, or the code trimmed a long caption)."""
-    a, b = _bare(a), _bare(b)
+    a, b = bare(a), bare(b)
     if not a or not b:
         return False
     if a == b:
@@ -83,14 +83,14 @@ def check(raw: Any, topic: dict, item_ids: list[int], candidates: list[Candidate
             elif not MIN_QUOTE_WORDS <= len(quote.split()) <= MAX_QUOTE_WORDS:
                 problems.append(f"'{label}': the quote {quote!r} must be {MIN_QUOTE_WORDS} to {MAX_QUOTE_WORDS} words "
                                 f"copied from item {i}")
-            elif _bare(quote) not in normalize(f"{candidates[i].title} {candidates[i].summary}"):
+            elif bare(quote) not in normalize(f"{candidates[i].title} {candidates[i].summary}"):
                 problems.append(f"'{label}': the quote {quote!r} is not in the title or summary of item {i}; copy "
                                 "the words exactly")
             elif (i, quote) not in support:
                 support.append((i, quote))
         entries.append({"sentence": " ".join(str(e["sentence"]).split()), "support": support, "claimed": claimed})
 
-    missing = [s for _, s in topic_sentences(topic) if not any(_same_sentence(s, e["sentence"]) for e in entries)]
+    missing = [s for _, s in topic_sentences(topic) if not any(same_sentence(s, e["sentence"]) for e in entries)]
     if missing:
         problems.append(f"'{label}': citations has no entry for {len(missing)} sentence(s), for example {missing[0]!r}; "
                         "give one entry for every sentence of the caption and short_brief")
@@ -102,7 +102,7 @@ def for_topic(entries: list[dict], topic: dict, candidates: list[Candidate]) -> 
     {part, sentence, status, support: [{url, quote}]}."""
     out = []
     for part, sentence in topic_sentences(topic):
-        matched = [e for e in entries if _same_sentence(sentence, e["sentence"])]
+        matched = [e for e in entries if same_sentence(sentence, e["sentence"])]
         support: list[dict] = []
         for e in matched:
             for i, quote in e["support"]:

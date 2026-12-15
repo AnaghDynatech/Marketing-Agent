@@ -321,6 +321,40 @@ export interface ContentVersion {
   visual_direction: VisualDirection;
   source_page_used: boolean;
   source_status: string | null;
+  /** The numbered sources this version's lines can be taken from (the topic's articles, main first). */
+  sources?: VersionSource[];
+  /**
+   * Where each sentence of the caption and each line of the text on the image is taken from. Empty for versions made
+   * before 15 Dec 2026, for a topic with no source, and for a hand edit of a version that had none.
+   */
+  citations?: VersionCitation[];
+}
+
+/** One numbered source a post version's lines can be taken from. */
+export interface VersionSource {
+  source: string;
+  title: string;
+  /** Null for the text typed by the person who added the topic by hand. */
+  url: string | null;
+  published: string | null;
+  is_primary: boolean;
+  /** False when its page could not be read: only its title and the lines the topic quoted from it were known. */
+  read: boolean;
+}
+
+/** Where one line of a version's caption or of the text on its image is taken from. */
+export interface VersionCitation {
+  part: "caption" | "graphic";
+  /** "Caption", or where it sits on the image: "Headline", "Box 2", "Slide 3 title", ... */
+  label: string;
+  text: string;
+  /**
+   * sourced: the words in `support` were found in those sources; own_words: the agent's own wording, taking no fact
+   * from a source; unconfirmed: the words the agent named were not found; edited: a person wrote or changed it.
+   */
+  status: "sourced" | "own_words" | "unconfirmed" | "edited";
+  /** The source (its number in `sources`, 1 = the first) and the exact words taken from it. */
+  support: { source: number; quote: string }[];
 }
 
 export interface VersionSentBack {

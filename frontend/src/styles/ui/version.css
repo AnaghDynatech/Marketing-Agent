@@ -516,6 +516,82 @@
   margin: 0;
 }
 
+/* ---- Sources of a version: where each line comes from (VersionSources) ---- */
+.ui-version-sources-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ui-version-cited {
+  margin: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.ui-disclosure-panel ul.ui-version-cited-lines,
+.ui-disclosure-panel ul.ui-version-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 0;
+  list-style: none;
+}
+.ui-version-cited-lines li {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ui-version-cited-label {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+.ui-version-sources li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.ui-version-sources .ui-cite[data-tone="index"] {
+  margin: 1px 0 0;
+}
+.ui-version-source {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.ui-version-source-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.ui-version-source-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-link);
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+.ui-version-source-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ui-version-source-link svg {
+  flex: none;
+}
+.ui-version-source-date {
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-version-cite-note {
+  color: var(--text-tertiary);
+}
+.ui-version-cite-note svg {
+  vertical-align: -1px;
+}
+
 /* ---- Skeleton card for the post detail ---- */
 .ui-version-card[aria-hidden='true'] .ui-sk-block {
   display: block;

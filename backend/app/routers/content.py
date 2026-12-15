@@ -34,12 +34,12 @@ from app.db.models import (
     PostPlatform,
     PostVersion,
     SelectedContent,
-    SourceItem,
     User,
     VideoTranscript,
 )
 from app.db.models import Topic as TopicRow
 from app.db.session import get_session
+from app.routers.topics import topic_sources
 from app.storage import resolve_asset_path, resolve_generated_image_path, save_generated_image
 from app.workflow import (
     AWAITING,
@@ -61,6 +61,7 @@ from app.workflow import (
     version_label,
     version_status,
 )
+from content_agent import citations as cites
 from content_agent import validation
 from content_agent.config import MAX_VERSIONS_PER_POST, MIN_VERSIONS_PER_POST, load_config
 from content_agent.edit_client import EditLLM, EditLLMError
@@ -132,7 +133,9 @@ def _review_state(versions: list[PostVersion], requests: list[ApprovalRequest], 
     return out
 
 
-def _version_dict(v: PostVersion, state: dict | None = None, names: dict[int, str] | None = None) -> dict:
+def _version_dict(
+    v: PostVersion, state: dict | None = None, names: dict[int, str] | None = None, cited: dict | None = None
+) -> dict:
     state = state or {"status": DRAFTING, "review_stage": None, "sent_back": None}
     sent_back: ApprovalRequest | None = state["sent_back"]
     return {
@@ -172,28 +175,74 @@ def _version_dict(v: PostVersion, state: dict | None = None, names: dict[int, st
         "visual_direction": v.visual_direction,
         "source_page_used": v.source_page_used,
         "source_status": v.source_status,
+        # Which line of the caption and of the text on the image is taken from where, and the numbered sources
+        # those lines point to (content_agent/citations.py). Empty for versions made before 15 Dec 2026, for a topic
+        # with no source, and for a hand edit of a version that had none.
+        "sources": list((cited or {}).get("sources") or []),
+        "citations": list((cited or {}).get("citations") or []),
     }
 
 
-def _lookup_grounding(session, source_link: str | None) -> tuple[str | None, str | None]:
-    """Extra real source material beyond the topic's own caption/short_brief,
-    when it was actually persisted: a source item's title, and - for a
-    video - its transcript excerpt. Returns (source_title, transcript_excerpt),
-    either side None if nothing matches."""
-    if not source_link:
-        return None, None
+def _citable_sources(session, topic: TopicRow | None) -> list[dict]:
+    """The sources a post's lines can be taken from, main first and numbered as on the Topics page: every article
+    the topic is built from (topics.topic_sources), each with the words the Research agent quoted from it (`known`,
+    used when its page cannot be read) and, for a video, its transcript as its text; for a topic added by hand, also
+    the text its author typed. The Content and Edit agents read the pages (content_agent/citations.py)."""
+    if topic is None:
+        return []
+    sources, topic_citations = topic_sources(session, topic)
+    out: list[dict] = []
+    for s in sources:
+        url = s.get("url")
+        if not url:
+            continue
+        entry = {
+            **s,
+            "known": [x["quote"] for c in topic_citations for x in c.get("support") or [] if x.get("url") == url],
+        }
+        video = session.query(VideoTranscript).filter_by(video_url=url).one_or_none()
+        if video is not None and video.has_transcript and video.transcript_text:
+            entry["text"] = video.transcript_text[:_TRANSCRIPT_EXCERPT_CHARS]
+        out.append(entry)
+    if topic.is_own_topic:
+        typed = "\n".join(filter(None, [topic.topic_name, topic.caption, topic.short_brief]))
+        out.append({"source": "Topic added by hand", "title": topic.topic_name, "url": None, "published": None,
+                    "is_primary": not out, "text": typed})
+    return out
 
-    source_title = None
-    item = session.query(SourceItem).filter_by(url=source_link).one_or_none()
-    if item is not None:
-        source_title = item.title
 
-    transcript_excerpt = None
-    video = session.query(VideoTranscript).filter_by(video_url=source_link).one_or_none()
-    if video is not None and video.has_transcript and video.transcript_text:
-        transcript_excerpt = video.transcript_text[:_TRANSCRIPT_EXCERPT_CHARS]
+def _save_citations(session, version: PostVersion, user_id: int | None, sources: list | None,
+                    citations: list | None) -> None:
+    """Keeps a version's citations and numbered sources in audit_log (no table change), when it has them."""
+    if not sources or citations is None:
+        return
+    session.flush()  # gives the new version its id
+    session.add(
+        AuditLog(
+            user_id=user_id,
+            action=cites.RECORD_ACTION,
+            entity_type=cites.RECORD_ENTITY,
+            entity_id=str(version.id),
+            details={"sources": sources, "citations": citations},
+        )
+    )
 
-    return source_title, transcript_excerpt
+
+def _citation_records(session, version_ids: list[int]) -> dict[int, dict]:
+    """version id -> {sources, citations}, for the versions that have them."""
+    if not version_ids:
+        return {}
+    rows = (
+        session.query(AuditLog.entity_id, AuditLog.details)
+        .filter(
+            AuditLog.action == cites.RECORD_ACTION,
+            AuditLog.entity_type == cites.RECORD_ENTITY,
+            AuditLog.entity_id.in_([str(i) for i in version_ids]),
+        )
+        .order_by(AuditLog.id)
+        .all()
+    )
+    return {int(entity_id): dict(details or {}) for entity_id, details in rows}  # the latest record wins
 
 
 def _pick_brand_logo(session) -> Asset | None:
@@ -229,14 +278,11 @@ def _post_context(session, post: Post) -> dict:
         for a in session.query(Asset).filter(Asset.asset_type != "logo").order_by(Asset.id).all()
     ]
     source_link = topic.source_link if topic else None
-    source_title, transcript_excerpt = _lookup_grounding(session, source_link)
     return {
         "topic_name": topic.topic_name if topic else "(own topic, no linked research topic)",
         "caption": topic.caption if topic else "",
         "short_brief": topic.short_brief if topic else "",
         "source_link": source_link,
-        "source_title": source_title,
-        "transcript_excerpt": transcript_excerpt,
         "industry_name": industry.name if industry else "unknown",
         "brand_name": brand.name if brand else "the company",
         "brand_file_link": brand.file_link if brand else None,
@@ -252,7 +298,19 @@ def _asset_matches_topic(asset: dict, topic_text: str) -> bool:
     can never be talked into attaching the wrong asset. An asset applies to
     a post when a meaningful word (4+ letters, to skip noise like "the"/
     "for") from its own name or the description the uploader wrote is
-    actually present in that post's own topic/caption/hashtags/image text."""
+    actually present in that post's own topic/caption/hashtags/image text.
+
+    A person's photo (asset_type "person") is different: it goes on a post
+    only when the post names that person - two words of the asset's name
+    next to each other ("Mehul Thacker"), or its only word - and never
+    because of its description. A description says when to use an asset
+    ("Use only on posts that feature ..."), and its ordinary words ("that",
+    "feature", "posts") are in almost every post, which put the photo on
+    nearly every image (15 Dec 2026)."""
+    if asset.get("asset_type") == "person":
+        name = [w.lower() for w in _WORD_RE.findall(asset.get("name") or "")]
+        text = f" {' '.join(w.lower() for w in _WORD_RE.findall(topic_text))} "
+        return any(f" {p} " in text for p in [f"{a} {b}" for a, b in zip(name, name[1:])] or name)
     topic_words = {w.lower() for w in _WORD_RE.findall(topic_text)}
     asset_text = f"{asset['name']} {asset.get('description') or ''}"
     asset_words = [w.lower() for w in _WORD_RE.findall(asset_text) if len(w) >= 4]
@@ -321,26 +379,14 @@ def _generate_image_for_post(
 
     visual_direction (the Content Agent's own call on what the image should
     contain) is passed straight through to the Image Prompt agent, which
-    follows it instead of guessing its own scene/callout from scratch."""
-    try:
-        brief = ImagePromptLLM(load_image_prompt_config().azure).write_brief(
-            industry=industry_name,
-            platform=platform_name,
-            topic_name=topic_name,
-            caption=caption,
-            short_brief=short_brief,
-            hashtags=hashtags,
-            image_text=image_text,
-            brand_name=brand_name,
-            available_assets=other_assets,
-            visual_direction=visual_direction,
-        )
-        background_bytes = VisualAgent(load_visual_config()).generate_image(brief)
-    except (ImagePromptError, VisualAgentError) as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    follows it instead of guessing its own scene/callout from scratch.
 
+    Which assets get placed is decided first (_asset_matches_topic), and the
+    Image Prompt agent is told about exactly those, so its brief never makes
+    room for an asset that will not be placed, or leaves none for one that
+    will (15 Dec 2026)."""
     topic_text = " ".join(filter(None, [topic_name, caption, short_brief, image_text, " ".join(hashtags or [])]))
-    relevant_asset_links = []
+    placed_assets: list[dict] = []
     font_path = None
     for asset in other_assets or []:
         extension = Path(asset["file_link"]).suffix.lower().lstrip(".")
@@ -351,7 +397,25 @@ def _generate_image_for_post(
             continue  # SVG/font/etc. can't be pixel-composited - reference only
         if not _asset_matches_topic(asset, topic_text):
             continue
-        relevant_asset_links.append(asset["file_link"])
+        placed_assets.append(asset)
+    relevant_asset_links = [a["file_link"] for a in placed_assets]
+
+    try:
+        brief = ImagePromptLLM(load_image_prompt_config().azure).write_brief(
+            industry=industry_name,
+            platform=platform_name,
+            topic_name=topic_name,
+            caption=caption,
+            short_brief=short_brief,
+            hashtags=hashtags,
+            image_text=image_text,
+            brand_name=brand_name,
+            available_assets=placed_assets,
+            visual_direction=visual_direction,
+        )
+        background_bytes = VisualAgent(load_visual_config()).generate_image(brief)
+    except (ImagePromptError, VisualAgentError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     layers = default_layers_for(
         image_text=image_text, brand_file_link=brand_file_link, other_asset_links=relevant_asset_links
@@ -416,7 +480,7 @@ def _run_content_llm(
         topic_name, topic_caption, topic_brief = topic.topic_name, topic.caption, topic.short_brief
         topic_source_link = topic.source_link
         topic_source_type = topic.source_type
-        source_title, transcript_excerpt = _lookup_grounding(session, topic_source_link)
+        sources = _citable_sources(session, topic)
         industry_id = topic.industry_id
         industry_name = industry.name if industry else "unknown"
         tone_rules = platform.tone_rules
@@ -431,8 +495,7 @@ def _run_content_llm(
             caption=topic_caption,
             short_brief=topic_brief,
             source_link=topic_source_link,
-            source_title=source_title,
-            transcript_excerpt=transcript_excerpt,
+            sources=sources,
             tone_rules=tone_rules,
             # No voice-guide asset upload/reader exists yet - wire this up
             # once that's built; the prompt handles its absence gracefully.
@@ -490,27 +553,27 @@ def _generate_for_topic(
 
         for i, v in enumerate(versions, start=1):
             v["version_number"] = i
-            session.add(
-                PostVersion(
-                    post_id=post.id,
-                    platform_id=platform_id,
-                    version_number=i,
-                    caption=v["caption"],
-                    hashtags=v["hashtags"],
-                    image_text=v["image_text"],
-                    post_description=v["post_description"],
-                    facts_used=v["facts_used"],
-                    unsupported_snippets=v["unsupported_snippets"],
-                    grounding_warning=v["grounding_warning"],
-                    validation_warnings=v["validation_warnings"],
-                    layout=v.get("layout"),
-                    graphic=v.get("graphic") or {},
-                    missing_info=v.get("missing_info") or [],
-                    visual_direction=v.get("visual_direction") or {},
-                    source_page_used=v.get("source_page_used") or False,
-                    source_status=v.get("source_status"),
-                )
+            version = PostVersion(
+                post_id=post.id,
+                platform_id=platform_id,
+                version_number=i,
+                caption=v["caption"],
+                hashtags=v["hashtags"],
+                image_text=v["image_text"],
+                post_description=v["post_description"],
+                facts_used=v["facts_used"],
+                unsupported_snippets=v["unsupported_snippets"],
+                grounding_warning=v["grounding_warning"],
+                validation_warnings=v["validation_warnings"],
+                layout=v.get("layout"),
+                graphic=v.get("graphic") or {},
+                missing_info=v.get("missing_info") or [],
+                visual_direction=v.get("visual_direction") or {},
+                source_page_used=v.get("source_page_used") or False,
+                source_status=v.get("source_status"),
             )
+            session.add(version)
+            _save_citations(session, version, current_user.id, v.get("citation_sources"), v.get("citations"))
 
         job = session.get(Job, job_id)
         job.status = "succeeded"
@@ -634,6 +697,7 @@ def get_post(post_id: int) -> dict:
                 .all()
             )
             state = _review_state(versions, requests, pp.status)
+            cited = _citation_records(session, [v.id for v in versions])
             pending = next((r for r in requests if r.status == "pending"), None)
             user_ids = {
                 uid
@@ -672,7 +736,9 @@ def get_post(post_id: int) -> dict:
                         }
                         for r in requests
                     ],
-                    "versions": [_version_dict(v, state[v.version_number], names) for v in versions],
+                    "versions": [
+                        _version_dict(v, state[v.version_number], names, cited.get(v.id)) for v in versions
+                    ],
                 }
             )
 
@@ -1310,27 +1376,27 @@ def regenerate_version(
 
     v = versions[0]
     with get_session() as session:
-        session.add(
-            PostVersion(
-                post_id=post_id,
-                platform_id=platform_id,
-                version_number=next_number,
-                caption=v["caption"],
-                hashtags=v["hashtags"],
-                image_text=v["image_text"],
-                post_description=v["post_description"],
-                facts_used=v["facts_used"],
-                unsupported_snippets=v["unsupported_snippets"],
-                grounding_warning=v["grounding_warning"],
-                validation_warnings=v["validation_warnings"],
-                layout=v.get("layout"),
-                graphic=v.get("graphic") or {},
-                missing_info=v.get("missing_info") or [],
-                visual_direction=v.get("visual_direction") or {},
-                source_page_used=v.get("source_page_used") or False,
-                source_status=v.get("source_status"),
-            )
+        version = PostVersion(
+            post_id=post_id,
+            platform_id=platform_id,
+            version_number=next_number,
+            caption=v["caption"],
+            hashtags=v["hashtags"],
+            image_text=v["image_text"],
+            post_description=v["post_description"],
+            facts_used=v["facts_used"],
+            unsupported_snippets=v["unsupported_snippets"],
+            grounding_warning=v["grounding_warning"],
+            validation_warnings=v["validation_warnings"],
+            layout=v.get("layout"),
+            graphic=v.get("graphic") or {},
+            missing_info=v.get("missing_info") or [],
+            visual_direction=v.get("visual_direction") or {},
+            source_page_used=v.get("source_page_used") or False,
+            source_status=v.get("source_status"),
         )
+        session.add(version)
+        _save_citations(session, version, current_user.id, v.get("citation_sources"), v.get("citations"))
 
         session.add(
             AuditLog(
@@ -1496,6 +1562,18 @@ def edit_version_manual(
         source_graphic = source_version.graphic or {}
         source_missing_info = source_version.missing_info or []
         source_visual_direction = source_version.visual_direction or {}
+        # Where each line is taken from: a line the person left as it was keeps its sources; one they changed or
+        # added is marked as edited by hand. A version that had no citations gives none.
+        old_cited = _citation_records(session, [source_version.id]).get(source_version.id)
+        cited_sources = (old_cited or {}).get("sources")
+        cited_lines = (
+            cites.carry_over(
+                old_cited.get("citations") or [],
+                cites.caption_lines(cites.caption_body(new_caption)) + cites.graphic_lines(source_graphic),
+            )
+            if old_cited
+            else None
+        )
 
     image_brief = None
     image_link = None
@@ -1530,29 +1608,29 @@ def edit_version_manual(
         )
 
     with get_session() as session:
-        session.add(
-            PostVersion(
-                post_id=post_id,
-                platform_id=platform_id,
-                version_number=next_number,
-                caption=new_caption,
-                hashtags=new_hashtags,
-                image_text=new_image_text,
-                post_description=new_post_description or "Manually edited version.",
-                facts_used=[],
-                unsupported_snippets=[],
-                grounding_warning=False,
-                validation_warnings=validation_warnings,
-                image_brief=image_brief,
-                image_link=image_link,
-                background_image_link=background_image_link,
-                image_layers=image_layers,
-                layout=source_layout,
-                graphic=source_graphic,
-                missing_info=source_missing_info,
-                visual_direction=source_visual_direction,
-            )
+        version = PostVersion(
+            post_id=post_id,
+            platform_id=platform_id,
+            version_number=next_number,
+            caption=new_caption,
+            hashtags=new_hashtags,
+            image_text=new_image_text,
+            post_description=new_post_description or "Manually edited version.",
+            facts_used=[],
+            unsupported_snippets=[],
+            grounding_warning=False,
+            validation_warnings=validation_warnings,
+            image_brief=image_brief,
+            image_link=image_link,
+            background_image_link=background_image_link,
+            image_layers=image_layers,
+            layout=source_layout,
+            graphic=source_graphic,
+            missing_info=source_missing_info,
+            visual_direction=source_visual_direction,
         )
+        session.add(version)
+        _save_citations(session, version, current_user.id, cited_sources, cited_lines)
 
         session.add(
             AuditLog(
@@ -1682,6 +1760,8 @@ def edit_version_ai(
             raise HTTPException(status_code=404, detail="Version not found for this post/platform.")
 
         ctx = _post_context(session, post)
+        sources = _citable_sources(session, session.get(TopicRow, post.topic_id) if post.topic_id else None)
+        old_cited = _citation_records(session, [source_version.id]).get(source_version.id)
 
         current_caption = source_version.caption
         current_hashtags = source_version.hashtags
@@ -1705,8 +1785,7 @@ def edit_version_ai(
             current_image_text=current_image_text,
             change_request=payload.change_request,
             source_link=ctx["source_link"],
-            source_title=ctx["source_title"],
-            transcript_excerpt=ctx["transcript_excerpt"],
+            sources=sources,
         )
     except EditLLMError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -1736,30 +1815,41 @@ def edit_version_ai(
             visual_direction=source_visual_direction,
         )
 
-    with get_session() as session:
-        session.add(
-            PostVersion(
-                post_id=post_id,
-                platform_id=platform_id,
-                version_number=next_number,
-                caption=result["caption"],
-                hashtags=result["hashtags"],
-                image_text=result["image_text"],
-                post_description=result["post_description"],
-                facts_used=result["facts_used"],
-                unsupported_snippets=result["unsupported_snippets"],
-                grounding_warning=result["grounding_warning"],
-                validation_warnings=result["validation_warnings"],
-                image_brief=image_brief,
-                image_link=image_link,
-                background_image_link=background_image_link,
-                image_layers=image_layers,
-                layout=source_layout,
-                graphic=source_graphic,
-                missing_info=source_missing_info,
-                visual_direction=source_visual_direction,
-            )
+    # The Edit agent cites the caption it wrote; the graphic is unchanged, so its lines keep the sources they had
+    # (when the edited version had citations and the topic's sources are still the same).
+    cited_lines = result.get("citations")
+    if cited_lines is not None and old_cited and [s.get("url") for s in old_cited.get("sources") or []] == [
+        s.get("url") for s in result.get("citation_sources") or []
+    ]:
+        cited_lines = cited_lines + cites.carry_over(
+            [c for c in old_cited.get("citations") or [] if c.get("part") == cites.GRAPHIC],
+            cites.graphic_lines(source_graphic),
         )
+
+    with get_session() as session:
+        version = PostVersion(
+            post_id=post_id,
+            platform_id=platform_id,
+            version_number=next_number,
+            caption=result["caption"],
+            hashtags=result["hashtags"],
+            image_text=result["image_text"],
+            post_description=result["post_description"],
+            facts_used=result["facts_used"],
+            unsupported_snippets=result["unsupported_snippets"],
+            grounding_warning=result["grounding_warning"],
+            validation_warnings=result["validation_warnings"],
+            image_brief=image_brief,
+            image_link=image_link,
+            background_image_link=background_image_link,
+            image_layers=image_layers,
+            layout=source_layout,
+            graphic=source_graphic,
+            missing_info=source_missing_info,
+            visual_direction=source_visual_direction,
+        )
+        session.add(version)
+        _save_citations(session, version, current_user.id, result.get("citation_sources"), cited_lines)
 
         session.add(
             AuditLog(

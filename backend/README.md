@@ -325,6 +325,23 @@ python -m uvicorn app.main:app --reload --port 8000
   `post_versions` row set, and returns the versions. Best-effort per topic -
   one failing topic_id doesn't stop the others; each result item has its own
   `ok`/`error`.
+  - **Citations (since 15 Dec 2026, `content_agent/citations.py`)**: the agent
+    reads every article the topic is built from (up to 5, main one first, all
+    at once), numbered as on the Topics page (a video's transcript is its
+    text; a topic added by hand also counts its own typed text). For every
+    sentence of the caption and every line of the text on the image it names
+    the sources it took a fact from and the exact words taken; code checks each
+    quote is really in that source (a quote found in another source is moved
+    there; a quote found in none asks the model once more, then shows as an
+    unverified claim). Each line is `sourced`, `own_words`, `unconfirmed` or,
+    after a hand edit, `edited`. Regenerate and Edit with AI cite too (the AI
+    edit cites the caption it rewrites; the unchanged image text keeps its
+    citations); a hand edit keeps the citations of the lines it did not
+    change. Kept in `audit_log` (action `version_citations`, entity
+    `post_version`; no table change) and returned by `GET /content/posts/{id}`
+    as each version's `sources` and `citations`; the post page shows them
+    under "Sources". Pages that refuse automated readers (the Fabric community
+    blog answers 403) keep only their title and the topic's quotes from them.
 - `GET /content/posts?topic_id=&industry=` - lists posts (status + per-platform
   status, and per platform the versions requested or in review with their own
   status: each is its own card on the Content board, "<topic> V2"; no version text)
