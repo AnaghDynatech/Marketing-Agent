@@ -1,0 +1,290 @@
+/* ---- Saved videos page: every saved video as a card with a still from it ---- */
+
+/* Filter pills on the left, Select all on the right. */
+.ui-saved-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin: 14px 0;
+}
+
+.ui-saved-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+  transition: opacity 150ms ease;
+}
+.ui-saved-grid[data-loading] {
+  opacity: 0.6;
+}
+
+.ui-saved-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 14px;
+  background-color: var(--surface-raised);
+  box-shadow: var(--elevation-card);
+  transition: box-shadow 150ms ease;
+}
+.ui-saved-card:hover {
+  box-shadow: var(--elevation-card-hover);
+}
+.ui-saved-card[data-selected] {
+  box-shadow: 0 0 0 2px var(--action-primary), var(--elevation-card);
+}
+
+/* The still, 16:9 (a vertical Short sits in the middle, letterboxed). */
+.ui-saved-media {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: var(--surface-media);
+}
+.ui-saved-media.ui-sk {
+  border-radius: 0;
+  background-color: var(--surface-field);
+}
+.ui-saved-poster {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--on-dark-secondary);
+  cursor: pointer;
+}
+button.ui-saved-poster:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 3px var(--focus-ring-on-dark);
+}
+.ui-saved-poster img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transition: transform 250ms ease;
+}
+.ui-saved-poster:hover img {
+  transform: scale(1.03);
+}
+.ui-saved-poster-empty {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  color: var(--on-dark-secondary);
+  cursor: default;
+  place-items: center;
+}
+button.ui-saved-poster .ui-saved-poster-empty {
+  cursor: pointer;
+}
+
+/* Play: a round button in the middle of the still. */
+.ui-saved-play {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--surface-media) 60%, transparent);
+  color: var(--on-dark-primary);
+  box-shadow: 0 0 0 1px var(--on-dark-line);
+  place-items: center;
+  transform: translate(-50%, -50%);
+  transition:
+    background-color 150ms ease,
+    transform 150ms ease;
+}
+.ui-saved-poster:hover .ui-saved-play,
+.ui-saved-poster:focus-visible .ui-saved-play {
+  background: var(--action-primary);
+  transform: translate(-50%, -50%) scale(1.06);
+}
+
+/* Length and quality, over the still. */
+.ui-saved-badge {
+  position: absolute;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface-media) 78%, transparent);
+  color: var(--on-dark-primary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.ui-saved-badge-length {
+  right: 8px;
+  bottom: 8px;
+}
+.ui-saved-badge-quality {
+  top: 8px;
+  right: 8px;
+}
+.ui-saved-badge-quality[data-low] {
+  background: var(--status-warning-bg);
+  color: var(--status-warning-text);
+}
+
+/* Select: shown on hover or focus, once checked, while anything is selected, and always on touch screens. */
+.ui-saved-select {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 5px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-raised) 90%, transparent);
+  box-shadow: var(--ring-hairline);
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.ui-saved-card:hover .ui-saved-select,
+.ui-saved-select:focus-within,
+.ui-saved-card[data-selected] .ui-saved-select,
+.ui-saved-grid[data-selecting] .ui-saved-select {
+  opacity: 1;
+}
+@media (hover: none) {
+  .ui-saved-select {
+    opacity: 1;
+  }
+}
+
+.ui-saved-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  min-width: 0;
+}
+.ui-saved-title {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.ui-saved-channel {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ui-saved-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 2px;
+}
+.ui-saved-meta {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.ui-saved-error {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+/* A copy saved in a low resolution: Save again. */
+.ui-saved-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  color: var(--status-warning-text);
+  font-size: 12px;
+  line-height: 16px;
+}
+.ui-saved-hint svg {
+  flex: none;
+  margin-top: 1px;
+}
+.ui-saved-hint-action {
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-link);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ui-saved-hint-action:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ui-saved-hint-action:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.ui-saved-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 8px 8px 14px;
+  border-top: 1px solid var(--border-default);
+}
+.ui-saved-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* A save running on a card: the bar takes the card's width. */
+.ui-videos-save[data-block] {
+  align-items: stretch;
+}
+.ui-videos-save[data-block] > .ui-status-chip {
+  align-self: flex-start;
+}
+.ui-videos-save[data-block] .ui-videos-progress {
+  width: 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-saved-grid,
+  .ui-saved-card,
+  .ui-saved-poster img,
+  .ui-saved-play,
+  .ui-saved-select {
+    transition: none;
+  }
+  .ui-saved-poster:hover img {
+    transform: none;
+  }
+  .ui-saved-poster:hover .ui-saved-play,
+  .ui-saved-poster:focus-visible .ui-saved-play {
+    transform: translate(-50%, -50%);
+  }
+}

@@ -537,6 +537,45 @@ export interface VideoItem {
   url: string;
   /** Upload date. */
   published_at: string | null;
+  /** The MP4 downloaded with Save; null until someone saves the video. Not sent with a run's result. */
+  saved?: SavedVideo | null;
+}
+
+/** A kept video's MP4 in the app's file storage (highest resolution), saved to preview and post on LinkedIn. */
+export interface SavedVideo {
+  id: number;
+  /** saving: downloading in the background; failed: see `error`, Save tries again. */
+  status: "saving" | "ready" | "failed";
+  /** While saving: how far it has got (getSaveProgress has it fresh); null otherwise. */
+  progress: SaveProgress | null;
+  /** A still from the video (JPEG) once saved; pass it through apiUrl(). Works in an <img> without the sign-in. */
+  poster_url: string | null;
+  /** Why the last download failed, in plain words. */
+  error: string | null;
+  /** Bytes, once saved. */
+  file_size: number | null;
+  /** 2160 for 4K (the shorter side); null when unknown. */
+  resolution: number | null;
+  saved_at: string | null;
+  saved_by: string | null;
+  /** Set when someone posted it on LinkedIn and confirmed it here. */
+  posted_at: string | null;
+  posted_by: string | null;
+  post_url: string | null;
+}
+
+/** How far a background save has got. */
+export interface SaveProgress {
+  /** waiting: for a free download slot (two run at a time); preparing: reading the video on YouTube; downloading;
+   * finishing: joining video and sound, then recording the saved video; done: recorded, the row says ready. */
+  stage: "waiting" | "preparing" | "downloading" | "finishing" | "done";
+  /** Of the whole save, 0-100 (100 when done). Never goes down. */
+  percent: number;
+  downloaded_bytes: number | null;
+  /** null when YouTube doesn't state the size. */
+  total_bytes: number | null;
+  /** Known once the video is read: 1080 for 1080p, 2160 for 4K. */
+  resolution: number | null;
 }
 
 export interface VideoListResponse {
@@ -547,6 +586,8 @@ export interface VideoListResponse {
 export interface VideoListFilters {
   industry?: string;
   search?: string;
+  /** "saved": saved videos, posted or not; "posted": the ones posted on LinkedIn. */
+  state?: "saved" | "posted";
   limit?: number;
   offset?: number;
 }
@@ -589,6 +630,97 @@ export function listVideos(token: string, filters: VideoListFilters): Promise<Vi
 export function runVideoAgent(token: string, industry: string, count: number): Promise<VideoRunResult> {
   const params = new URLSearchParams({ industry, count: String(count) });
   return request<VideoRunResult>(`/videos/run?${params}`, { method: "POST" }, token);
+}
+
+/** Starts downloading the kept video in its highest resolution, in the background; answers at once (status saving). */
+export function saveVideo(token: string, videoId: number): Promise<VideoItem> {
+  return request<VideoItem>(`/videos/${videoId}/save`, { method: "POST" }, token);
+}
+
+/** These kept videos as the list shows them: asked once a save stops running, to show how it ended. */
+export function lookupVideos(token: string, videoIds: number[]): Promise<VideoListResponse> {
+  const params = new URLSearchParams(videoIds.map((id) => ["ids", String(id)]));
+  return request<VideoListResponse>(`/videos/lookup?${params}`, {}, token);
+}
+
+export interface SaveProgressItem {
+  /** The saved video's id. */
+  id: number;
+  /** false: no save of it runs any more; lookupVideos tells how it ended. */
+  running: boolean;
+  /** Stage done (100%) for a save that just finished; null for one that failed. */
+  progress: SaveProgress | null;
+}
+
+/** How far these saves have got (saved video ids). Answers at once (the API doesn't read the database for it), so the
+ * page asks about every second while a save runs. */
+export function getSaveProgress(token: string, savedIds: number[]): Promise<{ items: SaveProgressItem[] }> {
+  const params = new URLSearchParams(savedIds.map((id) => ["ids", String(id)]));
+  return request<{ items: SaveProgressItem[] }>(`/videos/saved/progress?${params}`, {}, token);
+}
+
+/** Links that play and download a saved video for the next hour; pass them through apiUrl(). */
+export interface SavedVideoLinks {
+  preview_url: string;
+  download_url: string;
+  expires_in_seconds: number;
+}
+
+export function getSavedVideoLinks(token: string, savedId: number): Promise<SavedVideoLinks> {
+  return request<SavedVideoLinks>(`/videos/saved/${savedId}/links`, {}, token);
+}
+
+/** A path on the API (such as a saved video's link) as a full URL. */
+export function apiUrl(path: string): string {
+  return `${API_BASE_URL}${path}`;
+}
+
+/** ready: saved, not posted on LinkedIn yet; posted: saved and posted. */
+export type SavedVideoState = "ready" | "posted" | "saving" | "failed";
+
+/** The Saved videos page: kept videos that were saved (each with `saved`), newest save first. */
+export interface SavedVideoListResponse extends VideoListResponse {
+  /** Every saved video, whatever the filters: how many in each state, and the space the saved files take. */
+  summary: { count: number; total_bytes: number } & Record<SavedVideoState, number>;
+}
+
+export function listSavedVideos(
+  token: string,
+  filters: { state?: SavedVideoState; search?: string; limit?: number; offset?: number },
+): Promise<SavedVideoListResponse> {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== null && value !== "") params.set(key, String(value));
+  }
+  return request<SavedVideoListResponse>(`/videos/saved?${params}`, {}, token);
+}
+
+/** Deletes saved videos (saved video ids): their MP4s and records. One still saving stops downloading. The videos stay
+ * in the Video Agent's list, where Save downloads them again. Ids that don't exist any more are skipped. */
+export function deleteSavedVideos(
+  token: string,
+  savedIds: number[],
+): Promise<{ deleted: number[]; freed_bytes: number }> {
+  return request<{ deleted: number[]; freed_bytes: number }>(
+    "/videos/saved/delete",
+    { method: "POST", body: JSON.stringify({ ids: savedIds }) },
+    token,
+  );
+}
+
+/** Downloads a saved (or failed) video again in the highest resolution YouTube has, in the background, replacing the
+ * saved copy; answers at once (status saving). It stays marked as posted. */
+export function saveVideoAgain(token: string, savedId: number): Promise<VideoItem> {
+  return request<VideoItem>(`/videos/saved/${savedId}/save-again`, { method: "POST" }, token);
+}
+
+/** Someone posted the saved video on LinkedIn and confirms it here, optionally with the link to the post. */
+export function markVideoPosted(token: string, savedId: number, postUrl?: string): Promise<VideoItem> {
+  return request<VideoItem>(
+    `/videos/saved/${savedId}/mark-posted`,
+    { method: "POST", body: JSON.stringify({ post_url: postUrl ?? null }) },
+    token,
+  );
 }
 
 export function submitOwnTopic(

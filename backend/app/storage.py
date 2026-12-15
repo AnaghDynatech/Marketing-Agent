@@ -1,4 +1,4 @@
-"""Local file storage for brand assets and generated images - stands in for the architecture's
+"""Local file storage for brand assets, generated images and saved videos - stands in for the architecture's
 Blob Storage until this is deployed to Azure. (Files uploaded to add sources are not stored: they
 are read for their links and discarded, see app.source_links.)
 """
@@ -12,6 +12,7 @@ from app.db.session import BACKEND_DIR
 
 ASSET_ROOT = BACKEND_DIR / "data" / "assets"
 GENERATED_IMAGE_ROOT = BACKEND_DIR / "data" / "generated_images"
+SAVED_VIDEO_ROOT = BACKEND_DIR / "data" / "saved_videos"  # MP4s saved from the Video Agent page
 
 _UNSAFE_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -47,3 +48,8 @@ def save_generated_image(content: bytes) -> str:
 def resolve_generated_image_path(relative_path: str) -> Path:
     """Resolves a `post_versions.image_link` value back to an absolute path on disk."""
     return GENERATED_IMAGE_ROOT / relative_path
+
+
+def resolve_saved_video_path(relative_path: str) -> Path:
+    """Resolves a `saved_videos.file_link` value back to an absolute path on disk."""
+    return SAVED_VIDEO_ROOT / relative_path

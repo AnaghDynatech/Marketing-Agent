@@ -13,6 +13,7 @@ import datetime as dt
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -146,6 +147,31 @@ class Video(Base):
     published_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # upload date
 
     __table_args__ = (UniqueConstraint("industry_id", "video_id", name="uq_video_industry_video_id"),)
+
+
+class SavedVideo(Base):
+    """A kept video downloaded from YouTube in its highest resolution (Save on the Video Agent page, app/video_saves.py)
+    so it can be previewed in the app and posted on LinkedIn. The MP4 is in the app's file storage (app/storage.py
+    SAVED_VIDEO_ROOT); this row says where, who saved it and, once someone posted it on LinkedIn and confirmed it here,
+    who posted it and the link. The app doesn't post to LinkedIn itself."""
+
+    __tablename__ = "saved_videos"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    video_id: Mapped[int] = mapped_column(ForeignKey("videos.id", ondelete="CASCADE"), unique=True)
+    # saving (downloading in the background) | ready | failed (see error; Save tries again)
+    status: Mapped[str] = mapped_column(String(20), default="saving")
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)  # why the last download failed, in plain words
+    # Relative to SAVED_VIDEO_ROOT. While saving: the download's random name without extension.
+    file_link: Mapped[str] = mapped_column(String(300))
+    file_size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # bytes, once saved
+    # 1080 for 1080p: the shorter side, so a vertical Short (1080 x 1920) is 1080p too. Unknown for some videos.
+    resolution: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    saved_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    saved_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    posted_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    posted_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    post_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
 
 
 class ResearchRun(Base):

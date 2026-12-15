@@ -12,7 +12,7 @@ import bcrypt
 from dotenv import load_dotenv
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from itsdangerous import BadSignature, SignatureExpired, URLSafeSerializer, URLSafeTimedSerializer
 
 from app.db.models import User
 from app.db.session import BACKEND_DIR, get_session
@@ -26,12 +26,27 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def _serializer() -> URLSafeTimedSerializer:
+    return link_signer("marketing-agent-auth")
+
+
+def link_signer(salt: str) -> URLSafeTimedSerializer:
+    """Signs with AUTH_SECRET_KEY. Each use has its own salt, so a value signed for one use is refused by another
+    (a file link is never a sign-in token)."""
     if not _SECRET_KEY:
         raise RuntimeError(
             "AUTH_SECRET_KEY is not set in backend/.env - generate one and set it "
             "before using login (see backend/.env.example)."
         )
-    return URLSafeTimedSerializer(_SECRET_KEY, salt="marketing-agent-auth")
+    return URLSafeTimedSerializer(_SECRET_KEY, salt=salt)
+
+
+def stable_signer(salt: str) -> URLSafeSerializer:
+    """Like link_signer, but with no time in what it signs: the same value always gives the same text (a link the
+    browser can cache), and it doesn't expire by itself. Only for what loses its meaning on its own, such as a link to a
+    file that is deleted with its record."""
+    if not _SECRET_KEY:
+        raise RuntimeError("AUTH_SECRET_KEY is not set in backend/.env - generate one and set it (see backend/.env.example).")
+    return URLSafeSerializer(_SECRET_KEY, salt=salt)
 
 
 def hash_password(password: str) -> str:
@@ -79,6 +94,17 @@ def get_current_user(
         if user is None:
             raise HTTPException(status_code=401, detail="User no longer exists.")
         return CurrentUser(id=user.id, email=user.email, name=user.name, role=user.role)
+
+
+def get_signed_in_user_id(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+) -> int:
+    """The caller's user id from the sign-in token alone (its signature and age), without reading the database, so the
+    answer comes at once: only for answers that say nothing about anyone, such as how far a save has got. Unlike
+    get_current_user it still lets a deleted user's token through until the token expires."""
+    if credentials is None:
+        raise HTTPException(status_code=401, detail="Not authenticated.")
+    return _decode_token(credentials.credentials)
 
 
 def require_roles(*roles: str):

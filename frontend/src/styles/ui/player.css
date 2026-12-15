@@ -1,0 +1,431 @@
+/* ---- Video player: YouTube-style controls over a video (components/ui/VideoPlayer.tsx) ----
+   Always dark, whatever the app's theme: it sits on the picture. The one accent marks what has played. */
+
+.ui-player {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--surface-media);
+  color: var(--on-dark-primary);
+  outline: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.ui-player:not([data-controls]) {
+  cursor: none;
+}
+.ui-player:focus-visible::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 2px var(--focus-ring-on-dark);
+  content: "";
+  pointer-events: none;
+}
+.ui-player-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* The title along the top, in full screen only (the dialog shows it otherwise). */
+.ui-player-top {
+  display: none;
+  position: absolute;
+  inset: 0 0 auto;
+  overflow: hidden;
+  padding: 18px 24px 48px;
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--surface-media) 72%, transparent), transparent);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+  pointer-events: none;
+}
+.ui-player[data-fullscreen] .ui-player-top {
+  display: block;
+}
+.ui-player[data-fullscreen][data-controls] .ui-player-top {
+  opacity: 1;
+}
+
+/* Middle: loading, Play when the browser didn't start it, Replay at the end, picture-in-picture. */
+.ui-player-center {
+  display: grid;
+  position: absolute;
+  inset: 0;
+  place-items: center;
+  pointer-events: none;
+}
+.ui-player-big {
+  display: grid;
+  width: 68px;
+  height: 68px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--action-primary);
+  box-shadow: var(--elevation-popover);
+  color: var(--text-on-accent);
+  cursor: pointer;
+  place-items: center;
+  pointer-events: auto;
+  transition: transform 0.15s ease;
+}
+.ui-player-big:hover {
+  transform: scale(1.06);
+}
+.ui-player-big:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-ring-on-dark);
+}
+.ui-player-spinner {
+  width: 48px;
+  height: 48px;
+  border: 4px solid color-mix(in srgb, var(--on-dark-primary) 22%, transparent);
+  border-top-color: var(--on-dark-primary);
+  border-radius: 50%;
+  animation: ui-player-spin 0.8s linear infinite;
+}
+@keyframes ui-player-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.ui-player-message {
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: var(--overlay-immersive);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+/* What a click or a key just did (play, pause, +5 s, volume, speed), fading out in the middle. */
+.ui-player-bezel {
+  display: grid;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 72px;
+  height: 72px;
+  margin: -36px 0 0 -36px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--surface-media) 62%, transparent);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  place-content: center;
+  justify-items: center;
+  pointer-events: none;
+  animation: ui-player-bezel 0.6s ease-out forwards;
+}
+@keyframes ui-player-bezel {
+  from {
+    opacity: 1;
+    transform: scale(0.85);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.25);
+  }
+}
+
+/* The controls: seek bar over the button row, on a fade. Clicks on the fade itself reach the picture. */
+.ui-player-chrome {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 40px 12px 4px;
+  background: linear-gradient(to top, color-mix(in srgb, var(--surface-media) 80%, transparent), transparent);
+  opacity: 0;
+  transition: opacity 0.25s ease;
+  pointer-events: none;
+}
+.ui-player[data-controls] .ui-player-chrome {
+  opacity: 1;
+}
+.ui-player[data-controls] .ui-player-seek,
+.ui-player[data-controls] .ui-player-bar {
+  pointer-events: auto;
+}
+
+.ui-player-seek {
+  position: relative;
+  height: 16px;
+  margin: 0 6px;
+  outline: none;
+  cursor: pointer;
+  touch-action: none;
+}
+.ui-player-seek-track {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 0;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--on-dark-primary) 22%, transparent);
+  transform: translateY(-50%);
+  transition: height 0.1s ease;
+}
+.ui-player-seek-fill {
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+}
+.ui-player-seek-loaded {
+  background: color-mix(in srgb, var(--on-dark-primary) 40%, transparent);
+  transform: scaleX(var(--loaded));
+}
+.ui-player-seek-hover {
+  background: color-mix(in srgb, var(--on-dark-primary) 55%, transparent);
+  opacity: 0;
+  transform: scaleX(var(--hover));
+}
+.ui-player-seek-played {
+  background: var(--action-primary);
+  transform: scaleX(var(--played));
+}
+.ui-player-seek-thumb {
+  position: absolute;
+  top: 50%;
+  left: calc(var(--played) * 100%);
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--action-primary);
+  transform: translate(-50%, -50%) scale(0);
+  transition: transform 0.1s ease;
+}
+.ui-player-seek[data-active] .ui-player-seek-track,
+.ui-player-seek:focus-visible .ui-player-seek-track {
+  height: 5px;
+}
+.ui-player-seek[data-active] .ui-player-seek-hover {
+  opacity: 1;
+}
+.ui-player-seek[data-active] .ui-player-seek-thumb,
+.ui-player-seek:focus-visible .ui-player-seek-thumb {
+  transform: translate(-50%, -50%) scale(1);
+}
+.ui-player-seek:focus-visible .ui-player-seek-thumb {
+  box-shadow: 0 0 0 3px var(--focus-ring-on-dark);
+}
+.ui-player-seek-tip {
+  position: absolute;
+  bottom: 18px;
+  left: clamp(24px, calc(var(--hover) * 100%), calc(100% - 24px));
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--overlay-immersive);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.ui-player-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 44px;
+}
+.ui-player-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ui-player-btn {
+  display: inline-grid;
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--on-dark-primary);
+  font: inherit;
+  cursor: pointer;
+  place-items: center;
+}
+.ui-player-btn:hover {
+  background: var(--on-dark-faint);
+}
+.ui-player-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring-on-dark);
+}
+.ui-player-btn svg {
+  flex: none;
+  transition: transform 0.2s ease;
+}
+.ui-player-btn[aria-expanded="true"] svg {
+  transform: rotate(30deg);
+}
+/* Tooltip, as on YouTube: the button's name and its key. */
+.ui-player-btn[data-tip]::after {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 50%;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--overlay-immersive);
+  color: var(--on-dark-primary);
+  content: attr(data-tip);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateX(-50%);
+  transition: opacity 0.12s ease;
+  pointer-events: none;
+}
+.ui-player-btn[data-tip-align="start"]::after {
+  left: 0;
+  transform: none;
+}
+.ui-player-btn[data-tip-align="end"]::after {
+  right: 0;
+  left: auto;
+  transform: none;
+}
+.ui-player-btn:hover::after,
+.ui-player-btn:focus-visible::after {
+  opacity: 1;
+}
+.ui-player-btn[aria-expanded="true"]::after {
+  opacity: 0;
+}
+
+/* Volume: the slider opens beside the mute button. */
+.ui-player-volume {
+  display: flex;
+  align-items: center;
+}
+.ui-player-volume-slider {
+  position: relative;
+  flex: none;
+  width: 0;
+  height: 40px;
+  overflow: hidden;
+  outline: none;
+  cursor: pointer;
+  touch-action: none;
+  transition: width 0.2s ease;
+}
+.ui-player-volume:hover .ui-player-volume-slider,
+.ui-player-volume:focus-within .ui-player-volume-slider {
+  width: 78px;
+}
+.ui-player-volume-track {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  left: 10px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--on-dark-primary) 30%, transparent);
+  transform: translateY(-50%);
+}
+.ui-player-volume-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--on-dark-primary);
+  transform: scaleX(var(--volume));
+  transform-origin: left center;
+}
+.ui-player-volume-thumb {
+  position: absolute;
+  top: 50%;
+  left: calc(10px + var(--volume) * (100% - 20px));
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--on-dark-primary);
+  transform: translate(-50%, -50%);
+}
+.ui-player-volume-slider:focus-visible .ui-player-volume-thumb {
+  box-shadow: 0 0 0 3px var(--focus-ring-on-dark);
+}
+
+.ui-player-time {
+  overflow: hidden;
+  padding: 0 8px;
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Settings: quality and playback speed, dark like the player. */
+.ui-player .ui-player-menu {
+  --menu-item-hover: var(--on-dark-faint);
+  min-width: 210px;
+  max-height: 320px;
+  overflow-y: auto;
+  border-color: transparent;
+  background: var(--overlay-immersive);
+  color: var(--on-dark-primary);
+}
+.ui-player .ui-player-menu .ui-menu-item {
+  min-height: 30px;
+  padding: 5px 10px;
+  color: var(--on-dark-primary);
+  font-size: 13px;
+}
+.ui-player .ui-player-menu .ui-menu-label {
+  color: var(--on-dark-secondary);
+}
+.ui-player-menu-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--on-dark-line);
+  margin-bottom: 4px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.ui-player-menu-value {
+  color: var(--on-dark-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 520px) {
+  .ui-player-pip {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-player-top,
+  .ui-player-big,
+  .ui-player-chrome,
+  .ui-player-seek-track,
+  .ui-player-seek-thumb,
+  .ui-player-btn svg,
+  .ui-player-btn[data-tip]::after,
+  .ui-player-volume-slider {
+    transition: none;
+  }
+  .ui-player-bezel {
+    animation: none;
+  }
+}

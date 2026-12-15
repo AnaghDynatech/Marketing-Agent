@@ -9,12 +9,13 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app import scheduler
+from app import scheduler, video_saves
 from app.routers import admin, assets, auth, content, notifications, research, sources, topics, videos
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    video_saves.fail_interrupted_saves()  # video downloads cut off by a restart can be saved again
     stop_reminders = scheduler.start()  # reminds people when a scheduled post is due
     try:
         yield

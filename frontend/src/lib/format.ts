@@ -73,6 +73,16 @@ export function formatDuration(seconds: number | null | undefined, fallback = "�
   return hours > 0 ? `${hours}:${String(minutes).padStart(2, "0")}:${rest}` : `${minutes}:${rest}`;
 }
 
+const sizeFormat = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 1 });
+
+/** A file's size: 8128323 -> "8.1 MB", 820000 -> "820 KB". */
+export function formatFileSize(bytes: number | null | undefined, fallback = "—"): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return fallback;
+  if (bytes >= 1e9) return `${sizeFormat.format(bytes / 1e9)} GB`;
+  if (bytes >= 1e6) return `${sizeFormat.format(bytes / 1e6)} MB`;
+  return `${sizeFormat.format(Math.max(1, Math.round(bytes / 1e3)))} KB`;
+}
+
 /** "just now", "22m ago", "3h ago", "2d ago"; older than a week falls back to the date. */
 export function formatRelative(value: DateInput, now: number = Date.now(), fallback = "—"): string {
   const date = toDate(value);

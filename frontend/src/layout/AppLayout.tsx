@@ -22,6 +22,7 @@ import {
   IconLayoutSidebarLeftCollapse,
   IconLogout,
   IconMoon,
+  IconMovie,
   IconPhoto,
   IconShieldLock,
   IconSparkles,
@@ -61,6 +62,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
     title: "Library",
     items: [
+      { to: "/saved-videos", label: "Saved videos", icon: IconMovie },
       { to: "/assets", label: "Brand assets", icon: IconPhoto },
       { to: "/sources", label: "Sources", icon: IconDatabase },
     ],

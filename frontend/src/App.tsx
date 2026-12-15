@@ -3,6 +3,7 @@ import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import Topics from "./pages/Topics";
 import Videos from "./pages/Videos";
+import SavedVideos from "./pages/SavedVideos";
 import ContentPage from "./pages/Content";
 import ContentPostDetail from "./pages/ContentPostDetail";
 import Approved from "./pages/Approved";
@@ -50,6 +51,7 @@ function App() {
             </ProtectedRoute>
           }
         />
+        <Route path="/saved-videos" element={<SavedVideos />} />
         <Route path="/assets" element={<Assets />} />
         <Route path="/sources" element={<Sources />} />
         <Route

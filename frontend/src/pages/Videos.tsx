@@ -1,9 +1,12 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { Button, Pagination, Select, Table } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import {
+  IconBrandLinkedin,
   IconBrandYoutube,
+  IconDownload,
   IconFilterOff,
+  IconPlayerPlay,
   IconRefresh,
   IconSelector,
   IconVideoPlus,
@@ -12,8 +15,10 @@ import {
 import * as api from "../api";
 import { ApiError } from "../api";
 import { useAuth } from "../auth/AuthContext";
-import { formatDuration } from "../lib/format";
+import { formatDate, formatDuration } from "../lib/format";
 import { notify, type NotifyTone } from "../lib/notify";
+import { STARTING, WAITING, plural, savedDetails, withVideos } from "../lib/savedVideos";
+import { useSaveProgress } from "../lib/useSaveProgress";
 import { PageBody, PageHeader } from "../components/ui/PageHeader";
 import { TableCard } from "../components/ui/TableCard";
 import { SearchField } from "../components/ui/SearchField";
@@ -21,9 +26,21 @@ import { EmptyPanel } from "../components/ui/EmptyPanel";
 import { Notice, type NoticeTone } from "../components/ui/Notice";
 import { LeftOutLine, ListNotice } from "../components/ui/ListNotice";
 import { ClampedText } from "../components/ui/ClampedText";
+import { StatusChip } from "../components/ui/StatusChip";
+import { ExternalLink } from "../components/ui/ExternalLink";
+import { SavingProgress } from "../components/SavingProgress";
+import { useSavedVideoDialogs } from "../components/useSavedVideoDialogs";
 
 const INDUSTRIES = ["IT"];
 const PAGE_SIZE = 12;
+
+type Show = "all" | "saved" | "posted";
+const SHOW_OPTIONS: { value: Show; label: string }[] = [
+  { value: "all", label: "All videos" },
+  { value: "saved", label: "Saved" },
+  { value: "posted", label: "Posted on LinkedIn" },
+];
+const SHOW_SUMMARY: Record<Show, string | null> = { all: null, saved: "saved only", posted: "posted only" };
 
 const COUNT_OPTIONS = Array.from({ length: api.MAX_VIDEOS_PER_RUN }, (_, i) => ({
   value: String(i + 1),
@@ -50,10 +67,6 @@ function runNoticeTone(run: api.VideoRunResult): NoticeTone {
   return "info";
 }
 
-function plural(n: number, one: string, many: string): string {
-  return `${n} ${n === 1 ? one : many}`;
-}
-
 // What the run looked at, under its message.
 function runSentence(run: api.VideoRunResult): string {
   if (run.status === "failed" || run.status === "in_progress") return "Nothing was kept.";
@@ -72,8 +85,112 @@ function VideosHead() {
         <Table.Th>Description</Table.Th>
         <Table.Th className="ui-videos-col-duration">Duration</Table.Th>
         <Table.Th className="ui-videos-col-channel">Channel</Table.Th>
+        <Table.Th className="ui-videos-col-save">Save &amp; post</Table.Th>
       </Table.Tr>
     </Table.Thead>
+  );
+}
+
+// Save starts a background download in the highest resolution -> Saving with its progress -> Preview (plays it here)
+// and Post (the steps to post it on LinkedIn) -> Posted. A failed save says why and offers Try again.
+function SaveCell({
+  video,
+  starting,
+  onSave,
+  onPreview,
+  onPost,
+}: {
+  video: api.VideoItem;
+  /** The Save request itself is on its way. */
+  starting: boolean;
+  onSave: () => void;
+  onPreview: () => void;
+  onPost: () => void;
+}) {
+  const saved = video.saved;
+  if (starting && (!saved || saved.status === "failed")) {
+    return <SavingProgress title={video.title} progress={STARTING} starting />;
+  }
+  if (!saved || saved.status === "failed") {
+    return (
+      <div className="ui-videos-save">
+        {saved && (
+          <>
+            <StatusChip tone="danger" label="Couldn't save" />
+            {saved.error && (
+              <span className="ui-videos-save-error" title={saved.error}>
+                {saved.error}
+              </span>
+            )}
+          </>
+        )}
+        <Button
+          variant="default"
+          size="sm"
+          leftSection={
+            saved ? (
+              <IconRefresh size={16} stroke={1.75} aria-hidden="true" />
+            ) : (
+              <IconDownload size={16} stroke={1.75} aria-hidden="true" />
+            )
+          }
+          onClick={onSave}
+          aria-label={`${saved ? "Try again to save" : "Save"} “${video.title}”`}
+        >
+          {saved ? "Try again" : "Save"}
+        </Button>
+      </div>
+    );
+  }
+  if (saved.status === "saving") {
+    return <SavingProgress title={video.title} progress={saved.progress ?? WAITING} />;
+  }
+  const preview = (
+    <Button
+      variant="default"
+      size="sm"
+      leftSection={<IconPlayerPlay size={16} stroke={1.75} aria-hidden="true" />}
+      onClick={onPreview}
+      aria-label={`Preview “${video.title}”`}
+    >
+      Preview
+    </Button>
+  );
+  if (saved.posted_at) {
+    return (
+      <div className="ui-videos-save">
+        <div className="ui-videos-save-actions">
+          {preview}
+          <StatusChip kind="post" value="Posted" />
+        </div>
+        {saved.post_url && (
+          <ExternalLink href={saved.post_url} size="sm">
+            View post
+          </ExternalLink>
+        )}
+        <span className="ui-videos-save-meta">
+          {formatDate(saved.posted_at)}
+          {saved.posted_by ? ` by ${saved.posted_by}` : ""}
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div className="ui-videos-save">
+      <div className="ui-videos-save-actions">
+        {preview}
+        <Button
+          variant="default"
+          size="sm"
+          leftSection={<IconBrandLinkedin size={16} stroke={1.75} aria-hidden="true" />}
+          onClick={onPost}
+          aria-label={`Post “${video.title}” on LinkedIn`}
+        >
+          Post
+        </Button>
+      </div>
+      <span className="ui-videos-save-meta">Saved · {savedDetails(saved)}</span>
+    </div>
   );
 }
 
@@ -82,6 +199,7 @@ export default function Videos() {
   const [industry, setIndustry] = useState<string>(INDUSTRIES[0]);
   const [search, setSearch] = useState("");
   const [debouncedSearch] = useDebouncedValue(search, 350);
+  const [show, setShow] = useState<Show>("all");
   const [page, setPage] = useState(1);
 
   const [data, setData] = useState<api.VideoListResponse | null>(null);
@@ -94,7 +212,11 @@ export default function Videos() {
   const [running, setRunning] = useState(false);
   const [lastRun, setLastRun] = useState<api.VideoRunResult | null>(null);
 
-  const queryKey = [industry, debouncedSearch, page, reloadKey].join("|");
+  const [startingIds, setStartingIds] = useState<ReadonlySet<number>>(new Set()); // Save requests on their way
+  const showFresh = useCallback((fresh: api.VideoItem[]) => setData((d) => withVideos(d, fresh)), []);
+  const { openPreview, openPost, dialogs } = useSavedVideoDialogs(token, showFresh);
+
+  const queryKey = [industry, debouncedSearch, show, page, reloadKey].join("|");
   const loading = answered?.key !== queryKey;
   const loadError = answered?.error ?? null;
 
@@ -105,6 +227,7 @@ export default function Videos() {
       .listVideos(token, {
         industry,
         search: debouncedSearch || undefined,
+        state: show === "all" ? undefined : show,
         limit: PAGE_SIZE,
         offset: (page - 1) * PAGE_SIZE,
       })
@@ -124,14 +247,16 @@ export default function Videos() {
     return () => {
       cancelled = true;
     };
-  }, [token, industry, debouncedSearch, page, reloadKey, queryKey]);
+  }, [token, industry, debouncedSearch, show, page, reloadKey, queryKey]);
 
   const total = data?.total ?? 0;
   const items = data?.items ?? [];
+  useSaveProgress(token, items, setData);
+
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const rangeFrom = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
   const rangeTo = Math.min(total, (page - 1) * PAGE_SIZE + items.length);
-  const hasActiveFilters = search !== "";
+  const hasActiveFilters = search !== "" || show !== "all";
 
   // Every filter change starts again from the first page.
   function changeIndustry(v: string) {
@@ -142,8 +267,13 @@ export default function Videos() {
     setSearch(v);
     setPage(1);
   }
+  function changeShow(v: Show) {
+    setShow(v);
+    setPage(1);
+  }
   function resetFilters() {
     setSearch("");
+    setShow("all");
     setPage(1);
   }
   function reload() {
@@ -178,6 +308,33 @@ export default function Videos() {
     }
   }
 
+  // Save answers at once: the download runs in the background and its row shows the progress.
+  async function saveVideo(video: api.VideoItem) {
+    if (!token || startingIds.has(video.id)) return;
+    setStartingIds((ids) => new Set(ids).add(video.id));
+    try {
+      const item = await api.saveVideo(token, video.id);
+      setData((d) => withVideos(d, [item]));
+      if (item.saved?.status === "saving") {
+        notify.info({
+          title: "Saving in the background",
+          message: `“${video.title}” is downloading in its highest resolution. Keep working: you'll get a notification when it's ready.`,
+        });
+      }
+    } catch (err) {
+      notify.error({
+        title: "Could not save the video",
+        message: err instanceof ApiError ? err.message : "Please try again.",
+      });
+    } finally {
+      setStartingIds((ids) => {
+        const next = new Set(ids);
+        next.delete(video.id);
+        return next;
+      });
+    }
+  }
+
   const showSkeleton = loading && data === null;
 
   let body;
@@ -199,6 +356,9 @@ export default function Videos() {
               </Table.Td>
               <Table.Td>
                 <span className="ui-sk ui-sk-text">Microsoft Azure</span>
+              </Table.Td>
+              <Table.Td>
+                <span className="ui-sk ui-sk-text">Save</span>
               </Table.Td>
             </Table.Tr>
           ))}
@@ -226,16 +386,33 @@ export default function Videos() {
     );
   } else if (items.length === 0) {
     body = hasActiveFilters ? (
-      <EmptyPanel
-        icon={IconFilterOff}
-        title="No videos match this search."
-        description="Try another word, or clear the search to see every kept video again."
-        action={
-          <Button variant="default" onClick={resetFilters}>
-            Clear search
-          </Button>
-        }
-      />
+      search === "" ? (
+        <EmptyPanel
+          icon={IconFilterOff}
+          title={show === "saved" ? "No video is saved yet." : "No saved video is posted yet."}
+          description={
+            show === "saved"
+              ? "Save downloads a video from YouTube into the app, so you can preview it here and post it on LinkedIn."
+              : "A saved video shows here once someone posts it on LinkedIn and confirms it with Post."
+          }
+          action={
+            <Button variant="default" onClick={resetFilters}>
+              Show all videos
+            </Button>
+          }
+        />
+      ) : (
+        <EmptyPanel
+          icon={IconFilterOff}
+          title="No videos match these filters."
+          description="Try another word, or clear the filters to see every kept video again."
+          action={
+            <Button variant="default" onClick={resetFilters}>
+              Clear filters
+            </Button>
+          }
+        />
+      )
     ) : (
       <EmptyPanel
         icon={IconBrandYoutube}
@@ -266,6 +443,15 @@ export default function Videos() {
               </Table.Td>
               <Table.Td className="ui-cell-muted ui-videos-col-duration">{formatDuration(v.duration_seconds)}</Table.Td>
               <Table.Td className="ui-videos-col-channel">{v.channel}</Table.Td>
+              <Table.Td className="ui-videos-col-save">
+                <SaveCell
+                  video={v}
+                  starting={startingIds.has(v.id)}
+                  onSave={() => saveVideo(v)}
+                  onPreview={() => openPreview(v)}
+                  onPost={() => openPost(v)}
+                />
+              </Table.Td>
             </Table.Tr>
           ))}
         </Table.Tbody>
@@ -275,6 +461,7 @@ export default function Videos() {
 
   const summaryParts = [
     industry,
+    SHOW_SUMMARY[show],
     debouncedSearch ? `matching “${debouncedSearch}”` : null,
     "newest upload first",
   ].filter(Boolean) as string[];
@@ -295,7 +482,7 @@ export default function Videos() {
         icon={IconBrandYoutube}
         eyebrow="Create"
         title="Video Agent"
-        description="Keeps the newest YouTube videos and Shorts from your YouTube sources that are 3 minutes or shorter and inside Dynatech's scope. A scope judge reads what each video says (its subtitles) and its YouTube description, and leaves out the rest."
+        description="Keeps the newest YouTube videos and Shorts from your YouTube sources that are 3 minutes or shorter and inside Dynatech's scope. A scope judge reads what each video says (its subtitles) and its YouTube description, and leaves out the rest. Save downloads a video in its highest resolution in the background; then you can preview it here and post it on LinkedIn."
         refresh={{ label: "Refresh videos", onClick: reload, loading: refreshing }}
         actions={
           <div className="ui-video-run-controls">
@@ -376,7 +563,7 @@ export default function Videos() {
                   <span className="ui-summary-dot" aria-hidden="true" />
                   <button type="button" className="ui-clear-filters" onClick={resetFilters}>
                     <IconFilterOff size={16} stroke={1.75} aria-hidden="true" />
-                    Clear search
+                    Clear filters
                   </button>
                 </>
               )}
@@ -401,6 +588,15 @@ export default function Videos() {
                 allowDeselect={false}
                 rightSection={<IconSelector size={16} stroke={1.75} aria-hidden="true" />}
               />
+              <Select
+                label="Show"
+                data={SHOW_OPTIONS}
+                value={show}
+                onChange={(v) => v && changeShow(v as Show)}
+                w={190}
+                allowDeselect={false}
+                rightSection={<IconSelector size={16} stroke={1.75} aria-hidden="true" />}
+              />
             </div>
           }
           footer={
@@ -419,6 +615,8 @@ export default function Videos() {
           {body}
         </TableCard>
       </PageBody>
+
+      {dialogs}
     </>
   );
 }
