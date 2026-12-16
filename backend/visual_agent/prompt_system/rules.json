@@ -1,0 +1,35 @@
+{
+  "version": "1.0.0",
+  "evidence": "backend/analysis/brand-and-layout-findings.md sections 2, 6 and 7 (known failure patterns K1-K11)",
+  "rules": [
+    {"id": "R1-exact-text", "text": "Render every text item exactly as given between the quote marks: same words, spelling, capitalisation, punctuation and numbers. Do not add, drop, translate, abbreviate or rephrase anything, and do not show the quote marks."},
+    {"id": "R2-no-other-text", "text": "The only text in the image is the listed text items and the text that is already part of the attached reference files. No other words, letters, numbers, labels, captions or placeholder text anywhere."},
+    {"id": "R3-logo-exact", "text": "Use the attached logo lockup file exactly as supplied, unchanged, once, at the position and size given. Do not redraw, retype, recolour, crop, rotate or distort it."},
+    {"id": "R4-no-extra-marks", "text": "No other logos, badges, seals, icons of other companies or products, certification marks, app icons or watermarks. The Microsoft Solutions Partner badge appears only as part of the attached lockup file."},
+    {"id": "R5-people", "text": "Show a person only where a supplied photo file is attached for that person, as that photo, unchanged: never generate, alter, retouch, restyle or re-light a face, and never add any other person."},
+    {"id": "R6-contrast", "text": "Every text item is clearly legible: text and background contrast of at least {min_ratio}:1, on a flat or calm area, never over busy parts of the art."},
+    {"id": "R7-margins", "text": "Keep all text and the logo inside a safe area {safe_margin_pct}% from every edge, so nothing is cut off when the image is shown on a phone."},
+    {"id": "R8-min-size", "text": "No text smaller than {min_text_pct}% of the image width; body and footer lines on a one-pager may go down to {min_small_text_pct}%."},
+    {"id": "R9-brand-name", "text": "The company is written only as it appears in the text items (\"{display_name}\"); never write any other company name."},
+    {"id": "R10-flat-graphic", "text": "This is a finished, flat social media graphic seen straight on: not a mock-up, not a photo of a screen or a printed poster, no device frame or perspective around it."}
+  ],
+  "negative": [
+    "misspelled, garbled or gibberish text",
+    "extra words, letters, numbers or placeholder text such as lorem ipsum",
+    "readable text, numbers or user-interface labels inside the art, screens or dashboards",
+    "any logo, badge, icon or mark other than the attached files",
+    "a redrawn, distorted, duplicated or recoloured logo or Microsoft badge",
+    "Microsoft product logos or icons (Azure, Dynamics 365, Power BI, Fabric, Copilot or others) unless attached",
+    "watermarks, signatures, stock-photo marks or QR codes",
+    "AI-generated people, faces, hands or look-alikes of real or famous people",
+    "copyrighted characters, mascots, film or game references",
+    "condensed, script, handwritten, serif, outlined, 3D or glowing lettering",
+    "low-contrast text, text over busy imagery, text cut off at the edges",
+    "secondary colours (purple, orange, red, gold) as the dominant colour",
+    "a device mock-up, perspective view or photo of a printed poster",
+    "emoji, hashtags or web addresses other than the given contact line"
+  ],
+  "layout_params": {
+    "safe_margin_pct": 5
+  }
+}

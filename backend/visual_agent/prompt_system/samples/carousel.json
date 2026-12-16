@@ -1,0 +1,28 @@
+{
+  "headline": "From LCS to PPAC: What Changes for Your Team",
+  "subheadline": "Lifecycle Services tasks are moving to the Power Platform admin center, so plan the switch now.",
+  "boxes": [],
+  "bottom_line": "",
+  "slides": [
+    {
+      "title": "Environment Management Moves to PPAC",
+      "body": "Creating, copying and deleting finance and operations environments now happens in the Power Platform admin center instead of Lifecycle Services."
+    },
+    {
+      "title": "Deployments Follow the Unified Model",
+      "body": "Unified developer environments and Power Platform pipelines replace many LCS deployment steps, so build and release habits need a review."
+    },
+    {
+      "title": "Monitoring Gets One Home",
+      "body": "Health, capacity and update information sits alongside the rest of your Power Platform estate, with the same admin roles and policies."
+    },
+    {
+      "title": "Plan Access and Roles Early",
+      "body": "Map who manages environments in LCS today to the right Power Platform admin roles before the switch, to avoid blocked work."
+    }
+  ],
+  "sections": [],
+  "details": [],
+  "cta_line": "Planning your move from LCS? Talk to DynaTech Systems about a smooth, low-risk transition.",
+  "contact": "sales@dynatechconsultancy.com | www.dynatechconsultancy.com"
+}

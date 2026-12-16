@@ -1,0 +1,49 @@
+{
+  "components": {
+    "adapters/gpt_image_2.py": {
+      "sha256": "84b2b77493fa35f002dbab8a352cf9519f8b2d9f43d928f0242fd43967826df4",
+      "version": "1.0.0"
+    },
+    "adapters/mai_image_2_6.py": {
+      "sha256": "847092845b64d2b205a8da796dabe35ce2afc1cd4ba76b4cb6f80d1f30ec42db",
+      "version": "1.0.0"
+    },
+    "brand.json": {
+      "sha256": "b6e92889690dd1224ad0d8f926fe8c50954f5c27923a66959569a76b446fe2b1",
+      "version": "1.0.0"
+    },
+    "builder": {
+      "sha256": "d9582afd399f7219b6afa8e35df03c78011da5e09776c530228f9870c5f2ab8c",
+      "version": "1.0.0"
+    },
+    "layouts/carousel_closing.json": {
+      "sha256": "547e939240d3b9ad11c181290dd77e2e52cf9911cd693fac4197847dcbf8c412",
+      "version": "1.0.0"
+    },
+    "layouts/carousel_content.json": {
+      "sha256": "5310c7c8b5982688ae34de273b17aac5187ad7c6d4c964c7f7111ad55a1b6326",
+      "version": "1.0.0"
+    },
+    "layouts/carousel_cover.json": {
+      "sha256": "4219c506a27b1adc6536b53ba5415a18eb165c7c8b4651d5bfbe721b7efe2bbd",
+      "version": "1.0.0"
+    },
+    "layouts/event_or_webinar.json": {
+      "sha256": "c2221bae13c48c833c810e236003fd7bfcfd9ce82413bc864ed239295d23e480",
+      "version": "1.0.0"
+    },
+    "layouts/headline_boxes.json": {
+      "sha256": "0d8718e1c24bbeee87fe71c4f58c40038065762344ba3b287ee8c6bdacbd7383",
+      "version": "1.0.0"
+    },
+    "layouts/one_pager.json": {
+      "sha256": "bcc586397e088776d88b01a8d7eba5e039d176c66544bc91a1174f78430c96c4",
+      "version": "1.0.0"
+    },
+    "rules.json": {
+      "sha256": "fb124f562ea8c5ff009a82584ca1a3b3c31186f0f9a943813d0b5b5b31ad88ff",
+      "version": "1.0.0"
+    }
+  },
+  "eval": "prompt checks 18/18 on every item and model"
+}

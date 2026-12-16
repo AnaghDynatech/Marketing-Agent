@@ -38,7 +38,7 @@ from app.db.models import (
     VideoTranscript,
 )
 from app.db.models import Topic as TopicRow
-from app.db.session import get_session
+from app.db.session import BACKEND_DIR, get_session
 from app.routers.topics import topic_sources
 from app.storage import resolve_asset_path, resolve_generated_image_path, save_generated_image
 from app.workflow import (
@@ -71,6 +71,10 @@ from visual_agent.config import load_image_prompt_config, load_visual_config
 from visual_agent.edit_agent import ImageEditAgent, ImageEditAgentError
 from visual_agent.edit_prompt_client import EditPromptError, EditPromptLLM
 from visual_agent.image_prompt_client import ImagePromptError, ImagePromptLLM
+from visual_agent.prompt_system import PromptSystemError
+from visual_agent.prompt_system import pipeline as prompt_system
+from visual_agent.prompt_system.adapters.base import ImageModelError
+from visual_agent.prompt_system.art_direction import ArtDirectionError
 from visual_agent.visual_client import VisualAgent, VisualAgentError
 
 logger = logging.getLogger(__name__)
@@ -356,7 +360,11 @@ def _generate_image_for_post(
     brand_file_link: str | None,
     other_assets: list[dict] | None = None,
     visual_direction: dict | None = None,
-) -> tuple[str, str, list[dict], str]:
+    layout: str | None = None,
+    graphic: dict | None = None,
+    edit_request: str | None = None,
+    previous_image_link: str | None = None,
+) -> tuple[str, str | None, list[dict], str]:
     """Runs Image Prompt -> Visual Agent (always gpt-image-2, per its own
     config) to get a CLEAN background (no text/logo/assets baked in - the
     brief now explicitly reserves that space, see image_prompt_client.py),
@@ -384,7 +392,27 @@ def _generate_image_for_post(
     Which assets get placed is decided first (_asset_matches_topic), and the
     Image Prompt agent is told about exactly those, so its brief never makes
     room for an asset that will not be placed, or leaves none for one that
-    will (15 Dec 2026)."""
+    will (15 Dec 2026).
+
+    Prompt system switch (VISUAL_PROMPT_SYSTEM=on, OFF by default): for a
+    LinkedIn version with a Content Agent graphic, the image is made by
+    visual_agent.prompt_system instead (complete image, logo and speaker
+    photos attached to the model call, no layers). layout/graphic/edit_request/
+    previous_image_link are used only by that path; with the switch off this
+    function behaves exactly as before (16 Dec 2026)."""
+    if prompt_system.applies(platform_name, layout, graphic):
+        return _generate_image_with_prompt_system(
+            industry_name=industry_name,
+            platform_name=platform_name,
+            topic_name=topic_name,
+            layout=layout,
+            graphic=graphic,
+            visual_direction=visual_direction,
+            brand_file_link=brand_file_link,
+            other_assets=other_assets or [],
+            edit_request=edit_request,
+            previous_image_link=previous_image_link,
+        )
     topic_text = " ".join(filter(None, [topic_name, caption, short_brief, image_text, " ".join(hashtags or [])]))
     placed_assets: list[dict] = []
     font_path = None
@@ -429,6 +457,71 @@ def _generate_image_for_post(
     background_image_link = save_generated_image(background_bytes)
     image_link = save_generated_image(composite_bytes)
     return brief, background_image_link, layers, image_link
+
+
+def _generate_image_with_prompt_system(
+    *,
+    industry_name: str,
+    platform_name: str,
+    topic_name: str,
+    layout: str,
+    graphic: dict,
+    visual_direction: dict | None,
+    brand_file_link: str | None,
+    other_assets: list[dict],
+    edit_request: str | None,
+    previous_image_link: str | None,
+) -> tuple[str, None, list, str]:
+    """The prompt-system path (switch on): one complete image, no layers. Saves the prompt spec next to the
+    image (<image>.prompt.json); the caller records it in audit_log with _save_prompt_spec_audit. A version
+    made here is a flat picture, like any version without layers (no background_image_link)."""
+    if not brand_file_link:
+        raise HTTPException(status_code=422, detail="The prompt system needs the logo lockup: upload it in Brand Assets.")
+    warnings: list[str] = []
+    speakers = prompt_system.speaker_references(other_assets, graphic, layout, resolve_asset_path, warnings)
+    previous_spec = None
+    if edit_request and previous_image_link:
+        previous_spec = (prompt_system.load_spec(resolve_generated_image_path(previous_image_link)) or {}).get("spec")
+    try:
+        outcome = prompt_system.generate(
+            graphic=graphic,
+            content_layout=layout,
+            platform_name=platform_name,
+            industry_name=industry_name,
+            topic_name=topic_name,
+            visual_direction=visual_direction,
+            logo_path=resolve_asset_path(brand_file_link),
+            speakers=speakers,
+            base_dir=BACKEND_DIR,
+            edit_request=edit_request,
+            previous_spec=previous_spec,
+        )
+    except PromptSystemError as exc:
+        raise HTTPException(status_code=422, detail=f"Image prompt: {exc}") from exc
+    except (ArtDirectionError, ImageModelError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    outcome.record["warnings"] = warnings + outcome.record["warnings"]
+    image_link = save_generated_image(outcome.image_bytes)
+    prompt_system.save_spec(resolve_generated_image_path(image_link), outcome.record)
+    spec = outcome.build["spec"]
+    brief = f"{spec['inputs']['art_brief']['scene']} (prompt system {outcome.build['versions']['builder']}, {spec['inputs']['model']})"
+    return brief, None, [], image_link
+
+
+def _save_prompt_spec_audit(session, user_id: int, entity_id: str, image_link: str | None) -> None:
+    """Stores the prompt spec and version numbers of a prompt-system image with its post version, in audit_log
+    (the same no-migration home as version citations). Does nothing for a classic image (it has no spec file)."""
+    record = prompt_system.load_spec(resolve_generated_image_path(image_link)) if image_link else None
+    if record:
+        session.add(
+            AuditLog(
+                user_id=user_id,
+                action="image_prompt_spec",
+                entity_type="post_version",
+                entity_id=entity_id,
+                details={"image_link": image_link, **record},
+            )
+        )
 
 
 @router.post("/generate")
@@ -1605,6 +1698,8 @@ def edit_version_manual(
             brand_file_link=ctx["brand_file_link"],
             other_assets=ctx["other_assets"],
             visual_direction=source_visual_direction,
+            layout=source_layout,
+            graphic=source_graphic,
         )
 
     with get_session() as session:
@@ -1631,6 +1726,7 @@ def edit_version_manual(
         )
         session.add(version)
         _save_citations(session, version, current_user.id, cited_sources, cited_lines)
+        _save_prompt_spec_audit(session, current_user.id, f"{post_id}:{payload.platform}:{next_number}", image_link)
 
         session.add(
             AuditLog(
@@ -1774,6 +1870,7 @@ def edit_version_ai(
         source_graphic = source_version.graphic or {}
         source_missing_info = source_version.missing_info or []
         source_visual_direction = source_version.visual_direction or {}
+        source_image_link = source_version.image_link
 
     try:
         result = EditLLM(config.azure).apply_edit(
@@ -1813,6 +1910,10 @@ def edit_version_ai(
             brand_file_link=ctx["brand_file_link"],
             other_assets=ctx["other_assets"],
             visual_direction=source_visual_direction,
+            layout=source_layout,
+            graphic=source_graphic,
+            edit_request=payload.change_request,
+            previous_image_link=source_image_link,
         )
 
     # The Edit agent cites the caption it wrote; the graphic is unchanged, so its lines keep the sources they had
@@ -1850,6 +1951,7 @@ def edit_version_ai(
         )
         session.add(version)
         _save_citations(session, version, current_user.id, result.get("citation_sources"), cited_lines)
+        _save_prompt_spec_audit(session, current_user.id, f"{post_id}:{payload.platform}:{next_number}", image_link)
 
         session.add(
             AuditLog(
@@ -1906,6 +2008,8 @@ def generate_image(
         image_text = version.image_text
         version_caption = version.caption
         version_visual_direction = version.visual_direction or {}
+        version_layout = version.layout
+        version_graphic = version.graphic or {}
         version_id = version.id
         version_number = version.version_number
         platform_id = platform.id
@@ -1930,6 +2034,8 @@ def generate_image(
             brand_file_link=ctx["brand_file_link"],
             other_assets=ctx["other_assets"],
             visual_direction=version_visual_direction,
+            layout=version_layout,
+            graphic=version_graphic,
         )
     except HTTPException:
         with get_session() as session:
@@ -1968,6 +2074,9 @@ def generate_image(
                 entity_id=f"{post_id}:{payload.platform}:{payload.version_number}",
                 details={"platform": payload.platform, "version_number": payload.version_number},
             )
+        )
+        _save_prompt_spec_audit(
+            session, current_user.id, f"{post_id}:{payload.platform}:{payload.version_number}", relative_path
         )
 
     return get_post(post_id)

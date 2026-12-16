@@ -1,0 +1,92 @@
+{
+  "layout": "carousel_closing",
+  "version": "1.0.0",
+  "content_layout": "carousel",
+  "label": "carousel closing slide",
+  "evidence": "findings 3.4: brand guide p.18 outro design; zone map ASSUMED",
+  "style_group": "carousel",
+  "canvas": {
+    "linkedin": {
+      "aspect_ratio": "4:5",
+      "width": 1280,
+      "height": 1600,
+      "export_width": 1080,
+      "export_height": 1350
+    }
+  },
+  "background": "a white canvas",
+  "zones": {
+    "logo": {
+      "box": [
+        20,
+        10,
+        80,
+        16
+      ],
+      "describe": "the attached logo lockup file, unchanged, centred, on the white canvas"
+    },
+    "accent_square": {
+      "box": [
+        48,
+        28,
+        52,
+        30
+      ],
+      "describe": "one small solid {curious_blue} square, centred"
+    },
+    "cta": {
+      "box": [
+        8,
+        34,
+        92,
+        62
+      ],
+      "describe": "the call to action centred, large, in {text_dark} with its first sentence in bold {deep_blue}"
+    },
+    "shapes": {
+      "box": [
+        20,
+        64,
+        80,
+        80
+      ],
+      "describe": "a calm abstract band of the brand shapes (angled panels, dots, chevrons) in {curious_blue} and {indigo}"
+    },
+    "footer": {
+      "box": [
+        0,
+        84,
+        100,
+        94
+      ],
+      "describe": "a full-width solid {indigo} band with the contact line centred in white"
+    }
+  },
+  "slots": [
+    {
+      "name": "cta",
+      "source": "cta_line",
+      "kind": "text",
+      "required": true,
+      "zone": "cta",
+      "max_words": 25
+    },
+    {
+      "name": "contact",
+      "source": "contact",
+      "kind": "text",
+      "required": false,
+      "zone": "footer"
+    }
+  ],
+  "decor": [
+    "accent_square",
+    "shapes"
+  ],
+  "reading_order": [
+    "logo",
+    "cta",
+    "footer"
+  ],
+  "hierarchy": "call to action first; contact line second"
+}

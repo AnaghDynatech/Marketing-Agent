@@ -1,0 +1,201 @@
+{
+  "layout": "event_or_webinar",
+  "version": "1.0.0",
+  "content_layout": "event_or_webinar",
+  "label": "event or webinar poster (speaker series style)",
+  "evidence": "findings 3.1: measured on 443, 843, 844, 845; template seen in 442-444, 469-472, 688-690, 748, 771, 806-808, 843-845",
+  "style_group": "single",
+  "canvas": {
+    "linkedin": {
+      "aspect_ratio": "1:1",
+      "width": 1536,
+      "height": 1536,
+      "export_width": 1080,
+      "export_height": 1080
+    }
+  },
+  "background": "a white canvas",
+  "zones": {
+    "stripes": {
+      "box": [
+        0,
+        0,
+        27,
+        2
+      ],
+      "describe": "a short band of thin diagonal stripes in {indigo} and {green_peas} along the top edge"
+    },
+    "logo": {
+      "box": [
+        8,
+        6,
+        56,
+        12
+      ],
+      "describe": "the attached logo lockup file, unchanged, on the white canvas"
+    },
+    "accent_square": {
+      "box": [
+        5,
+        16,
+        8,
+        19
+      ],
+      "describe": "one small solid {curious_blue} square"
+    },
+    "headline": {
+      "box": [
+        8,
+        17,
+        62,
+        40
+      ],
+      "describe": "the headline, left-aligned, large"
+    },
+    "series_block": {
+      "box": [
+        66,
+        0,
+        100,
+        42
+      ],
+      "describe": "a solid {block_fill} panel from the top edge to the right edge, the series or event name inside it in white, left-aligned, large regular weight"
+    },
+    "hero": {
+      "box": [
+        38,
+        44,
+        100,
+        93
+      ],
+      "describe": "the hero art inside a panel with its top-left corner cut at an angle, a narrow strip of light grey diagonal hatching along its left edge, a small grid of white dots in its bottom-right corner"
+    },
+    "speaker": {
+      "box": [
+        8,
+        44,
+        36,
+        63
+      ],
+      "describe": "each speaker: the attached photo in a circle with a thin dark ring, the name to the right of or below it in regular weight {text_dark}, the job title below the name in small regular type"
+    },
+    "date": {
+      "box": [
+        8,
+        65,
+        36,
+        78
+      ],
+      "describe": "a solid black disc holding a simple white calendar icon, the date to the right of it in regular weight {text_dark}"
+    },
+    "facts": {
+      "box": [
+        8,
+        79,
+        36,
+        89
+      ],
+      "describe": "one short line per fact, each with a small simple line icon in {deep_blue} before it, {text_dark}"
+    },
+    "cta": {
+      "box": [
+        8,
+        89,
+        36,
+        93
+      ],
+      "describe": "the call to action in bold {deep_blue}"
+    },
+    "footer": {
+      "box": [
+        0,
+        94,
+        100,
+        100
+      ],
+      "describe": "a white band along the bottom edge with the contact line centred in small regular {text_dark}"
+    },
+    "arrows": {
+      "box": [
+        4,
+        90,
+        18,
+        93
+      ],
+      "describe": "a row of four small outline triangle arrows pointing left in {indigo} and {green_peas}"
+    }
+  },
+  "slots": [
+    {
+      "name": "headline",
+      "source": "headline",
+      "kind": "text",
+      "required": true,
+      "zone": "headline",
+      "lines": [
+        2,
+        4
+      ],
+      "max_line_chars": 26,
+      "emphasis": "alternate_bold_first"
+    },
+    {
+      "name": "series_title",
+      "source": "subheadline",
+      "kind": "text",
+      "required": false,
+      "zone": "series_block",
+      "max_words": 30,
+      "lines": [
+        1,
+        3
+      ],
+      "max_line_chars": 18
+    },
+    {
+      "name": "details",
+      "source": "details",
+      "kind": "event_details",
+      "required": true,
+      "min_items": 1,
+      "max_items": 8,
+      "max_words_each": 20,
+      "max_speakers": 2,
+      "zones": {
+        "speaker": "speaker",
+        "date": "date",
+        "facts": "facts"
+      }
+    },
+    {
+      "name": "cta",
+      "source": "cta_line",
+      "kind": "text",
+      "required": false,
+      "zone": "cta"
+    },
+    {
+      "name": "contact",
+      "source": "contact",
+      "kind": "text",
+      "required": false,
+      "zone": "footer"
+    }
+  ],
+  "decor": [
+    "stripes",
+    "accent_square",
+    "arrows"
+  ],
+  "reading_order": [
+    "logo",
+    "headline",
+    "series_block",
+    "speaker",
+    "date",
+    "facts",
+    "cta",
+    "footer"
+  ],
+  "hierarchy": "headline first and largest; the series or event name second; speaker name and date third; job title, facts and contact line smallest"
+}

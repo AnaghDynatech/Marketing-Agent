@@ -1,0 +1,29 @@
+{
+  "layout": "headline_boxes",
+  "version": "1.0.0",
+  "content_layout": "headline_boxes",
+  "label": "headline with three boxes and a bottom line",
+  "evidence": "findings 3.3: composed from headline + hero posts (600, 636, 741, 763) and box rows (785, 802, 864); composition ASSUMED",
+  "style_group": "single",
+  "canvas": {
+    "linkedin": {"aspect_ratio": "1:1", "width": 1536, "height": 1536, "export_width": 1080, "export_height": 1080}
+  },
+  "background": "a white canvas",
+  "zones": {
+    "stripes": {"box": [0, 0, 24, 2], "describe": "a short band of thin diagonal stripes in {indigo} and {green_peas} along the top edge"},
+    "logo": {"box": [6, 5, 54, 11], "describe": "the attached logo lockup file, unchanged, on the white canvas"},
+    "accent_square": {"box": [6, 15, 9, 18], "describe": "one small solid {curious_blue} square"},
+    "headline": {"box": [6, 20, 56, 52], "describe": "the headline, left-aligned, large"},
+    "hero": {"box": [58, 10, 100, 58], "describe": "the hero art inside a panel with its top-left corner cut at an angle, a small grid of {curious_blue} dots beside it"},
+    "boxes": {"box": [6, 61, 94, 84], "describe": "equal rounded {light_grey} cards side by side; in each card one simple line icon in {deep_blue} above the box title in semibold {text_dark}, centred, with the box detail below it in small regular {body_grey}"},
+    "bottom_line": {"box": [0, 87, 100, 100], "describe": "a full-width solid {indigo} band along the bottom edge with the bottom line centred in white"}
+  },
+  "slots": [
+    {"name": "headline", "source": "headline", "kind": "text", "required": true, "zone": "headline", "max_words": 14, "lines": [2, 4], "max_line_chars": 24, "emphasis": "alternate_bold_first"},
+    {"name": "boxes", "source": "boxes", "kind": "boxes", "required": true, "zone": "boxes", "min_items": 2, "max_items": 3, "max_title_words": 6, "max_detail_words": 12},
+    {"name": "bottom_line", "source": "bottom_line", "kind": "text", "required": true, "zone": "bottom_line", "max_words": 20}
+  ],
+  "decor": ["stripes", "accent_square"],
+  "reading_order": ["logo", "headline", "hero", "boxes", "bottom_line"],
+  "hierarchy": "headline first and largest; box titles second; the bottom line third; box details smallest"
+}

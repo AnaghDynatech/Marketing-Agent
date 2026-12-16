@@ -1,0 +1,28 @@
+{
+  "layout": "carousel_cover",
+  "version": "1.0.0",
+  "content_layout": "carousel",
+  "label": "carousel cover slide",
+  "evidence": "findings 3.4: carousels are outside the analysed set; brand guide p.18 intro design; zone map ASSUMED",
+  "style_group": "carousel",
+  "canvas": {
+    "linkedin": {"aspect_ratio": "4:5", "width": 1280, "height": 1600, "export_width": 1080, "export_height": 1350}
+  },
+  "background": "a white canvas",
+  "zones": {
+    "stripes": {"box": [0, 0, 30, 2], "describe": "a short band of thin diagonal stripes in {indigo} and {green_peas} along the top edge"},
+    "logo": {"box": [8, 5, 56, 10], "describe": "the attached logo lockup file, unchanged, on the white canvas"},
+    "accent_square": {"box": [8, 22, 11, 24], "describe": "one small solid {curious_blue} square"},
+    "headline": {"box": [8, 26, 92, 52], "describe": "the cover title, left-aligned, very large"},
+    "subheadline": {"box": [8, 54, 92, 64], "describe": "the cover line in regular {body_grey}, left-aligned"},
+    "arrows": {"box": [80, 62, 92, 66], "describe": "a row of three small outline chevrons pointing right in {curious_blue}"},
+    "hero": {"box": [0, 68, 100, 100], "describe": "the hero art as a band across the bottom with an angled top edge"}
+  },
+  "slots": [
+    {"name": "headline", "source": "headline", "kind": "text", "required": true, "zone": "headline", "min_words": 3, "max_words": 10, "lines": [2, 4], "max_line_chars": 22, "emphasis": "alternate_bold_first"},
+    {"name": "subheadline", "source": "subheadline", "kind": "text", "required": false, "zone": "subheadline", "max_words": 20}
+  ],
+  "decor": ["stripes", "accent_square", "arrows"],
+  "reading_order": ["logo", "headline", "subheadline", "hero"],
+  "hierarchy": "cover title first and largest; cover line second"
+}

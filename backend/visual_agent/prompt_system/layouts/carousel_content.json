@@ -1,0 +1,91 @@
+{
+  "layout": "carousel_content",
+  "version": "1.0.0",
+  "content_layout": "carousel",
+  "label": "carousel content slide",
+  "evidence": "findings 3.4: brand guide p.18; zone map ASSUMED",
+  "style_group": "carousel",
+  "canvas": {
+    "linkedin": {
+      "aspect_ratio": "4:5",
+      "width": 1280,
+      "height": 1600,
+      "export_width": 1080,
+      "export_height": 1350
+    }
+  },
+  "background": "a white canvas",
+  "zones": {
+    "logo": {
+      "box": [
+        8,
+        4,
+        40,
+        8
+      ],
+      "describe": "the attached logo lockup file, unchanged, small, on the white canvas"
+    },
+    "progress": {
+      "box": [
+        80,
+        5,
+        92,
+        7
+      ],
+      "describe": "a row of {slide_total} small dots, the {slide_position} dot from the left filled {curious_blue} and the rest outlined; dots only, never numbers"
+    },
+    "title": {
+      "box": [
+        8,
+        14,
+        92,
+        30
+      ],
+      "describe": "the slide title in bold {text_dark}, left-aligned, large, with a short {curious_blue} bar above it"
+    },
+    "body": {
+      "box": [
+        8,
+        34,
+        92,
+        80
+      ],
+      "describe": "the slide body in regular {body_grey}, left-aligned, generous line spacing"
+    },
+    "icon": {
+      "box": [
+        78,
+        84,
+        92,
+        94
+      ],
+      "describe": "one simple line icon in {curious_blue} related to the slide, no text"
+    }
+  },
+  "slots": [
+    {
+      "name": "slide",
+      "source": "slides",
+      "kind": "slide",
+      "required": true,
+      "zones": {
+        "title": "title",
+        "body": "body"
+      },
+      "min_items": 4,
+      "max_items": 6,
+      "max_title_words": 10,
+      "max_body_words": 50
+    }
+  ],
+  "decor": [
+    "progress",
+    "icon"
+  ],
+  "reading_order": [
+    "logo",
+    "title",
+    "body"
+  ],
+  "hierarchy": "slide title first; body second"
+}

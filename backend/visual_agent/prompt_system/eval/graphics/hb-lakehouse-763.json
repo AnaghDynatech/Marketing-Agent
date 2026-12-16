@@ -1,0 +1,23 @@
+{
+  "headline": "Data Lakehouse vs Data Warehouse: Which Architecture Fits Your Data in 2026?",
+  "subheadline": "",
+  "boxes": [
+    {
+      "title": "Open formats for every workload",
+      "detail": ""
+    },
+    {
+      "title": "Governed SQL for reporting",
+      "detail": ""
+    },
+    {
+      "title": "One copy of data in OneLake",
+      "detail": ""
+    }
+  ],
+  "bottom_line": "Most teams need both patterns, working together on one governed copy of the data.",
+  "slides": [],
+  "sections": [],
+  "details": [],
+  "cta_line": ""
+}

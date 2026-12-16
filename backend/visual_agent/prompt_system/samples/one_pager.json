@@ -1,0 +1,40 @@
+{
+  "headline": "Protecting Your Organization with the Phishing Detection Security Agent for Power Pages",
+  "subheadline": "",
+  "boxes": [],
+  "bottom_line": "",
+  "slides": [],
+  "sections": [
+    {
+      "title": "Overview",
+      "body": "Power Pages now includes a built-in Phishing Detection Security Agent to strengthen site security. As organizations rely more on external-facing portals, this agent helps detect and block phishing attempts before they impact users.",
+      "bullets": []
+    },
+    {
+      "title": "What It Does",
+      "body": "It continuously scans public Power Pages sites, identifies suspicious behavior, and triggers immediate protective actions, reducing reliance on external reports and keeping your environment safer.",
+      "bullets": []
+    },
+    {
+      "title": "Key Benefits",
+      "body": "",
+      "bullets": [
+        "Enhanced trust & security: Prevents phishing threats from being hosted on your portals.",
+        "Secure by default: Proactive monitoring catches issues early.",
+        "Actionable alerts: Admins receive clear notifications for quick response."
+      ]
+    },
+    {
+      "title": "Capabilities at a Glance",
+      "body": "",
+      "bullets": [
+        "Automatic suspension of confirmed phishing sites.",
+        "Multi-channel notifications via email, Teams, and PPAC.",
+        "Dispute support to reinstate legitimate sites flagged incorrectly."
+      ]
+    }
+  ],
+  "details": [],
+  "cta_line": "Strengthen your Power Pages security with proactive protection.",
+  "contact": "sales@dynatechconsultancy.com | www.dynatechconsultancy.com"
+}

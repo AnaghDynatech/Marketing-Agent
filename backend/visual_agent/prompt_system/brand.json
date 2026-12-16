@@ -1,0 +1,92 @@
+{
+  "id": "dynatech-systems",
+  "version": "1.0.0",
+  "evidence": "backend/analysis/brand-and-layout-findings.md (sections 2, 4, 5, 6) and the brand guide PDF",
+  "display_name": "DynaTech Systems",
+  "display_name_status": "default from the logo wording; NEEDS DESIGNER CONFIRMATION (findings Q11)",
+  "forbidden_display_names": ["Dynatech Consultancy", "DynaTech Consultancy", "Dynatech consultancy"],
+  "logo": {
+    "reference_role": "logo_lockup",
+    "description": "the supplied DynaTech | Systems lockup with the Microsoft Solutions Partner badge, in one row",
+    "aspect_ratio": 10.07,
+    "max_width_pct": 52,
+    "clear_space": "keep clear space around the lockup at least as large as the height of its square-and-arrow mark",
+    "background": "place the lockup on a white or very light area; on a dark design put it on a white rounded tab",
+    "prohibited": [
+      "redrawing, retyping or recolouring the lockup",
+      "rotating, stretching, outlining, shadowing or texturing the lockup",
+      "decorative elements touching the lockup",
+      "a second copy of the lockup or of the Microsoft badge"
+    ]
+  },
+  "palette": {
+    "indigo": {"hex": "#263367", "role": "primary dark: headline text, bands, footer", "status": "OBSERVED + brand guide"},
+    "curious_blue": {"hex": "#1D99D5", "role": "primary blue: blocks, shapes, accent square, stripes", "status": "OBSERVED + brand guide"},
+    "green_peas": {"hex": "#83C041", "role": "accent only: stripes, small tags, icons (at most 5% of the canvas)", "status": "OBSERVED + brand guide"},
+    "deep_blue": {"hex": "#1870B8", "role": "emphasis text on light backgrounds; blue blocks that carry text", "status": "OBSERVED + brand guide (secondary)"},
+    "sky": {"hex": "#ADE9FB", "role": "soft tints, glass highlights", "status": "OBSERVED + brand guide (secondary)"},
+    "white": {"hex": "#FFFFFF", "role": "dominant canvas", "status": "OBSERVED"},
+    "light_grey": {"hex": "#F2F2F2", "role": "cards, panels", "status": "OBSERVED + brand guide"},
+    "body_grey": {"hex": "#505050", "role": "small body text on light backgrounds", "status": "brand guide"},
+    "gold": {"hex": "#FEB813", "role": "rare accent on dark backgrounds only", "status": "OBSERVED + brand guide (secondary)"}
+  },
+  "palette_ratio": "about half the canvas white or very light; Curious Blue 10-20%; Indigo 10-20%; green 5% or less; the hero art takes the rest",
+  "secondary_rule": "secondary colours are accents only and never the dominant colour (brand guide)",
+  "contrast": {
+    "min_ratio": 4.5,
+    "allow_large_text_3_to_1": false,
+    "allow_large_text_3_to_1_status": "NEEDS DESIGNER CONFIRMATION (findings Q4): true restores the observed Curious Blue headline emphasis (3.2:1)",
+    "text_pairs": [
+      {"text": "#263367", "background": "#FFFFFF", "ratio": 11.99},
+      {"text": "#1870B8", "background": "#FFFFFF", "ratio": 5.19},
+      {"text": "#505050", "background": "#FFFFFF", "ratio": 8.06},
+      {"text": "#FFFFFF", "background": "#263367", "ratio": 11.99},
+      {"text": "#FFFFFF", "background": "#1870B8", "ratio": 5.19},
+      {"text": "#83C041", "background": "#263367", "ratio": 5.47},
+      {"text": "#000000", "background": "#1D99D5", "ratio": 6.57}
+    ],
+    "large_text_pairs": [
+      {"text": "#1D99D5", "background": "#FFFFFF", "ratio": 3.2},
+      {"text": "#FFFFFF", "background": "#1D99D5", "ratio": 3.2}
+    ]
+  },
+  "typography": {
+    "family": "one clean geometric sans-serif typeface similar to Montserrat for every line of text",
+    "family_status": "NEEDS DESIGNER CONFIRMATION (findings Q2)",
+    "weights": "bold for emphasised headline phrases and names; regular for the rest of the headline, body and titles; semibold for section titles",
+    "alignment": "left-aligned headlines and body; centred text only inside box cards, icon columns and CTA bands",
+    "forbidden": "no condensed, script, handwritten or serif typefaces; no outlined, 3D or glowing letters",
+    "min_text_pct_of_width": 2.2,
+    "min_small_text_pct_of_width": 1.8,
+    "min_text_status": "ASSUMED (findings T7, Q5)"
+  },
+  "headline_style": {
+    "emphasis_on_light": "#1870B8",
+    "emphasis_on_light_large_text_exception": "#1D99D5",
+    "regular_on_light": "#263367",
+    "on_dark": "#FFFFFF",
+    "emphasis_on_dark": "#83C041"
+  },
+  "motifs": [
+    "a short band of thin diagonal stripes in Indigo and Green Peas at the top-left edge",
+    "one small solid Curious Blue accent square beside the headline",
+    "a small grid of dots in white or Curious Blue",
+    "a row of small outline chevron or triangle arrows",
+    "panels with one angled or hexagon-cut corner, and rounded cards"
+  ],
+  "imagery": {
+    "style": "polished, realistic or high-quality 3D-rendered business technology imagery with soft blue light; clean and uncluttered",
+    "people": "no people in the art; real people appear only as the supplied photo files",
+    "screens": "screens, dashboards and devices show abstract shapes and bars, never readable text or numbers",
+    "frame": "the hero art sits inside a shaped frame (angled panel, hexagon-cut corner or rounded card), never full-bleed behind the text"
+  },
+  "text_format": {
+    "date_house_format": "DDth Month, YYYY",
+    "date_example": "21st July, 2026",
+    "date_rule": "zero-padded day with an ordinal suffix shown as superscript, full month name, comma, four-digit year; applied only to dates the system formats itself",
+    "date_status": "OBSERVED (latest 2026 pattern); NEEDS DESIGNER CONFIRMATION (findings Q6)",
+    "time_example": "11:00 AM PDT",
+    "contact_separator": " | ",
+    "case": "text is reproduced exactly as supplied, including its capitalisation"
+  }
+}

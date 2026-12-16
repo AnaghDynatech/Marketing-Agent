@@ -1,0 +1,33 @@
+{
+  "layout": "one_pager",
+  "version": "1.0.0",
+  "content_layout": "one_pager",
+  "label": "one-pager explainer",
+  "evidence": "findings 3.2: measured on 455 and 802; checked 430, 464, 736",
+  "style_group": "single",
+  "canvas": {
+    "linkedin": {"aspect_ratio": "4:5", "width": 1280, "height": 1600, "export_width": 1080, "export_height": 1350}
+  },
+  "background": "a white canvas with a very light blue tint behind the sections",
+  "zones": {
+    "logo": {"box": [5, 2, 48, 6], "describe": "the attached logo lockup file, unchanged, on the white canvas"},
+    "hero": {"box": [58, 5, 96, 30], "describe": "the hero art in a rounded rectangle, with a small grid of {curious_blue} dots at its top-right corner"},
+    "headline": {"box": [5, 9, 56, 21], "describe": "the headline, left-aligned"},
+    "subheadline": {"box": [5, 22, 56, 31], "describe": "the intro sentence in regular {body_grey}, left-aligned"},
+    "sections": {"box": [4, 33, 96, 86], "describe": "the sections stacked from top to bottom in the order given; each section title in semibold {text_dark} with a short {deep_blue} underline bar; a body as a short paragraph in regular {body_grey}; bullets as rows, each with a small line icon in {deep_blue}; where a bullet has a lead phrase before a colon, the lead phrase is bold {deep_blue} and the rest regular. Alternate the section backgrounds between white rounded cards and one full-width solid {indigo} band with a white card inside it"},
+    "cta": {"box": [0, 87, 100, 94], "describe": "a full-width solid {indigo} band with the call to action centred in white"},
+    "footer": {"box": [8, 95, 92, 99], "describe": "the contact line centred in small regular {text_dark} on white"}
+  },
+  "slots": [
+    {"name": "headline", "source": "headline", "kind": "text", "required": true, "zone": "headline", "max_words": 14, "lines": [2, 3], "max_line_chars": 34, "emphasis": "alternate_bold_first"},
+    {"name": "subheadline", "source": "subheadline", "kind": "text", "required": false, "zone": "subheadline", "max_words": 22},
+    {"name": "sections", "source": "sections", "kind": "sections", "required": true, "zone": "sections", "min_items": 3, "max_items": 5, "max_bullets": 6, "max_bullet_words": 18},
+    {"name": "cta", "source": "cta_line", "kind": "text", "required": true, "zone": "cta"},
+    {"name": "contact", "source": "contact", "kind": "text", "required": false, "zone": "footer"}
+  ],
+  "total_max_words": 260,
+  "small_text_zones": ["sections", "footer"],
+  "decor": [],
+  "reading_order": ["logo", "headline", "subheadline", "hero", "sections", "cta", "footer"],
+  "hierarchy": "headline first and largest; section titles second; call to action third; body, bullets and contact line smallest"
+}

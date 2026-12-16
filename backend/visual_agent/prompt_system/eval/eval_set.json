@@ -1,0 +1,237 @@
+{
+  "version": "1.0.0",
+  "posts_folder": "../Posts Folder",
+  "logo": "data/assets/3275e7e04d3a4235a1cde33dab547311_DT_with_Microsoft_logo.png",
+  "models": [
+    "gpt-image-2",
+    "MAI-Image-2.6"
+  ],
+  "rubric": "backend/docs/prompt-system-rubric.md",
+  "thresholds": {
+    "prompt": {
+      "rule": "every automated prompt check scores 2 for every item, slide and model (18/18)"
+    },
+    "image": {
+      "event_or_webinar": {
+        "min_total": 15,
+        "must_score_2": [
+          "exact_text",
+          "logo"
+        ],
+        "no_zero": true
+      },
+      "headline_boxes": {
+        "min_total": 15,
+        "must_score_2": [
+          "exact_text",
+          "logo"
+        ],
+        "no_zero": true
+      },
+      "one_pager": {
+        "min_total": 14,
+        "must_score_2": [
+          "exact_text",
+          "logo"
+        ],
+        "no_zero": true
+      },
+      "carousel": {
+        "min_total": 14,
+        "must_score_2": [
+          "exact_text",
+          "logo"
+        ],
+        "no_zero": true,
+        "per_slide": true
+      }
+    }
+  },
+  "items": [
+    {
+      "id": "ev-agile-843",
+      "layout": "event_or_webinar",
+      "graphic": "samples/event_or_webinar.json",
+      "original_images": [
+        "2026/Posts/7_July/21st July, 2026_2.png",
+        "2026/Posts/7_July/21st July, 2026_1.png",
+        "2026/Posts/7_July/21st July, 2026_3.png"
+      ],
+      "speakers": [
+        {
+          "name": "Krunal Patel",
+          "path": "../Brand Asset/Directors and Employees photos/Krunal Patel Black BG.jpg"
+        }
+      ],
+      "art_brief": {
+        "scene": "A white humanoid robot working at a holographic supply chain control desk in a calm, futuristic operations room",
+        "style": "Polished 3D render, soft blue light, Indigo and Curious Blue tones with white"
+      },
+      "notes": "the seed: Agile Navigator Insights speaker-series poster"
+    },
+    {
+      "id": "ev-growth-741",
+      "layout": "event_or_webinar",
+      "graphic": "eval/graphics/ev-growth-741.json",
+      "original_images": [
+        "2026/Posts/2_February/24th February, 2026_2.png"
+      ],
+      "speakers": [
+        {
+          "name": "Harshit Shah",
+          "path": "../Brand Asset/Directors and Employees photos/Harshit Shah Black BG.jpg"
+        }
+      ],
+      "art_brief": {
+        "scene": "A connected warehouse at night with glowing data links between shelves and an automated cargo carrier",
+        "style": "Realistic photo look, soft blue light, warm accents kept small"
+      },
+      "notes": "series variant; date written without the comma (expect a date-format warning)"
+    },
+    {
+      "id": "ev-finance-866",
+      "layout": "event_or_webinar",
+      "graphic": "eval/graphics/ev-finance-866.json",
+      "original_images": [
+        "2026/Posts/8_August/4th August, 2026_2.png"
+      ],
+      "speakers": [
+        {
+          "name": "Jinesh Shah",
+          "path": "../Brand Asset/Directors and Employees photos/Jinesh Shah Black BG.jpg"
+        }
+      ],
+      "art_brief": {
+        "scene": "A large finance dashboard screen with rising line and bar charts drawn as abstract shapes, in a dim office",
+        "style": "Realistic, shallow depth of field, blue glow"
+      },
+      "notes": "series variant; long headline"
+    },
+    {
+      "id": "ev-summit-796",
+      "layout": "event_or_webinar",
+      "graphic": "eval/graphics/ev-summit-796.json",
+      "original_images": [
+        "2026/Posts/5_May/3rd May, 2026_2.jpg"
+      ],
+      "speakers": [],
+      "art_brief": {
+        "scene": "A bright, empty conference hall with exhibition booths and soft stage lights, no people",
+        "style": "Realistic, airy, blue and white"
+      },
+      "notes": "attending poster without speaker photos (the Content Agent's own event example)"
+    },
+    {
+      "id": "ev-roadshow-785",
+      "layout": "event_or_webinar",
+      "graphic": "eval/graphics/ev-roadshow-785.json",
+      "original_images": [
+        "2026/Posts/4_April/6th April, 2026_2.png"
+      ],
+      "speakers": [
+        {
+          "name": "JT Gorrell",
+          "path": "../Brand Asset/Directors and Employees photos/JT Gorrell Light Grey BG.jpg"
+        },
+        {
+          "name": "Annie Graziani",
+          "path": "../Brand Asset/Directors and Employees photos/Annie Graziani Light Grey BG.png"
+        }
+      ],
+      "art_brief": {
+        "scene": "A winding road leading to a city skyline at dusk, seen from above, no people",
+        "style": "Clean semi-realistic illustration in blue tones"
+      },
+      "notes": "two speakers (the layout maximum); facts with venue"
+    },
+    {
+      "id": "ev-webinar-821",
+      "layout": "event_or_webinar",
+      "graphic": "eval/graphics/ev-webinar-821.json",
+      "original_images": [
+        "2026/Posts/6_June/29th June, 2026_1.jpg"
+      ],
+      "speakers": [
+        {
+          "name": "Emilie Toll",
+          "path": "../Brand Asset/Directors and Employees photos/Emilie Toll Light Grey BG.jpg"
+        }
+      ],
+      "art_brief": {
+        "scene": "A server room with performance gauges drawn as abstract glowing rings",
+        "style": "Realistic, cool blue light (not the purple of the original, which breaks the palette rule)"
+      },
+      "notes": "webinar; date and time on one line not in the house format (expect a warning)"
+    },
+    {
+      "id": "op-phishing-455",
+      "layout": "one_pager",
+      "graphic": "samples/one_pager.json",
+      "original_images": [
+        "2025/2025/12_December/17th, December, 2025_1.png"
+      ],
+      "speakers": [],
+      "art_brief": {
+        "scene": "A glowing shield with a keyhole surrounded by a network of small security symbols",
+        "style": "Polished 3D render, deep blue background inside the frame, Curious Blue glow"
+      },
+      "notes": "the Content Agent's own one-pager example, taken from this image"
+    },
+    {
+      "id": "op-frontier-802",
+      "layout": "one_pager",
+      "graphic": "eval/graphics/op-frontier-802.json",
+      "original_images": [
+        "2026/Posts/6_June/11th June, 2026_1.jpg"
+      ],
+      "speakers": [],
+      "art_brief": {
+        "scene": "A city at night with a glowing abstract AI core above the streets and light trails below",
+        "style": "Realistic, blue light, high contrast"
+      },
+      "notes": "dense one-pager near the word limit"
+    },
+    {
+      "id": "hb-surge-600",
+      "layout": "headline_boxes",
+      "graphic": "samples/headline_boxes.json",
+      "original_images": [
+        "2025/2025/4_April/29th April, 2025_2.jpg"
+      ],
+      "speakers": [],
+      "art_brief": {
+        "scene": "Hands on a laptop keyboard with a glowing protective shield hovering above the screen",
+        "style": "Realistic photo look, soft blue light"
+      },
+      "notes": "headline + boxes composed from a headline + hero post"
+    },
+    {
+      "id": "hb-lakehouse-763",
+      "layout": "headline_boxes",
+      "graphic": "eval/graphics/hb-lakehouse-763.json",
+      "original_images": [
+        "2026/Posts/3_March/1st March, 2026_2.png"
+      ],
+      "speakers": [],
+      "art_brief": {
+        "scene": "Two glass spheres, one holding stacked database cylinders over gentle water, one holding a warehouse shape with a database",
+        "style": "Glassmorphism, soft blue and white, clean 3D"
+      },
+      "notes": "2026 glass style topic"
+    },
+    {
+      "id": "ca-lcs-852",
+      "layout": "carousel",
+      "graphic": "samples/carousel.json",
+      "original_images": [
+        "2026/Posts/7_July/6th July, 2026_1.jpg"
+      ],
+      "speakers": [],
+      "art_brief": {
+        "scene": "A clean path of light moving between two abstract cloud consoles",
+        "style": "Glassmorphism, soft blue and white"
+      },
+      "notes": "carousel topic from a single image (carousels are outside the analysed set); all six slides"
+    }
+  ]
+}
