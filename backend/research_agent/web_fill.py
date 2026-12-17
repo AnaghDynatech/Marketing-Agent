@@ -1,9 +1,13 @@
 """Web search fill (Marketing team's suggestion): when the blog sources give fewer topics than asked for, the agent
 looks for the missing ones on the web (news and articles).
 
-1. One model call with the hosted web_search tool, told what Dynatech sells and the age limit. Only the links the
-   search really returned (its URL citations) are kept, never a link the model writes in its own words. If the
-   answer cites no page at all, its text goes to the log and the search is asked once more.
+1. One model call with the hosted web_search tool, told what Dynatech sells and the age limit. For each news story
+   it is asked for 2 or 3 pages from different sites (always the official Microsoft page, which every topic needs as
+   its main source, then well-known technology news sites; no reposts or aggregators), so the
+   topic writer can build one topic from several sources (the user's request, 17 Dec 2026; before, it was told to
+   keep one page per story, so every web topic had a single source). Only the links the search really returned (its
+   URL citations) are kept, never a link the model writes in its own words. If the answer cites no page at all, its
+   text goes to the log and the search is asked once more.
 2. The code reads every page itself (fetchers/web_page.py) for its real title, summary and publish date. Pages on
    SKIPPED_SITES are never used (documentation is not news; one site refuses automated readers).
 3. The pipeline then treats the pages like blog articles: the age rule (no date or too old: left out), the
@@ -25,8 +29,8 @@ from .fetchers.web_page import read_page
 from .llm_client import ResearchLLM
 from .models import Candidate
 
-MAX_PAGES = 20  # pages read per run at most
-MAX_ASKED = 15  # items the search is asked for at most
+MAX_PAGES = 30  # pages read per run at most (2 or 3 pages per story)
+MAX_ASKED = 12  # stories the search is asked for at most
 
 # Sites whose pages are never used (the site and its subdomains), with the reason. The search is told to avoid them,
 # and the code skips them before and after reading a page (a docs.microsoft.com link redirects to Learn).
@@ -40,31 +44,36 @@ SKIPPED_SITES: dict[str, str] = {
 
 SEARCH_PROMPT = """You are the Research Agent of a B2B marketing system for Dynatech, a Microsoft partner that \
 sells implementation and consulting services. Today is {today} (IST). The company's blog sources did not give \
-enough topics for the industry "{industry}", so use the web_search tool to find recent news and articles for this \
-industry's company audience.
+enough topics for the industry "{industry}", so use the web_search tool to find recent news for this industry's \
+company audience.
 
-Find about {n} different news items or articles that:
+Find about {n} different news stories (one announcement, release or event each) that:
 - were published in the last {days} days, on or after {cutoff};
 - are mainly about one of these Microsoft products (Dynatech's product pillars):
 {pillars}
 - are not about: {never}. {not_sold}
-- come from official Microsoft blogs and news (product blogs, Tech Community, Microsoft news) or well-known \
-technology news sites;
-- are each one news article or announcement with its own publish date: not documentation, reference, SDK, \
-training or release-notes pages, not a blog's home, category, tag or search page, and not a product or pricing page;
-- are not on these sites, whose pages are never used: {skipped_sites};
 - are not about the same announcement as these topics we already have:
 {covered}
 
-Actually call web_search; do not answer from memory. Skip a page that covers the same announcement as another \
-page you found (keep the official one). For each item write one line with its title, its date and why it matters, \
-and cite its page."""
+For each story, find 2 or 3 pages from different sites that report that same announcement: always its official \
+Microsoft page (a page on microsoft.com: product blogs, Tech Community, Microsoft news), which is required, plus \
+well-known technology news sites. A story with no official Microsoft page is not used, so leave it out. A story is \
+stronger when more than one source covers it; if you find only its official page, keep the story with that page. \
+Never add a page that is about a different announcement.
+
+Every page must be one news article or announcement with its own publish date: not documentation, reference, SDK, \
+training or release-notes pages, not a blog's home, category, tag or search page, and not a product or pricing \
+page. Never use a page that copies another site's article (a repost), an aggregator, an event listing, a forum post, \
+a tutorial or a course. Pages on these sites are never used: {skipped_sites}.
+
+Actually call web_search; do not answer from memory. For each story write one line with its name and why it \
+matters, then one line per page with its title, its site and its date, and cite that page."""
 
 
 def asked_count(needed: int) -> int:
-    """How many items to ask the search for: more than needed, since some pages turn out undated, old or out of
-    scope."""
-    return min(MAX_ASKED, max(6, needed * 2 + 2))
+    """How many stories to ask the search for: more than needed, since some pages turn out undated, old or out of
+    scope (each story has 2 or 3 pages, so one bad page rarely loses the story)."""
+    return min(MAX_ASKED, max(5, needed + 3))
 
 
 def search_prompt(industry: str, needed: int, covered: list[str], max_age_days: int, cutoff: date) -> str:
@@ -98,7 +107,8 @@ def search(llm: ResearchLLM, industry: str, needed: int, covered: list[str], max
         return dict(
             model=deployment,
             instructions=instructions,
-            input=f"Find about {asked_count(needed)} news items or articles for the industry: {industry}",
+            input=f"Find about {asked_count(needed)} news stories, with 2 or 3 pages from different sites for each, "
+                  f"for the industry: {industry}",
             tools=[{"type": "web_search"}],
             tool_choice="required",
         )
@@ -122,15 +132,15 @@ RETRY_NOTE = ("\n\nYour last answer cited no web pages, so none of it could be u
 MAX_LOGGED_ANSWER = 1500  # characters of an answer with no links shown in the log
 
 
-def _ask(llm: ResearchLLM, build_kwargs) -> list[tuple[str, str]]:
-    """One search call: its links (at most MAX_PAGES). An answer that cites no page is written to the log, so the
+def _ask(llm: ResearchLLM, build_kwargs, limit: int = MAX_PAGES) -> list[tuple[str, str]]:
+    """One search call: its links (at most `limit`). An answer that cites no page is written to the log, so the
     log shows why."""
     started = time.monotonic()
     response = llm._call_with_fallback(build_kwargs)
     searches = sum(1 for item in response.output if getattr(item, "type", None) == "web_search_call")
     trace.log("  The search answered in %.1f s (%s); it ran %d web %s.", time.monotonic() - started,
               trace.usage_text(response), searches, "search" if searches == 1 else "searches")
-    found = base._extract_citations(response)[:MAX_PAGES]
+    found = base._extract_citations(response)[:limit]
     if not found:
         text = _answer_text(response)
         if len(text) > MAX_LOGGED_ANSWER:

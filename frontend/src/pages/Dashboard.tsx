@@ -39,7 +39,7 @@ const BANNER_METRICS = ["Status", "Source", "Articles read", "Generated"];
 
 // How the Research Agent makes topics, shown under the run form.
 const RESEARCH_HINT =
-  "Each topic is built from all the articles about the same announcement and follows the Marketing team's rules. It never repeats a topic made for this industry in the last 30 days, including topics added by hand. Only articles from the last 14 days are read. When the blog sources give too few topics, a web search fills the rest; a scope judge leaves out topics outside Dynatech's scope, and the top topics are kept by score, equal scores included. Videos are on the Video Agent page.";
+  "Each topic is built from all the articles about the same announcement and follows the Marketing team's rules. It never repeats one of the 30 newest topics made for this industry in the last 15 days, including topics added by hand. Only articles from the last 14 days are read. A web search adds other pages that report the same announcements as sources. When the blog sources give too few topics, a web search fills the rest; a scope judge leaves out topics outside Dynatech's scope, and the top topics are kept by score, equal scores included. Videos are on the Video Agent page.";
 
 type LoadState = "loading" | "ready" | "none" | "error";
 type RunLoad = { state: LoadState; run: api.ResearchRunResult | null };

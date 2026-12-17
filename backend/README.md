@@ -43,7 +43,11 @@ be added later by inserting rows into the `sources`/`industries` tables.
      YouTube and eBook sources never become topics. Each topic is built from
      all the articles about the same announcement (`research_agent/improved.py`;
      an earlier version that made one topic per article was removed on
-     14 Dec 2026). Marketing's rules for every run:
+     14 Dec 2026). A topic's main source (the link the Content Agent reads) is
+     always an official Microsoft page, on microsoft.com or one of its
+     subdomains (`research_agent/sites.py`), the newest one if there are
+     several; a topic with no official Microsoft page is not made (since
+     17 Dec 2026). Marketing's rules for every run:
      - **Maximum article age: 14 days.** Only articles published in the last
        `RESEARCH_MAX_ARTICLE_AGE_DAYS` days (default 14, counted back in whole
        IST days from the day of the run) can become topics, from the blogs and
@@ -52,21 +56,28 @@ be added later by inserting rows into the `sources`/`industries` tables.
        their 7- and 14-day windows were removed on 14 Dec 2026; that version
        is kept in the git branch `7-and-14-days-window`.)
      - **Never the same topic twice.** The model that
-       writes the topics also gets every topic made for the industry in the
-       last `RESEARCH_TOPIC_HISTORY_DAYS` days (default 30, longer than the
-       14-day age limit because a fresh recap of older news still passes it) as
-       a numbered list (`research_agent/topic_history.py`). That covers every
+       writes the topics also gets the topics made for the industry in the
+       last `RESEARCH_TOPIC_HISTORY_DAYS` days (default 15, counted back in
+       whole IST days), the newest `RESEARCH_TOPIC_HISTORY_MAX` of them
+       (default 30), each with its summary, as a numbered list
+       (`research_agent/topic_history.py`; Marketing's rule of 17 Dec 2026). That covers every
        run and refresh (also the earlier version's topics), and topics added
        by hand. A topic whose post
        was deleted or rejected still counts; other industries' topics don't.
        Each line has the day its news came out (the earliest stored article
        date; else the fetch log's date of its main article; else "made" and
-       the day it was made), its pillar, its name, and its
-       articles' titles (its brief for topics added by hand). A topic made
+       the day it was made), its pillar, its name, its summary (the topic's
+       short brief) and its articles' titles. A topic made
        twice is listed once. The model must not make a topic about an
        announcement already in the list, even from different or recap
-       articles, and names the one a topic repeats (`repeat_of`). The code
-       leaves such topics out and lists them on the Research page, in the
+       articles, and names the one a topic repeats (`repeat_of`). A different
+       product, or a different feature of the same product, is never a
+       repeat. Every topic marked as a repeat gets a second check: one model
+       call compares it with the topic it names
+       (`research_agent/repeat_check.py`), and it is left out only when that
+       check agrees it is the same announcement (a run once lost "What's new
+       in Dynamics 365 Field Service" as a "repeat" of the Commerce topic). The
+       code leaves such topics out and lists them on the Research page, in the
        run's `repeats` and in the log. A later, different announcement on
        the same feature (preview, then generally available) is a new topic.
        In the web search step this run's
@@ -76,11 +87,13 @@ be added later by inserting rows into the `sources`/`industries` tables.
      - **Citations: which line is taken from where** (since 14 Dec 2026). For
        every sentence of a topic's caption and short brief, the model that
        writes the topics names the articles it took a fact from and the exact
-       words it took (3 to 30 words), or none for a sentence in its own words
-       (`research_agent/citations.py`). The code checks every quote really is
+       words it took (3 to 30 words); since 17 Dec 2026 every sentence must
+       cite one, the hook too (`research_agent/citations.py`). The code checks every quote really is
        in that article's title or summary (the only text the model reads);
        broken citations get the one retry, and a quote still not found is
-       never shown: the sentence is marked "source not confirmed". Blog and
+       never shown: the sentence is marked "source not confirmed". A sentence
+       the retry leaves uncited keeps the first answer's checked citation (a
+       retry once dropped every brief's citation). Blog and
        web search topics alike. The citations are saved with the topic's
        details in `audit_log` (no table change), returned with the run and by
        `GET /topics/{id}/sources`, written to the run's output file and log,
@@ -90,7 +103,11 @@ be added later by inserting rows into the `sources`/`industries` tables.
      - **Web search fills the gap.** If the blogs give fewer good topics than
        asked for, the agent searches the web (Foundry's hosted `web_search`
        tool) for recent pages and news inside Dynatech's scope, then makes
-       topics from them the same way (`research_agent/web_fill.py`). Only the
+       topics from them the same way (`research_agent/web_fill.py`). For each
+       news story the search is asked for 2 or 3 pages from different sites
+       (the official Microsoft page and technology news sites), so a web
+       topic can have several sources (since 17 Dec 2026; before, it kept one
+       page per story). Only the
        links the search really returned are used (if its answer cites no
        page at all, the log shows what it wrote and the search is asked once
        more); the code reads each page
@@ -103,9 +120,33 @@ be added later by inserting rows into the `sources`/`industries` tables.
        readers) are never used (`SKIPPED_SITES`); the search is told so, and
        the code skips them too. Web topics have `source_type="web_news"` (shown
        as "Web search"), go through the same checks (the scope judge too)
-       and come after blog topics with the same score. If
+       and come after blog topics with the same score. Every story needs
+       its official Microsoft page: the search is told so, and a web topic
+       without one is not made. A page with the same title as another (a
+       repost) is left out, keeping the official one. If
        the web search finds too few as well, the run is `partial` with a
        warning. Switch it off with `RESEARCH_WEB_FILL=0`.
+     - **More sources for blog topics** (since 17 Dec 2026). The blog
+       sources rarely report the same announcement twice, so a blog topic
+       usually had one source. After the blog topics are chosen (before the
+       web search fill), one web search looks for other pages that report the
+       same announcements; the code reads each page (same rules: skipped
+       sites, links already read or used, the age limit, the title check),
+       and one more model call says which topic's announcement each page
+       reports, or none (a page about the same product but different news is
+       no match). A matching page is added to its topic as a supporting
+       source ("Web search: site"): one page per site, at most 2 added per
+       topic, 5 sources at most, never a site the topic already has, never a
+       copy of its article (same title) and no reposts, aggregators, event
+       listings, forums or tutorials. The
+       topic's main link stays, and the added links count as used for later
+       runs. Then one model call writes the caption and short brief of those
+       topics again from all their sources, picking the best facts, with a
+       citation for every sentence (a fact from an added page cites that
+       page, so the page shows its number); the code checks every quote and
+       keeps the new text unless the first one has more sentences with a
+       confirmed source. It never fails a run (a problem is logged). Switch
+       it off with `RESEARCH_MORE_SOURCES=0`.
      - **How a blog source is read** (`research_agent/fetchers/blog_fetcher.py`).
        Its RSS feed first: the newest `RESEARCH_CANDIDATES_PER_SOURCE` entries
        (default 5), each with the feed's own title, link, publish date and
@@ -216,8 +257,9 @@ be added later by inserting rows into the `sources`/`industries` tables.
   "Tracing Only" key is enough; optional `LANGSMITH_PROJECT`, default
   "Marketing Agent - Research Agent"), every research run is one trace in
   LangSmith: *Research Agent run* (what was asked, the result) with the steps
-  *Read blog sources*, *Choose articles*, *Write topics*, *Scope judge*
-  and *Web search* (its search, the pages read, and the web topics'
+  *Read blog sources*, *Choose articles*, *Write topics*, *Scope judge*,
+  *More sources* (its search, the pages read, the matcher) and *Web search*
+  (its search, the pages read, and the web topics'
   own Write topics / Scope judge), each model call nested in its step with
   its instructions, input, answer, tokens and time
   (`research_agent/ls_tracing.py`). Only the model calls and short step

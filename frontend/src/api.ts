@@ -181,7 +181,7 @@ export interface ResearchRunResult {
   excluded_items?: { title: string; url: string; source: string; reason: string }[];
   /** Topics the scope judge left out as outside Dynatech's scope. */
   judged_out?: LeftOutItem[];
-  /** Topics left out because a topic already made (last 30 days) covers the same announcement. */
+  /** Topics left out because a topic already made (last 15 days, newest 30) covers the same announcement. */
   repeats?: LeftOutItem[];
   /** The step-by-step process log of the run that returned this result (every run writes one). */
   log_file?: string | null;

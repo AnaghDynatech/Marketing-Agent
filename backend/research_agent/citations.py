@@ -1,8 +1,8 @@
 """Citations: which line of a topic is taken from where (the user's request, 14 Dec 2026).
 
 The topic writer (improved.py) gives, for every sentence of a topic's caption and short brief, the items the sentence
-takes a fact from and the exact words it took from each (`quote`); a sentence that only frames the topic in the model's
-own words names no item. The code checks that every quote really is in that item's title or summary (the only text of
+takes a fact from and the exact words it took from each (`quote`). Since 17 Dec 2026 every sentence must cite one (the
+user's request); a sentence that names no item still gets the "own_words" status below. The code checks that every quote really is in that item's title or summary (the only text of
 an article the model reads), so a citation the source does not hold is never shown. Every sentence gets a status:
 
 - "sourced": at least one of its quotes was found in its source; only the quotes found are kept;

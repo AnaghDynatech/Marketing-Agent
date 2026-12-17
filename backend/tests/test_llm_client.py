@@ -23,19 +23,19 @@ _CONFIG = AzureOpenAIConfig(
 _CANDIDATES = [
     Candidate(
         title="Dynamics 365 Copilot for Sales ships new features",
-        url="https://example.com/post-0",
+        url="https://www.microsoft.com/post-0",
         source_type="blog",
         source_category="Sales",
-        origin_url="https://example.com",
+        origin_url="https://www.microsoft.com",
         published_at=datetime(2026, 11, 20, tzinfo=timezone.utc),
         summary="New AI features for sellers.",
     ),
     Candidate(
         title="Azure Fabric November release notes",
-        url="https://example.com/post-1",
+        url="https://www.microsoft.com/post-1",
         source_type="blog",
         source_category="Fabric",
-        origin_url="https://example.com",
+        origin_url="https://www.microsoft.com",
         published_at=datetime(2026, 11, 18, tzinfo=timezone.utc),
         summary="Monthly release notes.",
     ),

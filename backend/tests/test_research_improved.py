@@ -17,7 +17,7 @@ import httpx
 import openai
 import pytest
 
-from research_agent import cache, improved, ls_tracing, pipeline, topic_history, web_fill
+from research_agent import cache, improved, ls_tracing, more_sources, pipeline, repeat_check, sites, topic_history, web_fill
 from research_agent.config import AzureOpenAIConfig, ResearchConfig
 from research_agent.llm_client import ResearchLLM
 from research_agent.models import Candidate, ResearchRunResult, Source
@@ -28,6 +28,17 @@ AZURE = AzureOpenAIConfig("https://fake.example/openai/v1", "fake", "fake-deploy
 DOWN = openai.APIConnectionError(request=httpx.Request("POST", "https://fake.example"))  # the model can't be reached
 CONFIG = ResearchConfig(topics_per_run=10, candidates_per_source=5, max_candidates_to_llm=60,
                         request_timeout_seconds=15, transcript_excerpt_chars=1500, azure=AZURE)
+
+TEST_OFFICIAL_SITES = ("microsoft.com", "fabric.example", "d365.example", "news.example")
+
+
+@pytest.fixture(autouse=True)
+def _official_test_sites():
+    """In these tests the fake blogs (fabric.example, d365.example) and the default web page site (news.example) count
+    as official Microsoft sites (sites.py); every other fake site does not."""
+    with patch.object(sites, "OFFICIAL_SITES", TEST_OFFICIAL_SITES):
+        yield
+
 
 @pytest.fixture(autouse=True)
 def _log_dir(tmp_path):
@@ -202,6 +213,9 @@ def judge_response(input_text: str, out_titles=(), judge_pillar="Data & BI"):
     return SimpleNamespace(output=[call])
 
 
+MORE_SOURCES_START = "You look for more sources"  # how the more-sources search's instructions start
+
+
 def web_search_response(urls, text="..."):
     """The hosted web_search tool's answer: a message whose URL citations are the pages it found."""
     notes = [SimpleNamespace(type="url_citation", url=u, title=f"Search title {i}") for i, u in enumerate(urls)]
@@ -209,16 +223,30 @@ def web_search_response(urls, text="..."):
     return SimpleNamespace(output=[SimpleNamespace(type="web_search_call"), message])
 
 
+def match_response(entries):
+    """The more-sources matcher's answer (more_sources.MATCH_TOOL)."""
+    call = SimpleNamespace(type="function_call", name="submit_matches", arguments=json.dumps({"matches": entries}))
+    return SimpleNamespace(output=[call])
+
+
 def _run(answers, sources, items_by_source, judge_out=(), judge_down=False, web=None, config=CONFIG,
-         used_before=frozenset(), web_down=False, history=(), web_misses=0):
+         used_before=frozenset(), web_down=False, history=(), web_misses=0, more=None, matches=(), more_down=False,
+         rewrites=(), repeat_checks=None):
     """One whole run with mocks. `web`: {url: the page read from it (a Candidate), or None if unreadable}, the
-    links the web search returns, in order (none by default). `web_down`: the web search can't be reached.
+    links the web search fill returns, in order (none by default). `web_down`: the web search can't be reached.
     `web_misses`: how many of the first search answers cite no page at all.
+    `more`: like `web`, the links the more-sources search returns (none by default); `matches`: the matcher's
+    entries ({page_id, topic_id, reason}); `more_down`: the more-sources search can't be reached; `rewrites`: the
+    answers of the rewrite calls, in order (each a list of {topic_id, caption, short_brief, citations}; an empty
+    answer by default). `repeat_checks`: the second check's answer for the topics marked as repeats, {pair_id:
+    (same_announcement, reason), or None for no answer}; by default it agrees with every mark.
     `history`: the topics already made that the model is shown (topic_history.saved_entry dicts, newest first, as
     cache.recent_topic_history returns them)."""
     web = web or {}
+    more = more or {}
+    rewrites = list(rewrites)
     calls = SimpleNamespace(fetched=[], web_searches=[], saved=None, instructions=[], inputs=[], judged=[],
-                            pages_read=[])
+                            pages_read=[], more_searches=[], matched=[], rewrites=[], repeat_checked=[])
 
     def blog(source, limit, timeout):
         calls.fetched.append(source.url)
@@ -226,10 +254,34 @@ def _run(answers, sources, items_by_source, judge_out=(), judge_down=False, web=
 
     def read_page(url, title_hint=""):
         calls.pages_read.append(url)
-        return web.get(url)
+        return {**web, **more}.get(url)
 
     def create(**kwargs):
         tools = kwargs.get("tools") or []
+        if tools and tools[0].get("type") == "web_search" and kwargs["instructions"].startswith(MORE_SOURCES_START):
+            calls.more_searches.append(kwargs)
+            if more_down:
+                raise DOWN
+            return web_search_response(list(more))
+        if tools and tools[0].get("name") == "submit_matches":
+            calls.matched.append(kwargs["input"])
+            return match_response(list(matches))
+        if tools and tools[0].get("name") == "submit_repeat_checks":
+            calls.repeat_checked.append(kwargs["input"])
+            ids = [int(i) for i in re.findall(r"\[pair_id: (\d+)\]", kwargs["input"])]
+            given = repeat_checks or {}
+            checks = [{"pair_id": i, "same_announcement": given.get(i, (True, ""))[0],
+                       "reason": given.get(i, (True, "The same announcement."))[1]}
+                      for i in ids if given.get(i, (True, "")) is not None]
+            call = SimpleNamespace(type="function_call", name="submit_repeat_checks",
+                                   arguments=json.dumps({"checks": checks}))
+            return SimpleNamespace(output=[call])
+        if tools and tools[0].get("name") == "submit_rewrites":
+            calls.rewrites.append(kwargs)
+            answer = rewrites.pop(0) if rewrites else []
+            call = SimpleNamespace(type="function_call", name="submit_rewrites",
+                                   arguments=json.dumps({"topics": answer}))
+            return SimpleNamespace(output=[call])
         if tools and tools[0].get("type") == "web_search":
             calls.web_searches.append(kwargs)
             if web_down:
@@ -460,10 +512,10 @@ def test_no_web_topics_when_the_blogs_give_enough_or_the_search_is_off_or_down(c
     text = _log_text(result, _log_dir)
     if case == "enough":
         assert result.status == "ok" and result.warnings == []
-        assert "STEP 5  Web search: not needed, the blogs gave 1 topic." in text
+        assert "STEP 6  Web search: not needed, the blogs gave 1 topic." in text
     elif case == "switched off":
         assert result.warnings == ["The blog sources gave 1 good topic(s), 9 short of 10."]
-        assert "STEP 5  Web search: switched off (RESEARCH_WEB_FILL), so the run stays 9 short." in text
+        assert "STEP 6  Web search: switched off (RESEARCH_WEB_FILL), so the run stays 9 short." in text
         assert "(switched off now: RESEARCH_WEB_FILL)" in text
     else:  # the run keeps its blog topics and says the search added none
         assert result.status == "partial"
@@ -504,7 +556,8 @@ def test_the_newest_article_of_a_topic_becomes_its_main_article():
 
 def test_the_improved_prompt_groups_by_announcement_and_names_web_pages():
     prompt = improved.SYSTEM_PROMPT_IMPROVED
-    assert "same announcement, release or event" in prompt and "primary_item_id is the newest item" in prompt
+    assert "same announcement, release or event" in prompt
+    assert "primary_item_id is the newest official Microsoft item" in prompt
     assert "never leave out a good, recent announcement only for variety" in prompt
     block = improved.items_block([page("x", "Fabric data agents", 2), item(FABRIC, "a", "Fabric billing update")])
     assert "type: web_news | source: Web search: news.example |" in block
@@ -622,7 +675,7 @@ def test_documentation_sites_and_a_site_that_refuses_readers_are_never_used(url,
 def test_the_web_search_is_told_to_avoid_documentation_and_the_skipped_sites():
     prompt = web_fill.search_prompt("IT", 5, [], 14, date(2026, 11, 27))
     assert "not documentation, reference, SDK, training or release-notes pages" in prompt
-    assert "never used: learn.microsoft.com, docs.microsoft.com, community.fabric.microsoft.com;" in prompt
+    assert "never used: learn.microsoft.com, docs.microsoft.com, community.fabric.microsoft.com." in prompt
     assert "Tech Community, Learn," not in prompt  # Learn is no longer suggested as a source
 
 
@@ -643,6 +696,349 @@ def test_skipped_sites_are_never_downloaded_and_a_redirect_to_one_is_dropped(_lo
     assert f"SKIP  {fabric}: community.fabric.microsoft.com refuses automated readers" in text
     assert ("SKIP  https://news.example/moved: led to https://learn.microsoft.com/moved, learn.microsoft.com pages "
             "are documentation") in text
+
+
+# ============================================ several sources per topic (the user's request, 17 Dec 2026)
+
+def test_the_web_search_asks_for_two_or_three_pages_per_story_and_no_longer_keeps_only_one():
+    prompt = web_fill.search_prompt("IT", 5, [], 14, date(2026, 11, 27))
+    assert "Find about 8 different news stories" in prompt  # 5 needed + 3
+    assert "find 2 or 3 pages from different sites that report that same announcement" in prompt
+    assert "Never add a page that is about a different announcement" in prompt
+    assert "always its official Microsoft page (a page on microsoft.com" in prompt and "which is required" in prompt
+    assert "Never use a page that copies another site's article (a repost), an aggregator" in prompt
+    assert "Skip a page that covers the same announcement" not in prompt
+    assert [web_fill.asked_count(n) for n in (1, 5, 9, 10)] == [5, 8, 12, 12]
+
+
+def test_two_web_pages_about_the_same_story_make_one_web_topic_with_both_sources():
+    official = page("ga", "Fabric data agents now generally available", 2, host="blog.fabric.example")
+    news = page("story", "Microsoft makes Fabric data agents generally available", 1, host="technews.example")
+    answers = [[topic([0], 80, name="Fabric billing")], [topic([0, 1], 78, name="Fabric data agents GA")]]
+    result, calls = _run(answers, [FABRIC, D365], ITEMS, web={official.url: official, news.url: news})
+    (search,) = calls.web_searches
+    assert "2 or 3 pages from different sites for each" in search["input"]
+    assert re.findall(r"title: (.*)", calls.inputs[1]) == [official.title, news.title]
+    web_topic = result.topics[1]
+    assert web_topic.source_link == official.url  # the official Microsoft page is the main one, though older
+    assert [(s["url"], s["is_primary"]) for s in web_topic.sources] == [(official.url, True), (news.url, False)]
+
+
+def test_the_main_source_is_always_the_newest_official_microsoft_page():
+    older = item(FABRIC, "ga", "Fabric billing is generally available", hours=72)
+    newer = page("report", "Fabric billing GA, as reported", 0, host="technews.example")
+    newest_official = item(D365, "ga", "Fabric billing in Dynamics 365", hours=24)
+    with patch("research_agent.llm_client.OpenAI") as client:
+        client.return_value.responses.create.side_effect = [response([topic([0, 1, 2], 85, primary=1)])]
+        (t,) = improved.rank_topics(ResearchLLM(AZURE), "IT", [older, newer, newest_official], 10)
+    assert t["source_link"] == newest_official.url and t["source_type"] == "blog"
+    assert [(s["url"], s["is_primary"]) for s in t["sources"]] == [
+        (newest_official.url, True), (newer.url, False), (older.url, False)]
+    block = improved.items_block([older, newer])
+    assert "| official: yes | published:" in block.split("[id: 1]")[0] and "| official: no | published:" in block
+    prompt = improved.SYSTEM_PROMPT_IMPROVED
+    assert "Every topic must include at least one official Microsoft item" in prompt
+
+
+def test_a_topic_with_no_official_microsoft_page_is_not_made():
+    pages = [page("a", "Fabric billing GA, as reported", 1, host="technews.example"),
+             page("b", "Fabric billing GA, explained", 1, host="othernews.example"),
+             item(FABRIC, "ga", "Fabric billing is generally available")]
+    kept, problems = improved.check_topics([topic([0, 1], 90, name="Only news sites"), topic([2, 0], 80, name="Mixed")],
+                                           pages)
+    assert [k["topic_name"] for k in kept] == ["Mixed"]
+    assert any("'Only news sites': none of its items is an official Microsoft page" in p for p in problems)
+    assert [sites.is_official(u) for u in ("https://www.microsoft.com/x", "https://techcommunity.microsoft.com/x",
+                                           "https://microsoft.com.evil.example/x", "https://notmicrosoft.com/x")] \
+        == [True, True, False, False]
+
+
+def test_the_web_search_never_writes_topics_when_no_page_is_official(_log_dir):
+    news = page("story", "Microsoft makes Fabric data agents generally available", 1, host="technews.example")
+    result, calls = _run([[topic([0], 80, name="Fabric billing")]], [FABRIC, D365], ITEMS, web={news.url: news})
+    assert len(calls.inputs) == 1  # the topic writer is never asked about the news page
+    assert [t.topic_name for t in result.topics] == ["Fabric billing"]
+    assert ("None of them is an official Microsoft page, and a topic's main source must be one; the run keeps the "
+            "blog topics.") in _log_text(result, _log_dir)
+
+
+@pytest.mark.parametrize("a, b, copy", [
+    ("Plugin for Microsoft Foundry is now generally available in the GitHub Copilot app | Microsoft Community Hub",
+     "Plugin for Microsoft Foundry is now generally available in the GitHub Copilot app", True),
+    ("What’s new in Dynamics 365 Field Service | d365.se",
+     "What's new in Dynamics 365 Field Service: Improve service performance and unlock new revenue", True),
+    ("Fabric billing update", "Fabric billing update explained", False),  # too short to call a cut title a copy
+    ("Fabric mirroring for Oracle, SAP and BigQuery explained",
+     "Use Google BigQuery data with Power BI through Microsoft Fabric Mirroring", False),
+])
+def test_a_page_with_the_same_title_is_a_copy(a, b, copy):
+    assert sites.same_title(a, b) is copy and sites.same_title(b, a) is copy
+
+
+def test_a_copy_of_the_topics_article_is_never_added_as_a_source():
+    t = {"topic_name": "Osmos", "_support": 1, "sources": [
+        {"source": "Microsoft Fabric", "title": "Define the outcome, boundaries, and validation for Project Osmos tasks",
+         "url": "https://fabric.example/osmos", "published": "2026-12-16", "is_primary": True}]}
+    copy = page("osmos", "Define the outcome, boundaries, and validation for Project Osmos tasks | Data Wire", 1,
+                host="datawire.example")
+    (out,), added, not_used = more_sources.attach([t], [copy], {0: (0, "Same title and content.")})
+    assert added == [] and out is t
+    assert not_used[0]["reason"].startswith("a copy of the topic's article 'Define the outcome")
+    assert "never a page that copies the topic's article" in more_sources.SEARCH_PROMPT
+    assert "only copies an article (a repost" in more_sources.MATCH_PROMPT
+
+
+def test_the_web_search_drops_a_copy_and_keeps_the_official_page(_log_dir):
+    copy = page("copy", "Fabric data agents now generally available | Tech Wire", 1, host="techwire.example")
+    official = page("ga", "Fabric data agents now generally available", 2)
+    answers = [[topic([0], 80, name="Fabric billing")], [topic([0], 78, name="Fabric data agents GA")]]
+    result, calls = _run(answers, [FABRIC, D365], ITEMS, web={copy.url: copy, official.url: official})
+    assert re.findall(r"title: (.*)", calls.inputs[1]) == [official.title]
+    assert result.topics[1].source_link == official.url
+    assert (f"SKIP  {copy.url}: a copy of '{official.title}' ({official.url}), the same title"
+            in _log_text(result, _log_dir))
+
+
+@pytest.mark.parametrize("case", ["a new announcement", "the same announcement", "no answer"])
+def test_a_topic_marked_as_a_repeat_gets_a_second_check(case, _log_dir):
+    answers = [[topic([0], 90, name="Fabric billing update", repeat_of="H1", note="H1 covered the GA; this is new."),
+                topic([1], 80, name="Fabric in Dynamics 365 reports")]]
+    verdict = {"a new announcement": {0: (False, "A different billing change.")},
+               "the same announcement": {0: (True, "Both report billing GA.")}, "no answer": {0: None}}[case]
+    result, calls = _run(answers, [FABRIC, D365], ITEMS, history=[BILLING_GA], repeat_checks=verdict,
+                         config=dataclasses.replace(CONFIG, topics_per_run=2))
+    (checked,) = calls.repeat_checked  # one call, only for the topic marked as a repeat
+    assert "[pair_id: 0]\nnew topic: Fabric billing update" in checked and "[pair_id: 1]" not in checked
+    assert "writer's note: H1 covered the GA; this is new." in checked
+    assert "already made: H1 | news 2026-12-04 | Data & BI | Fabric billing generally available" in checked
+    text = _log_text(result, _log_dir)
+    if case == "a new announcement":
+        assert [t.topic_name for t in result.topics] == ["Fabric billing update", "Fabric in Dynamics 365 reports"]
+        assert result.repeats == []
+        assert ("NOT A REPEAT  Fabric billing update: not the same announcement as H1 'Fabric billing generally "
+                "available'. A different billing change.") in text
+        assert "NEW    Fabric billing update: Second check: A different billing change." in text
+    else:
+        assert [t.topic_name for t in result.topics] == ["Fabric in Dynamics 365 reports"]
+        assert [x["title"] for x in result.repeats] == ["Fabric billing update"]
+        assert ("CONFIRMED  Fabric billing update" if case == "the same announcement"
+                else "NO ANSWER  Fabric billing update: the writer's decision stands") in text
+
+
+def test_the_repeat_rule_says_a_different_product_or_feature_is_never_a_repeat():
+    rules = topic_history.rules_text(15)
+    assert "A different product is never a repeat" in rules
+    assert "When your history_note says what is new, repeat_of is null." in rules
+    assert "Not the same announcement: a different product" in repeat_check.PROMPT
+
+
+MORE_OFFICIAL = page("billing-ga", "Fabric billing is now generally available", 1, host="techcommunity.example")
+MORE_NEWS = page("billing", "Microsoft changes how Fabric is billed", 2)
+MORE_OTHER = page("agents", "Fabric data agents arrive", 1, host="other.example")
+MORE_SAME_SITE = page("billing-faq", "Fabric billing questions answered", 1, host="fabric.example")
+MORE_THIRD = page("billing-3", "Fabric billing, explained", 1, host="third.example")
+MORE_OLD = page("old", "Fabric billing last year", 40, host="old.example")
+MORE_PAGES = {p.url: p for p in (MORE_OFFICIAL, MORE_NEWS, MORE_OTHER, MORE_SAME_SITE, MORE_THIRD, MORE_OLD)}
+MORE_MATCHES = [{"page_id": 0, "topic_id": 0, "reason": "The same billing announcement."},
+                {"page_id": 1, "topic_id": 0, "reason": "Reports the same change."},
+                {"page_id": 2, "topic_id": None, "reason": "A different announcement."},
+                {"page_id": 3, "topic_id": 0, "reason": "The same announcement."},
+                {"page_id": 4, "topic_id": 0, "reason": "The same announcement."}]
+
+
+def test_a_blog_topic_gets_other_pages_about_the_same_announcement_as_supporting_sources(_log_dir):
+    used = "https://news.example/used-before"
+    more = {**MORE_PAGES, used: None, f"{FABRIC.url}a": None}
+    result, calls = _run([[topic([0], 80, name="Fabric billing")]], [FABRIC, D365], ITEMS, more=more,
+                         matches=MORE_MATCHES, used_before={used}, config=dataclasses.replace(CONFIG, topics_per_run=1))
+    (search,) = calls.more_searches
+    assert search["tools"] == [{"type": "web_search"}] and search["tool_choice"] == "required"
+    assert '1. Fabric billing: main article "Fabric billing update" (fabric.example, 2026-12-08)' in search["instructions"]
+    assert "published in the last 14 days, on or after 2026-11-24" in search["instructions"]
+    # links already read from a blog or used by a topic are never opened
+    assert sorted(calls.pages_read) == sorted(p.url for p in MORE_PAGES.values())
+    (matcher_input,) = calls.matched
+    assert "[topic_id: 0] Fabric billing" in matcher_input and '"Fabric billing update" (fabric.example' in matcher_input
+    assert re.findall(r"title: (.*)", matcher_input) == [MORE_OFFICIAL.title, MORE_NEWS.title, MORE_OTHER.title,
+                                                         MORE_SAME_SITE.title, MORE_THIRD.title]  # the old page: out
+
+    (t,) = result.topics
+    assert t.source_link == f"{FABRIC.url}a" and result.status == "ok"  # the main link stays
+    assert t.sources == [
+        {"source": "Microsoft Fabric", "title": "Fabric billing update", "url": f"{FABRIC.url}a",
+         "published": "2026-12-08", "is_primary": True},
+        {"source": "Web search: techcommunity.example", "title": MORE_OFFICIAL.title, "url": MORE_OFFICIAL.url,
+         "published": "2026-12-07", "is_primary": False},
+        {"source": "Web search: news.example", "title": MORE_NEWS.title, "url": MORE_NEWS.url,
+         "published": "2026-12-06", "is_primary": False}]
+    assert calls.saved.topics[0].sources == t.sources  # saved with the topic, so these links count as used next time
+    assert result.used_web_search is False  # no topic came from the web search fill
+    text = _log_text(result, _log_dir)
+    for expected in [
+        "STEP 5  More sources: one model call with web search looks for other pages that report the same "
+        "announcements as the 1 blog topic;",
+        "It returned 8 links (2 already read from a blog or used by a topic).",
+        "1 article older than 14 days left out",
+        "5 pages go to the matcher.",
+        f"ADD   {MORE_OFFICIAL.title} | {MORE_OFFICIAL.url} -> Fabric billing: The same billing announcement.",
+        f"ADD   {MORE_NEWS.title} | {MORE_NEWS.url} -> Fabric billing: Reports the same change.",
+        f"SKIP  {MORE_SAME_SITE.title} | {MORE_SAME_SITE.url} -> Fabric billing: the topic already has a source "
+        "from fabric.example",
+        f"SKIP  {MORE_THIRD.title} | {MORE_THIRD.url} -> Fabric billing: the topic already got 2 more sources",
+        "1 page reports no topic's announcement",
+        "2 supporting sources added to 1 topic",
+        "STEP 6  Web search: not needed, the blogs gave 1 topic.",
+        f"[2] also 2026-12-07 | Web search: techcommunity.example | {MORE_OFFICIAL.title} | {MORE_OFFICIAL.url}",
+    ]:
+        assert expected in text, expected
+
+
+def test_a_page_added_as_a_source_is_never_used_again_by_the_web_search_fill(_log_dir):
+    fresh = page("fresh", "Fabric data agents now generally available", 2)
+    answers = [[topic([0], 80, name="Fabric billing")], [topic([0], 75, name="Fabric data agents")]]
+    result, calls = _run(answers, [FABRIC, D365], ITEMS, more={MORE_OFFICIAL.url: MORE_OFFICIAL},
+                         matches=[MORE_MATCHES[0]], web={MORE_OFFICIAL.url: MORE_OFFICIAL, fresh.url: fresh},
+                         config=dataclasses.replace(CONFIG, topics_per_run=2))
+    assert re.findall(r"title: (.*)", calls.inputs[1]) == [fresh.title]  # the page added as a source is not offered
+    assert [t.topic_name for t in result.topics] == ["Fabric billing", "Fabric data agents"]
+    assert [s["url"] for s in result.topics[0].sources] == [f"{FABRIC.url}a", MORE_OFFICIAL.url]
+    assert "It returned 2 links (1 already read from a blog or used by a topic)." in _log_text(result, _log_dir)
+
+
+@pytest.mark.parametrize("case", ["down", "switched off", "broken answer", "no blog topic"])
+def test_more_sources_never_fails_the_run(case, _log_dir):
+    config = dataclasses.replace(CONFIG, topics_per_run=1, more_sources=case != "switched off")
+    matches = {"broken answer": [{"page_id": 7, "topic_id": 0, "reason": "x"},
+                                 {"page_id": 0, "topic_id": None, "reason": "No."},
+                                 {"page_id": 0, "topic_id": 0, "reason": "Listed twice."},
+                                 {"page_id": 1, "topic_id": 5, "reason": "No such topic."}]}.get(case, MORE_MATCHES)
+    answer = [] if case == "no blog topic" else [topic([0], 80, name="Fabric billing")]
+    result, calls = _run([answer, []], [FABRIC, D365], ITEMS, more=MORE_PAGES, matches=matches,
+                         more_down=case == "down", config=config)
+    text = _log_text(result, _log_dir)
+    if case == "no blog topic":
+        assert calls.more_searches == [] and "STEP 5  More sources: no blog topic to look for." in text
+        return
+    (t,) = result.topics
+    assert [s["url"] for s in t.sources] == [f"{FABRIC.url}a"] and result.status == "ok"
+    if case == "down":
+        assert len(calls.more_searches) == 1 and calls.matched == []
+        assert "More sources failed: all deployments failed" in text and "The topics keep the sources they had." in text
+    elif case == "switched off":
+        assert calls.more_searches == [] and calls.pages_read == []
+        assert "STEP 5  More sources: switched off (RESEARCH_MORE_SOURCES)." in text
+        assert "(switched off now: RESEARCH_MORE_SOURCES)" in text
+    else:
+        assert len(calls.matched) == 1
+        assert "Ignored: an entry for page 7 (no such page, or listed twice)." in text
+        assert "Ignored: an entry for page 0 (no such page, or listed twice)." in text  # the first entry counts
+        assert "Ignored: page 1 is matched to topic 5, which does not exist." in text
+        assert "0 supporting sources added to 0 topics" in text
+
+
+def cite(sentence, *support):
+    """One citation entry of a fake answer: (item id, quote) pairs."""
+    return {"sentence": sentence, "support": [{"item_id": i, "quote": q} for i, q in support]}
+
+
+NEW_CAPTION = "Fabric billing is now generally available. Microsoft changes how Fabric is billed."
+NEW_BRIEF = "The Fabric billing update matters to finance teams."
+REWRITE = {"topic_id": 0, "caption": NEW_CAPTION, "short_brief": NEW_BRIEF, "citations": [
+    cite("Fabric billing is now generally available.", (1, "Fabric billing is now generally available")),
+    cite("Microsoft changes how Fabric is billed.", (2, "Microsoft changes how Fabric is billed")),
+    cite(NEW_BRIEF, (0, "Fabric billing update"))]}
+
+
+def _more_run(first_topic, rewrites):
+    return _run([[first_topic]], [FABRIC, D365], ITEMS, more={MORE_OFFICIAL.url: MORE_OFFICIAL, MORE_NEWS.url: MORE_NEWS},
+                matches=MORE_MATCHES[:2], rewrites=rewrites, config=dataclasses.replace(CONFIG, topics_per_run=1))
+
+
+def test_the_caption_and_brief_are_written_again_from_all_sources_with_a_source_for_every_sentence(_log_dir):
+    result, calls = _more_run(topic([0], 80, name="Fabric billing"), [[REWRITE]])
+    (call,) = calls.rewrites  # the answer passed the checks: no retry
+    assert "Every sentence must take at least one fact from an item and cite it" in call["instructions"]
+    assert "current caption: A caption that fits. It says why." in call["input"]
+    assert ("[id: 0] main article | source: Microsoft Fabric (fabric.example) | published: 2026-12-08\n"
+            "title: Fabric billing update") in call["input"]
+    assert (f"[id: 1] other source | source: Web search: techcommunity.example (techcommunity.example) | "
+            f"published: 2026-12-07\ntitle: {MORE_OFFICIAL.title}") in call["input"]
+    (t,) = result.topics
+    assert (t.caption, t.short_brief, t.source_link) == (NEW_CAPTION, NEW_BRIEF, f"{FABRIC.url}a")
+    assert [s["url"] for s in t.sources] == [f"{FABRIC.url}a", MORE_OFFICIAL.url, MORE_NEWS.url]
+    # each sentence names the source it is taken from (the page shows the number of that source)
+    assert [(c["part"], c["status"], [x["url"] for x in c["support"]]) for c in t.citations] == [
+        ("caption", "sourced", [MORE_OFFICIAL.url]), ("caption", "sourced", [MORE_NEWS.url]),
+        ("brief", "sourced", [f"{FABRIC.url}a"])]
+    assert calls.saved.topics[0].citations == t.citations
+    text = _log_text(result, _log_dir)
+    for expected in [
+        "The caption and brief of 1 topic are written again from all their sources (one model call).",
+        "NEW   Fabric billing: 3 of 3 sentences with a confirmed source (before: 0 of 3).",
+        f'caption: "Fabric billing is now generally available." <- [2] "{MORE_OFFICIAL.title}"',
+        'brief: "The Fabric billing update matters to finance teams." <- [1] "Fabric billing update"',
+    ]:
+        assert expected in text, expected
+
+
+@pytest.mark.parametrize("case", ["fewer sources confirmed", "no answer"])
+def test_the_first_caption_and_brief_stay_when_they_are_better(case, _log_dir):
+    caption, brief = "Fabric billing update for every team.", "Fabric billing update matters."
+    first = topic([0], 80, name="Fabric billing", caption=caption, brief=brief,
+                  citations=[cite(caption, (0, "Fabric billing update")), cite(brief, (0, "Fabric billing update"))])
+    # the new text: only 1 of its 3 sentences has a quote that is really in its source
+    worse = {**REWRITE, "citations": [cite("Fabric billing is now generally available.", (1, "words that are not there")),
+                                      REWRITE["citations"][1], cite(NEW_BRIEF, (0, "other words not there"))]}
+    result, calls = _more_run(first, [[worse], [worse]] if case == "fewer sources confirmed" else [])
+    assert len(calls.rewrites) == 2  # a broken rule gets one retry, with the rules listed
+    expected_note = ("is not in the title or summary of item 1" if case == "fewer sources confirmed"
+                     else "no entry for the topic(s): Fabric billing")
+    assert expected_note in calls.rewrites[1]["input"]
+    (t,) = result.topics
+    assert (t.caption, t.short_brief) == (caption, brief) and [c["status"] for c in t.citations] == ["sourced"] * 2
+    assert [s["url"] for s in t.sources] == [f"{FABRIC.url}a", MORE_OFFICIAL.url, MORE_NEWS.url]  # still added
+    text = _log_text(result, _log_dir)
+    if case == "no answer":
+        assert "KEPT  Fabric billing: no usable new text." in text
+    else:
+        assert "KEPT  Fabric billing: the first text has more sentences with a confirmed source (2 against 1)." in text
+
+
+def test_a_sentence_the_retry_leaves_uncited_keeps_the_first_answers_citation():
+    caption, brief = "Fabric billing update is here.", "Fabric billing update for all."
+    first = topic([0], 80, caption=caption, brief=brief,
+                  citations=[cite(caption, (0, "words that are not there")), cite(brief, (0, "Fabric billing update"))])
+    retry = topic([0], 80, caption=caption, brief=brief, citations=[cite(caption, (0, "Fabric billing update"))])
+    out, create = _rank([first], [retry])
+    assert create.call_count == 2
+    assert [(c["part"], c["status"]) for c in out[0]["citations"]] == [("caption", "sourced"), ("brief", "sourced")]
+    # never a citation of an item the retry's topic does not use
+    first = topic([0, 1], 80, caption=caption, brief=brief,
+                  citations=[cite(caption, (0, "words that are not there")),
+                             cite(brief, (1, "Fabric in Dynamics 365 reports"))])
+    out, _ = _rank([first], [retry])
+    assert [c["status"] for c in out[0]["citations"]] == ["sourced", "unconfirmed"]
+
+
+def test_the_topic_writer_must_cite_every_sentence():
+    assert "Every sentence must take at least one fact from the items and cite it" in improved.SYSTEM_PROMPT_IMPROVED
+    assert "in your own words) has an empty support" not in improved.SYSTEM_PROMPT_IMPROVED
+
+
+def test_a_topic_never_gets_more_than_five_sources_and_its_input_is_left_as_it_was():
+    t = {"topic_name": "T", "_support": 4,
+         "sources": [{"source": "s", "title": "x", "url": f"https://s{i}.example/x", "published": None,
+                      "is_primary": i == 0} for i in range(4)]}
+    pages = [page("a", "A", 1, host="a.example"), page("b", "B", 1, host="b.example")]
+    (out,), added, not_used = more_sources.attach([t], pages, {0: (0, "Same."), 1: (0, "Same.")})
+    assert len(out["sources"]) == improved.MAX_ITEMS_PER_TOPIC and out["_support"] == 5
+    assert [x["url"] for x in added] == [pages[0].url]
+    assert not_used == [{"topic": "T", "title": "B", "url": pages[1].url, "reason": "the topic already has 5 sources"}]
+    assert len(t["sources"]) == 4 and t["_support"] == 4  # a new dict; the input is unchanged
+    assert more_sources.wanted([out]) == [] and more_sources.wanted([t]) == [t]
+    untouched = {"topic_name": "U", "sources": []}
+    (same,), _, _ = more_sources.attach([untouched], pages, {})
+    assert same is untouched
 
 
 # ===================================================================================== the run's process log
@@ -670,8 +1066,8 @@ def test_a_run_writes_every_step_to_its_own_process_log(_log_dir):
         "read  Microsoft Fabric (https://fabric.example/blog/): 2 articles, newest 2026-12-08",
         "read  Whole D365 (https://d365.example/blog/): 1 article",
         "only articles from the last 14 days count; when the blogs give too few topics, a web search looks for the rest",
-        "no topic repeats one made for IT in the last 30 days; then the scope judge checks every topic; equal scores "
-        "are kept.",
+        "no topic repeats one made for IT in the last 15 days (the newest 30); then the scope judge checks every "
+        "topic; equal scores are kept.",
         "3 articles fetched",
         "3 different articles (0 repeats removed).",
         "3 articles are from the last 14 days.",
@@ -682,11 +1078,11 @@ def test_a_run_writes_every_step_to_its_own_process_log(_log_dir):
         "STEP 3  Topics: one model call writes up to 13 topics (10 + 3 spare",
         "Instructions to the model (the same for every call of this run; shown once)",
         "Marketing rules (from Dynatech's Marketing team)",
-        "Topics already made: the model sees 0 topics made for IT in the last 30 days (0 added by hand) and must not "
+        "Topics already made: the model sees 0 topics made for IT in the last 15 days (0 added by hand) and must not "
         "make any of them again.",
         "Topics already made (rule: never make the same topic twice)",
         "Input to the model:",
-        "<history> Topics already made for this industry in the last 30 days",
+        "<history> Topics already made for this industry in the last 15 days",
         "title: Fabric billing update",
         "Model call 1",
         "Its raw answer (the submit_topics call, 2 topics)",
@@ -696,11 +1092,15 @@ def test_a_run_writes_every_step_to_its_own_process_log(_log_dir):
         "Judge input: 2 LinkedIn topics (each built from articles)",
         "#0 OUT        Microsoft earnings call",
         "1 in scope, 1 left out",
-        "STEP 5  Web search: the blogs gave 1 topic, 9 short of 10.",
+        "STEP 5  More sources: one model call with web search looks for other pages that report the same "
+        "announcements as the 1 blog topic;",
+        "No new page to check; the topics keep their sources.",
+        "0 supporting sources added to 0 topics",
+        "STEP 6  Web search: the blogs gave 1 topic, 9 short of 10.",
         "Search instructions to the model:",
         "It returned 0 links (0 already read from a blog or used by a topic).",
         "No usable page was found; the run keeps the blog topics.",
-        "STEP 6  Final topics: the top 10 by score (equal scores are all kept; on equal scores blog topics come "
+        "STEP 7  Final topics: the top 10 by score (equal scores are all kept; on equal scores blog topics come "
         "first, then more sources)",
         "#1  score 80 | Data & BI | Fabric in Dynamics 365 reports",
         "main 2026-12-08 | Whole D365 | Fabric in Dynamics 365 reports | https://d365.example/blog/b",
@@ -723,8 +1123,8 @@ def test_a_run_logs_a_broken_answer_and_its_retry(_log_dir):
         "Asking once more with these listed.",
         "Model call 2 (retry, with the broken rules listed at the end of the input)",
         "The answer passed the code checks: 2 usable topics.",
-        "STEP 5  Web search: the blogs gave 2 topics, 8 short of 10.",
-        "STEP 6  Final topics: the top 10 by score",
+        "STEP 6  Web search: the blogs gave 2 topics, 8 short of 10.",
+        "STEP 7  Final topics: the top 10 by score",
         "#1  score 80 | Data & BI | A",
         "#2  score 70 | Data & BI | B",
     ]:
@@ -993,6 +1393,8 @@ def test_a_traced_run_is_one_trace_with_every_step_and_model_call(langsmith_on, 
         ("Choose articles", "Research Agent run"),
         ("Write topics", "Research Agent run"), ("model call", "Write topics"),
         ("Scope judge", "Research Agent run"), ("model call", "Scope judge"),
+        ("More sources", "Research Agent run"),
+        ("Search the web (more sources)", "More sources"), ("model call", "Search the web (more sources)"),
         ("Web search", "Research Agent run"),
         ("Search the web", "Web search"), ("model call", "Search the web"),
         ("Read web pages", "Web search"),
@@ -1119,8 +1521,8 @@ def test_the_model_gets_the_recent_topics_and_the_topic_keeps_its_first_article_
     sent = create.call_args.kwargs
     assert "Never make a topic about an announcement a <history> topic already covers" in sent["instructions"]
     assert "<history> Topics already made for this industry in the last 30 days" in sent["input"]
-    assert ('H1 | news 2026-12-01 | Data & BI | Fabric billing in preview | articles: '
-            '"Fabric billing enters preview"') in sent["input"]
+    assert ('H1 | news 2026-12-01 | Data & BI | Fabric billing in preview | summary: A new billing model. | '
+            'articles: "Fabric billing enters preview"') in sent["input"]
     assert "major" not in sent["input"] and "major" not in sent["instructions"].lower()
     assert (t["_repeat_of"], t["_history_note"]) == (None, "H1 covered the preview; this is general availability.")
     assert t["_first_published"] == date(2026, 12, 5)  # the earliest article: when the news came out
@@ -1193,17 +1595,17 @@ def test_a_topic_saved_before_its_sources_were_stored_takes_the_fetch_logs_date_
     bare = _saved("Bare topic", made, "https://f.example/b")
     assert (bare["news_date"], bare["titles"]) == (None, [])
     (e,) = topic_history.numbered([bare])
-    assert topic_history.line(e) == "H1 | made 2026-12-05 | Bare topic | brief: A brief."
+    assert topic_history.line(e) == "H1 | made 2026-12-05 | Bare topic | summary: A brief."
 
 
-def test_a_topic_added_by_hand_counts_and_is_listed_with_its_brief():
+def test_a_topic_added_by_hand_counts_and_is_listed_with_its_summary():
     link = "https://dynatech.example/webinar"
     own = _saved("Our Copilot Studio webinar", datetime(2026, 12, 6, tzinfo=timezone.utc), link,
                  [{"source": "Added by hand", "title": link, "url": link, "published": None}],  # its link, no title
                  pillar=None, own=True, brief="Join  our\nwebinar on agents.")
     (e,) = topic_history.numbered([own])
     assert topic_history.line(e) == ("H1 | made 2026-12-06 | added by hand | Our Copilot Studio webinar | "
-                                     "brief: Join our webinar on agents.")
+                                     "summary: Join our webinar on agents.")
 
 
 def test_a_topic_made_twice_is_listed_once_newest_first_and_each_gets_an_id():
@@ -1217,6 +1619,52 @@ def test_a_topic_made_twice_is_listed_once_newest_first_and_each_gets_an_id():
     with patch.object(topic_history, "MAX_HISTORY_TOPICS", 2):
         assert [e["id"] for e in topic_history.numbered(entries)] == ["H1", "H2"]
     assert topic_history.history_block([], 30).splitlines()[1] == "(none)"
+
+
+def test_marketings_rule_the_last_15_days_and_the_newest_30_topics_at_most(monkeypatch):
+    """Marketing's rule of 17 Dec 2026: the model sees the topics of the last 15 days, the newest 30 at most."""
+    from research_agent.config import load_config
+
+    for key in ("RESEARCH_TOPIC_HISTORY_DAYS", "RESEARCH_TOPIC_HISTORY_MAX"):
+        monkeypatch.delenv(key, raising=False)
+    assert (CONFIG.topic_history_days, CONFIG.topic_history_max) == (15, 30)
+    assert (load_config().topic_history_days, load_config().topic_history_max) == (15, 30)
+    monkeypatch.setenv("RESEARCH_TOPIC_HISTORY_DAYS", "20")
+    monkeypatch.setenv("RESEARCH_TOPIC_HISTORY_MAX", "40")
+    assert (load_config().topic_history_days, load_config().topic_history_max) == (20, 40)
+    assert topic_history.MAX_HISTORY_TOPICS == 30
+
+
+def test_only_the_newest_earlier_topics_are_listed_and_this_runs_topics_never_count_towards_the_limit():
+    earlier = [_saved(f"Earlier topic {i}", NOW - timedelta(hours=i), f"https://f.example/{i}") for i in range(40)]
+    listed = topic_history.numbered(earlier)
+    assert len(listed) == 30 and listed[0]["topic_name"] == "Earlier topic 0" and listed[-1]["id"] == "H30"
+    assert [e["topic_name"] for e in topic_history.numbered(earlier, 2)] == ["Earlier topic 0", "Earlier topic 1"]
+    this_run = [topic_history.run_entry({"topic_name": f"Run topic {i}", "source_link": f"https://r.example/{i}"},
+                                        NOW.date()) for i in range(3)]
+    listed = topic_history.numbered(this_run + earlier, 2)
+    assert [e["topic_name"] for e in listed] == ["Run topic 0", "Run topic 1", "Run topic 2",
+                                                 "Earlier topic 0", "Earlier topic 1"]
+
+
+def test_every_history_line_carries_the_topics_summary():
+    e = _saved("Fabric data agents", NOW, "https://f.example/a",
+               [{"title": "Data agents are generally available", "url": "https://f.example/a", "published": "2026-12-07"}],
+               brief="Data  agents answer\nquestions over OneLake data.")
+    (e,) = topic_history.numbered([e])
+    assert topic_history.line(e) == ('H1 | news 2026-12-07 | Data & BI | Fabric data agents | summary: Data agents '
+                                     'answer questions over OneLake data. | articles: "Data agents are generally '
+                                     'available"')
+    assert "its name, its summary, and its articles' titles" in topic_history.rules_text(15)
+
+
+def test_a_run_shows_the_model_only_the_newest_earlier_topics(_log_dir):
+    history = [_saved("Newest topic", NOW - timedelta(days=1), "https://f.example/new"),
+               _saved("Older topic", NOW - timedelta(days=2), "https://f.example/old")]
+    _, calls = _run([[topic([1], 80, name="Fabric in Dynamics 365 reports")]], [FABRIC, D365], ITEMS,
+                    history=history, config=dataclasses.replace(CONFIG, topics_per_run=1, topic_history_max=1))
+    assert "H1 | made " in calls.inputs[0] and "Newest topic" in calls.inputs[0]
+    assert "Older topic" not in calls.inputs[0]
 
 
 def test_repeat_of_must_be_an_id_from_the_history_list():
@@ -1258,23 +1706,23 @@ def test_a_run_leaves_out_a_repeat_and_the_web_search_never_brings_back_a_topic_
         "title": "Fabric billing update", "url": f"{FABRIC.url}a",
         "reason": "Same announcement as 'Fabric billing generally available' (news from 2026-12-04, made on "
                   "2026-12-05). A recap of H1."}]
-    history_line = ('| news 2026-12-04 | Data & BI | Fabric billing generally available | articles: '
-                    '"Fabric billing is generally available"')
+    history_line = ('| news 2026-12-04 | Data & BI | Fabric billing generally available | summary: A brief. | '
+                    'articles: "Fabric billing is generally available"')
     assert f"H1 {history_line}" in calls.inputs[0]
     # The web step: this run's blog topic joins the list (first, as the newest), and the search is told every name.
-    assert ('H1 | news 2026-12-08 | this run | Data & BI | Fabric in Dynamics 365 reports | articles: '
-            '"Fabric in Dynamics 365 reports"') in calls.inputs[1]
+    assert ('H1 | news 2026-12-08 | this run | Data & BI | Fabric in Dynamics 365 reports | summary: Why a company '
+            'audience would care. | articles: "Fabric in Dynamics 365 reports"') in calls.inputs[1]
     assert f"H2 {history_line}" in calls.inputs[1]
     assert ("  - Fabric in Dynamics 365 reports\n  - Fabric billing generally available"
             in calls.web_searches[0]["instructions"])
     text = _log_text(result, _log_dir)
     for expected in [
-        "Topics already made: the model sees 1 topic made for IT in the last 30 days (0 added by hand)",
+        "Topics already made: the model sees 1 topic made for IT in the last 15 days (0 added by hand)",
         "Topics already made: 1 new topic, 1 repeat left out.",
         "REPEAT Fabric billing update: Same announcement as 'Fabric billing generally available'",
         "NEW    Fabric in Dynamics 365 reports: Nothing similar in the history.",
         "The web topics must not repeat 2 topics: this run's 1 blog topic and 1 earlier topic made for IT in the "
-        "last 30 days.",
+        "last 15 days.",
     ]:
         assert expected in text, expected
 

@@ -17,7 +17,7 @@ from app.db.models import SourceItem as SourceItemRow
 from app.db.models import Topic as TopicRow
 from app.db.session import get_session
 
-from . import file_output, topic_history
+from . import dates, file_output, topic_history
 from .config import ResearchConfig
 from .models import Candidate, ResearchRunResult, SkippedSource, Topic
 
@@ -250,14 +250,15 @@ def save_run(config: ResearchConfig, result: ResearchRunResult) -> None:
 
 
 def recent_topic_history(industry: str, days: int, limit: int = 500) -> list[dict]:
-    """Every topic made for this industry in the last `days` days, newest first, as topic_history entries (not numbered
-    yet): by every run and refresh (also the runs of the earlier, removed version), and the topics added by hand. A
+    """Every topic made for this industry in the last `days` days (counted back in whole IST days from today, like the
+    article age limit), newest first, as topic_history entries (not numbered yet, so not cut to the newest
+    `topic_history_max` yet): by every run and refresh (also the runs of the earlier, removed version), and the topics added by hand. A
     topic whose post was deleted or rejected stays: the app never deletes a topic. The model is shown them so it never
     makes one again and can tell a new update from one already known.
 
     The day a topic's news came out is the earliest publish date stored with its sources. A topic saved before its
     sources were stored gets the fetch log's date and title of its main link instead."""
-    since = datetime.now(tz=timezone.utc) - timedelta(days=days)
+    since = dates.window_start(dates.ist_day(datetime.now(tz=timezone.utc)), days)
     with get_session() as session:
         industry_row = session.query(Industry).filter_by(name=industry).one_or_none()
         if industry_row is None:

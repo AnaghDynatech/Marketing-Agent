@@ -40,12 +40,17 @@ class ResearchConfig:
     # Marketing team's rule: when the blog sources give fewer topics than asked for, a web search looks for the
     # missing ones.
     web_fill: bool = True
+    # The user's request (17 Dec 2026): after the blog topics are chosen, a web search looks for other pages that
+    # report the same announcements and adds them to the topics as supporting sources (more_sources.py).
+    more_sources: bool = True
     # Only articles from the last `max_article_age_days` days are read (blog articles and web pages), counted back in
     # whole days (IST) from the day of the run; older articles, and articles with no date, are not read at all.
     max_article_age_days: int = 14
-    # The model sees the topics made in the last `topic_history_days` days (topic_history.py) and must never make one
-    # of them again. Longer than the article age limit, since a fresh recap of older news can still pass that limit.
-    topic_history_days: int = 30
+    # Marketing's rule (17 Dec 2026): the model sees the topics made in the last `topic_history_days` days (counted
+    # back in whole IST days from the day of the run, like the article age limit), at most `topic_history_max` of them,
+    # newest first, each with its summary (topic_history.py), and must never make one of them again.
+    topic_history_days: int = 15
+    topic_history_max: int = 30
 
 
 def load_config() -> ResearchConfig:
@@ -65,6 +70,8 @@ def load_config() -> ResearchConfig:
         transcript_excerpt_chars=int(os.getenv("RESEARCH_TRANSCRIPT_EXCERPT_CHARS", "1500")),
         azure=azure,
         web_fill=os.getenv("RESEARCH_WEB_FILL", "1").strip().lower() not in ("0", "false", "no", "off"),
+        more_sources=os.getenv("RESEARCH_MORE_SOURCES", "1").strip().lower() not in ("0", "false", "no", "off"),
         max_article_age_days=int(os.getenv("RESEARCH_MAX_ARTICLE_AGE_DAYS", "14")),
-        topic_history_days=int(os.getenv("RESEARCH_TOPIC_HISTORY_DAYS", "30")),
+        topic_history_days=int(os.getenv("RESEARCH_TOPIC_HISTORY_DAYS", "15")),
+        topic_history_max=int(os.getenv("RESEARCH_TOPIC_HISTORY_MAX", "30")),
     )

@@ -7,9 +7,14 @@ Marketing team's rules:
   is left out too, since its age can't be checked (this also drops the menu links read from pages without a feed).
 - All the articles about the same announcement make one topic, inside Marketing's pillars and exclusions
   (improved.py).
-- A topic is never made twice: the model sees the topics of the last 30 days (topic_history.py).
+- A topic is never made twice: the model sees the topics of the last 15 days, the newest 30 at most, each with its
+  summary (topic_history.py).
 - The scope judge checks every topic against Dynatech's scope (scope_judge/judge.py).
-- When the blogs give fewer topics than asked for, a web search looks for the missing ones (web_fill.py).
+- More sources (the user's request): a web search looks for other pages that report the same announcements as the
+  blog topics, and a model call checks which topic each page reports; matching pages become supporting sources
+  (more_sources.py).
+- When the blogs give fewer topics than asked for, a web search looks for the missing ones, with 2 or 3 pages per
+  story so a web topic has several sources too (web_fill.py).
 
 Mirrors the architecture: only one run per industry per IST day is allowed to actually research (others reuse the
 Topic cache); a failed run falls back to the last good cached topics with a warning.
@@ -33,7 +38,8 @@ from sqlalchemy import text
 from app import notifier
 from app.db.session import engine
 
-from . import cache, citations, dates, file_output, improved, ls_tracing, topic_history, trace, web_fill
+from . import (cache, citations, dates, file_output, improved, ls_tracing, more_sources, repeat_check, sites,
+               topic_history, trace, web_fill)
 from .config import BACKEND_DIR, ResearchConfig
 from .fetchers import fetch_blog_candidates
 from .fetchers._http import FetchError
@@ -344,10 +350,12 @@ def _research(config: ResearchConfig, industry: str, refresh: bool, requested_co
     trace.log("Rules: topics are made from the blog sources (YouTube and eBook sources are never used); only articles "
               "from the last %d days count; when the blogs give too few topics, a web search looks for the rest%s. "
               "All the articles about the same announcement make one topic, Marketing's pillars and exclusions; no "
-              "topic repeats one made for %s in the last %d days; then the scope judge checks every topic; equal "
-              "scores are kept.",
+              "topic repeats one made for %s in the last %d days (the newest %d); then the scope judge checks every "
+              "topic; equal scores are kept. Another web search adds other pages that report the same announcements "
+              "to the blog topics as supporting sources%s.",
               age_days, "" if config.web_fill else " (switched off now: RESEARCH_WEB_FILL)", industry,
-              config.topic_history_days)
+              config.topic_history_days, config.topic_history_max,
+              "" if config.more_sources else " (switched off now: RESEARCH_MORE_SOURCES)")
 
     if not refresh:
         cached = cache.load_cached_run(config, industry, ist_date, topics_per_run=requested_count)
@@ -454,20 +462,20 @@ def _research(config: ResearchConfig, industry: str, refresh: bool, requested_co
             return _failed_result(config, industry, ist_date, f"LLM ranking failed: {exc}", len(candidates), skipped,
                                   topics_per_run=requested_count)
 
-        web_step = 5
+        more_step, web_step = 5, 6
         asked = requested_count + improved.JUDGE_SPARE_TOPICS  # spares replace the topics the scope judge leaves out
         ranked: list[dict] = []
         empty_reason = f"No article from the last {age_days} days was left to make topics from."
         # The topics already made for this industry (topic_history.py), so the model never makes one again.
         saved_history = cache.recent_topic_history(industry, config.topic_history_days)
-        history = topic_history.numbered(saved_history)
+        history = topic_history.numbered(saved_history, config.topic_history_max)
         repeats: list[dict] = []
         trace.log("")
         if candidates:
             trace.log("STEP 3  Topics: one model call writes up to %d topics (%d + %d spare, so topics the scope "
                       "judge leaves out can be replaced); the code checks the answer, and the model gets one retry if "
                       "it broke a rule.", asked, requested_count, improved.JUDGE_SPARE_TOPICS)
-            _trace_history(saved_history, history, industry, config.topic_history_days)
+            _trace_history(saved_history, history, industry, config.topic_history_days, config.topic_history_max)
             step = time.monotonic()
             try:
                 with ls_tracing.step("Write topics", "chain", articles=len(candidates), topics_asked=asked) as span:
@@ -480,7 +488,7 @@ def _research(config: ResearchConfig, industry: str, refresh: bool, requested_co
             trace.log("  %s from the model [%s]", _plural(len(ranked), "usable topic", "usable topics"), _secs(step))
             empty_reason = "LLM returned no valid topics."
             if ranked:
-                ranked, repeats = _drop_repeats(ranked, history)
+                ranked, repeats = _drop_repeats(llm, ranked, history)
                 if not ranked:
                     empty_reason = "Every topic the model wrote repeats a topic already made."
         else:
@@ -510,9 +518,13 @@ def _research(config: ResearchConfig, industry: str, refresh: bool, requested_co
         chosen = improved.select_top(ranked, requested_count)  # top N by score; equal scores are all kept
         spare = [t for t in ranked if t not in chosen]
 
+        # The user's request: other pages that report the same announcements become supporting sources.
+        chosen, added_links = _more_sources(config, llm, industry, chosen, candidates, {c.url for c in unique},
+                                            previously_used, cutoff, more_step)
+
         # Marketing team's suggestion: when the blogs are short, a web search looks for the missing topics.
-        web = _web_fill(config, llm, industry, requested_count, chosen, {c.url for c in unique}, previously_used,
-                        cutoff, web_step, saved_history)
+        web = _web_fill(config, llm, industry, requested_count, chosen, {c.url for c in unique} | added_links,
+                        previously_used, cutoff, web_step, saved_history)
         found = chosen + web.topics
         # Highest score first; equal scores: blog topics before web topics, then more sources first.
         found.sort(key=lambda t: (-t["score"], t["source_type"] == "web_news", -t.get("_support", 1),
@@ -569,6 +581,142 @@ def _research(config: ResearchConfig, industry: str, refresh: bool, requested_co
         trace.log("  Saved to the database (research_runs and topics)%s.",
                   f" and to {_project_path(out)}" if out else "")
         return result
+
+
+def _more_sources(
+    config: ResearchConfig,
+    llm: ResearchLLM,
+    industry: str,
+    chosen: list[dict],
+    articles: list[Candidate],
+    seen_urls: set[str],
+    used_links: set[str],
+    cutoff: datetime,
+    step_no: int,
+) -> tuple[list[dict], set[str]]:
+    """The user's request (more_sources.py): a web search looks for other pages that report the same announcements as
+    the blog topics; the pages a model call matches to a topic are added to it as supporting sources, and the topic's
+    caption and brief are written again from all its sources (`articles`: the blog articles the topics were made
+    from). Returns the topics (in the same order) and the links added. Never fails the run: a problem is logged and
+    the topics keep the sources they had."""
+    trace.log("")
+    if not chosen:
+        trace.log("STEP %d  More sources: no blog topic to look for.", step_no)
+        return chosen, set()
+    if not config.more_sources:
+        trace.log("STEP %d  More sources: switched off (RESEARCH_MORE_SOURCES).", step_no)
+        return chosen, set()
+    topics = more_sources.wanted(chosen)
+    if not topics:
+        trace.log("STEP %d  More sources: every blog topic already has %d sources.", step_no,
+                  improved.MAX_ITEMS_PER_TOPIC)
+        return chosen, set()
+    trace.log("STEP %d  More sources: one model call with web search looks for other pages that report the same "
+              "announcements as the %s; the code reads each page, and one more model call says which topic's "
+              "announcement each page reports. A matching page is added to its topic as a supporting source (the "
+              "main link stays), and a last model call writes the caption and brief of those topics again from all "
+              "their sources, with a source for every sentence.", step_no,
+              _plural(len(topics), "blog topic", "blog topics"))
+    step = time.monotonic()
+    with ls_tracing.step("More sources", "chain", topics=[t["topic_name"] for t in topics]) as span:
+        try:
+            updated, added = _more_sources_steps(config, llm, industry, topics, articles, seen_urls, used_links,
+                                                 cutoff)
+        except Exception as exc:  # noqa: BLE001 - an optional step: the run never loses its topics over it
+            logger.warning("More sources failed: %s", exc)
+            trace.log("  More sources failed: %s. The topics keep the sources they had.", exc)
+            span.end(error=str(exc))
+            return chosen, set()
+        span.end(sources_added=added)
+    by_id = {id(old): new for old, new in zip(topics, updated)}
+    chosen = [by_id.get(id(t), t) for t in chosen]
+    trace.log("  %s added to %s [%s]", _plural(len(added), "supporting source", "supporting sources"),
+              _plural(len({x["topic"] for x in added}), "topic", "topics"), _secs(step))
+    return chosen, {x["url"] for x in added}
+
+
+def _more_sources_steps(
+    config: ResearchConfig,
+    llm: ResearchLLM,
+    industry: str,
+    topics: list[dict],
+    articles: list[Candidate],
+    seen_urls: set[str],
+    used_links: set[str],
+    cutoff: datetime,
+) -> tuple[list[dict], list[dict]]:
+    """The search, the page reads, the matcher and the rewrite (see _more_sources). Returns (the topics, the sources
+    added)."""
+    age_days = config.max_article_age_days
+    with ls_tracing.step("Search the web (more sources)", "tool", topics=len(topics)) as span:
+        found = more_sources.search(llm, industry, topics, age_days, cutoff.date())
+        span.end(links=[{"title": title, "url": url} for title, url in found])
+    own = {s["url"] for t in topics for s in t.get("sources") or []}
+    known = seen_urls | used_links | own
+    new = [(title, url) for title, url in found if url not in known]
+    trace.log("  It returned %s (%d already read from a blog or used by a topic).", _plural(len(found), "link", "links"),
+              len(found) - len(new))
+    if not new:
+        trace.log("  No new page to check; the topics keep their sources.")
+        return topics, []
+    with ls_tracing.step("Read web pages (more sources)", "tool", links=[url for _, url in new]) as span:
+        read = web_fill.read_pages(new)
+        # After redirects a page may turn out to be one already known: check again, and keep each page once.
+        pages = list({p.url: p for p in read if p.url not in known}.values())
+        pages = _recent_only(pages, cutoff, age_days)
+        excluded: list[dict] = []
+        if pages:
+            pages, excluded = improved.filter_items(pages)
+            for x in excluded:
+                trace.log("    OUT  %s (%s): %s", x["title"], x["source"], x["reason"])
+        span.end(pages_read=[_article(c) for c in read], kept=[_article(c) for c in pages],
+                 left_out_by_marketing_rules=excluded)
+    trace.log("  %s to the matcher.", _plural(len(pages), "page goes", "pages go"))
+    if not pages:
+        trace.log("  No usable page was found; the topics keep their sources.")
+        return topics, []
+    with ls_tracing.step("Match pages to topics", "chain", topics=[t["topic_name"] for t in topics],
+                         pages=[p.title for p in pages]) as span:
+        matches = more_sources.match(llm, topics, pages)
+        span.end(matches=[{"page": pages[p].title, "topic": topics[t]["topic_name"], "reason": r}
+                          for p, (t, r) in sorted(matches.items())])
+    updated, added, not_used = more_sources.attach(topics, pages, matches)
+    for x in added:
+        trace.log("    ADD   %s | %s -> %s: %s", x["title"], x["url"], x["topic"], x["reason"])
+    for x in not_used:
+        trace.log("    SKIP  %s | %s -> %s: %s", x["title"], x["url"], x["topic"], x["reason"])
+    unmatched = len(pages) - len(matches)
+    if unmatched:
+        trace.log("    %s no topic's announcement (see the matcher's answer above).",
+                  _plural(unmatched, "page reports", "pages report"))
+    return _rewrite_with_all_sources(llm, topics, updated, articles + pages), added
+
+
+def _rewrite_with_all_sources(llm: ResearchLLM, before: list[dict], topics: list[dict],
+                              articles: list[Candidate]) -> list[dict]:
+    """The caption and brief of every topic that got a source, written again from all its sources
+    (more_sources.rewrite). A problem is logged and the topics keep their first text (and their new sources)."""
+    by_url = {c.url: c for c in articles}
+    changed = [i for i, (old, new) in enumerate(zip(before, topics))
+               if old is not new and all(s["url"] in by_url for s in new["sources"])]
+    if not changed:
+        return topics
+    trace.log("  The caption and brief of %s are written again from all their sources (one model call).",
+              _plural(len(changed), "topic", "topics"))
+    try:
+        with ls_tracing.step("Rewrite with all sources", "chain",
+                             topics=[topics[i]["topic_name"] for i in changed]) as span:
+            done = more_sources.rewrite(llm, [topics[i] for i in changed],
+                                        [[by_url[s["url"]] for s in topics[i]["sources"]] for i in changed])
+            span.end(topics=[{"topic": t["topic_name"], "caption": t["caption"], "short_brief": t["short_brief"]}
+                             for t in done])
+    except LLMRankingError as exc:
+        trace.log("  The rewrite failed: %s. The topics keep their first caption and brief.", exc)
+        return topics
+    out = list(topics)
+    for i, t in zip(changed, done):
+        out[i] = t
+    return out
 
 
 @dataclass
@@ -644,7 +792,8 @@ def _web_fill_steps(
     # The topics already made, with the ones this run chose from the blogs first (the newest), so neither the search
     # nor the topic writer brings the same announcement back.
     today = dates.ist_day(_now())
-    history = topic_history.numbered([topic_history.run_entry(t, today) for t in chosen] + list(saved_history))
+    history = topic_history.numbered([topic_history.run_entry(t, today) for t in chosen] + list(saved_history),
+                                     config.topic_history_max)
     this_run = sum(1 for e in history if e.get("this_run"))
     trace.log("  The web topics must not repeat %s: this run's %s and %s made for %s in the last %d days.",
               _plural(len(history), "topic", "topics"), _plural(this_run, "blog topic", "blog topics"),
@@ -670,11 +819,16 @@ def _web_fill_steps(
             pages, fill.excluded = improved.filter_items(pages)
             for x in fill.excluded:
                 trace.log("    OUT  %s (%s): %s", x["title"], x["source"], x["reason"])
+            pages = _drop_copies(pages)
         span.end(pages_read=[_article(c) for c in read], unreadable=len(new) - len(read),
                  kept=[_article(c) for c in pages], left_out_by_marketing_rules=fill.excluded)
     trace.log("  %s to the model.", _plural(len(pages), "page goes", "pages go"))
     if not pages:
         trace.log("  No usable page was found; the run keeps the blog topics.")
+        return fill
+    if not any(sites.is_official(p.url) for p in pages):
+        trace.log("  None of them is an official Microsoft page, and a topic's main source must be one; the run keeps "
+                  "the blog topics.")
         return fill
     fill.candidates = pages
     try:
@@ -683,7 +837,7 @@ def _web_fill_steps(
             ranked = improved.rank_topics(llm, industry, pages, asked, history, config.topic_history_days)
             span.end(topics=_topic_summary(ranked))
         if ranked:
-            ranked, fill.repeats = _drop_repeats(ranked, history)
+            ranked, fill.repeats = _drop_repeats(llm, ranked, history)
         if ranked:
             trace.log("  The scope judge checks the %s.", _plural(len(ranked), "web topic", "web topics"))
             with ls_tracing.step("Scope judge (web topics)", "chain",
@@ -700,7 +854,20 @@ def _web_fill_steps(
     return fill
 
 
-def _trace_history(saved: list[dict], history: list[dict], industry: str, days: int) -> None:
+def _drop_copies(pages: list[Candidate]) -> list[Candidate]:
+    """Leaves out a page with the same title as another (sites.py: a repost adds no fact), keeping the official
+    Microsoft one, else the one the search found first. The pages keep their order."""
+    kept: list[Candidate] = []
+    for p in sorted(pages, key=lambda p: not sites.is_official(p.url)):  # stable: official pages first
+        original = next((k for k in kept if sites.same_title(p.title, k.title)), None)
+        if original:
+            trace.log("    SKIP  %s: a copy of '%s' (%s), the same title", p.url, original.title, original.url)
+        else:
+            kept.append(p)
+    return [p for p in pages if p in kept]
+
+
+def _trace_history(saved: list[dict], history: list[dict], industry: str, days: int, limit: int) -> None:
     """Logs what the model is told about the topics already made (the list itself is in the model's input)."""
     by_hand = sum(1 for e in history if e.get("own_topic"))
     undated = sum(1 for e in history if not e.get("news_date"))
@@ -710,16 +877,20 @@ def _trace_history(saved: list[dict], history: list[dict], industry: str, days: 
     if len(saved) > len(history):
         trace.log("  %s of the last %d days not listed again: the same name or main link as a newer one%s.",
                   _plural(len(saved) - len(history), "topic", "topics"), days,
-                  f", or beyond the {topic_history.MAX_HISTORY_TOPICS} newest" if len(history)
-                  >= topic_history.MAX_HISTORY_TOPICS else "")
+                  f", or beyond the {limit} newest" if len(history) >= limit else "")
     if undated:
         trace.log("  %s no known news date (shown with the day it was made instead).",
                   _plural(undated, "topic has", "topics have"))
 
 
-def _drop_repeats(topics: list[dict], history: list[dict]) -> tuple[list[dict], list[dict]]:
-    """Leaves out every topic the model marked as covered by a topic already made, and logs what the model said
-    about each topic. Returns (new topics, topics left out)."""
+def _drop_repeats(llm: ResearchLLM, topics: list[dict], history: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Leaves out every topic the model marked as covered by a topic already made and a second check agrees is the
+    same announcement (repeat_check.py), and logs what the model said about each topic. Returns (new topics, topics
+    left out)."""
+    marked = [t["topic_name"] for t in topics if t.get("_repeat_of")]
+    if marked:
+        with ls_tracing.step("Repeat check", "chain", marked=marked):
+            topics = repeat_check.check(llm, topics, history)
     kept, repeats = topic_history.split_repeats(topics, history)
     trace.log("  Topics already made: %s, %s left out.", _plural(len(kept), "new topic", "new topics"),
               _plural(len(repeats), "repeat", "repeats"))
