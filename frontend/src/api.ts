@@ -366,13 +366,44 @@ export interface VersionSentBack {
 
 export interface ImageLayer {
   id: string;
-  type: "text" | "logo" | "asset";
+  type: "text" | "logo" | "asset" | "panel" | "shape";
   x: number;
   y: number;
   width: number;
   height: number;
   text?: string | null;
   asset_link?: string | null;
+  /** "panel" and "shape": which corners are rounded ("tl", "tr", "br", "bl"). */
+  corners?: string[] | null;
+  /** A styled text layer's style (server: visual_agent/styled_text.py). "intro", "heading", "bullets", "body" and
+   * "cta" are only on images made on 18 Dec 2026 with the full one-pager page. */
+  style?:
+    | "title"
+    | "sub"
+    | "points"
+    | "button"
+    | "note"
+    | "label"
+    | "intro"
+    | "heading"
+    | "bullets"
+    | "body"
+    | "cta"
+    | null;
+  /** A styled text layer's size, as a share of the image height. */
+  size?: number | null;
+  /** A text or shape colour, such as "#263367" - set by the server, never chosen in the UI. */
+  color?: string | null;
+  /** A text's second colour (the headline's first part, the key points' markers) - set by the server. */
+  accent?: string | null;
+  /** A panel's or shape's corner radius, as a share of the image's shorter side. */
+  radius?: number | null;
+  /** A panel's or shape's name in the Layers list ("Text panel", "Button") - set by the server. */
+  name?: string | null;
+  /** On the text panel: the image's design (server: visual_agent/post_design.py), such as "left-indigo-tab". */
+  design?: string | null;
+  /** On a glass panel: false draws it without its drop shadow (the text panel beside a post's picture). */
+  shadow?: boolean | null;
 }
 
 export interface ContentConfig {
@@ -381,7 +412,8 @@ export interface ContentConfig {
   max_caption_chars: number;
   min_versions_per_post: number;
   max_versions_per_post: number;
-  layouts: string[];
+  layouts: string[]; // the layouts offered today (one-pagers only, Dec 2026)
+  default_layout?: string;
   layout_labels: Record<string, string>;
 }
 

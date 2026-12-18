@@ -151,6 +151,8 @@
   --canvas-outline: color-mix(in srgb, var(--palette-blue-500) 90%, transparent);    /* selection outline */
   --canvas-handle: var(--palette-white);                /* resize handles, mask fill */
   --canvas-layer-text: var(--palette-ink-900);          /* text layers drawn on the image */
+  --canvas-glass: color-mix(in srgb, var(--palette-white) 62%, transparent);       /* glass panel layer preview */
+  --canvas-glass-edge: color-mix(in srgb, var(--palette-white) 80%, transparent);  /* its light edge */
 
   /* Overlays */
   --overlay-scrim: #0f172a66;                 /* behind a dialog/picker */

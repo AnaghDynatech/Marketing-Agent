@@ -51,6 +51,9 @@ def _persona_for_platform(platform: str) -> str:
     return PLATFORM_PERSONAS.get(platform, _DEFAULT_PERSONA.format(platform=platform))
 
 
+# The picture of a post (visual_agent/post_design.py, 18 Dec 2026): the code shows it in its own frame beside the text
+# (where, and in what frame, changes from image to image) and draws the logo and all the text; the image model paints
+# only the picture, which nothing covers.
 SYSTEM_PROMPT = """{persona} You write a visual brief for an image-generation model - you do not \
 draw anything yourself, only describe what the image should look like.
 
@@ -61,37 +64,46 @@ Context:
 - short description: {short_brief}
 - hashtags: {hashtags_str}
 - brand: {brand_name}
-- other brand assets on file that MAY apply to this specific post (name: when to use it): \
-{available_assets_str}
 {visual_direction_block}
+This image is the picture of a social-media post. Separate code shows it in its own frame beside a text panel \
+that holds the company logo, the headline and a few key points - the text never covers the picture, so the picture \
+must be complete and clear on its own.
 Write one image brief, in English, that:
-- Describes a single, clean, professional social-media graphic (not a photo collage, not a meme).
-- The top ~40% of the image is a single reserved band where a real company logo (top-left corner) \
-AND the post's headline text (across the rest of the band) get placed afterward by separate code, not \
-by you - so keep this entire band free of any artwork or text of your own; do not render any words, \
-letters or headline anywhere in the image yourself. This must NOT be a separate flat-colored block, \
-band or rectangle sitting on top of a different background below it - that looks like a pasted-on \
-sticker. Instead, continue the exact same background, palette and gradient you use for the rest of \
-the image seamlessly into this band, just keeping this band's tone light/pale enough (the palest part \
-of your gradient, or a soft light tint of your main color) that dark text and a dark logo both stay \
-clearly legible when placed on top of it there afterward - never an unrelated beige, cream or white box.
-- If the image includes a software/app/product mockup or UI screen, that mockup may show GENERIC \
-placeholder chrome only: plain window controls, generic icons, plain labels like "Draft" or "Review" - \
-it must never invent its own product name, wordmark or logo anywhere in the image, in the mockup or \
-outside it. DynaTech's real logo (placed afterward by code, in the reserved top strip only) is the \
-ONLY brand identity allowed to appear anywhere in this image - no fictional app name, company name or \
-icon-plus-wordmark lockup of any kind, even as mockup "chrome".
-{eye_catcher_rule}- If, and only if, one of the "other brand assets" above genuinely applies to this topic, also \
-reserves a small plain, uncluttered patch in a bottom corner (away from the header band and any \
-other callout) for it - describe that corner as empty space only, never describe or draw the \
-asset's actual logo/badge artwork yourself; the real asset gets placed there afterward by separate \
-code, exactly like the brand logo. If no listed asset applies, skip this entirely.
-{primary_visual_rule}- Describes composition, mood and a color palette that reads as confident and modern - blue and \
-purple tones fit a Microsoft-partner brand unless the topic suggests otherwise.
-- Does not describe any real person, logo, trademark or brand mark beyond the brand name given - \
-image models cannot reliably reproduce a specific logo from a text description alone.
-{avoid_rule}- Is 4-6 sentences, specific enough for an image model to act on, with no preamble like "Here is a \
+{picture_rule}- Describes one clean, professional picture (not a photo collage, not a meme) with a continuous \
+background that fills the whole canvas edge to edge - no plain margins, blank bands or empty frames.
+- Asks for no words, letters, numbers, headline, logo, badge or label anywhere in the image; a screen or device may \
+show only generic, unreadable interface shapes, never a product name, wordmark or logo.
+{primary_visual_rule}- Uses a modern, clean style: soft light, gentle depth of field so the main subject stays \
+sharp, and colours that sit well beside deep indigo and bright sky-blue brand colours, with at most a touch of \
+fresh green.
+- Shapes any cards, frames or panels in the scene as squares or rectangles with only one or two rounded corners \
+(for example the top-right and bottom-left corners rounded, the other two sharp) - not pills or circles.
+- Has no thin connector lines, arrows or dotted lines linking elements, and no empty decorative frames or blank \
+shapes.
+- Shows no human face anywhere: no portraits and no person looking at the camera, even if the scene above mentions \
+people. When a person helps the story, show only their hands (for example hands holding a tablet) or a figure \
+from behind, out of focus.
+- Does not describe any real person, logo, trademark or brand mark - image models cannot reliably reproduce a \
+specific logo from a text description alone.
+{avoid_rule}- Is 5-7 sentences, specific enough for an image model to act on, with no preamble like "Here is a \
 brief:"."""
+
+def picture_rule(size: tuple[int, int] | None) -> str:
+    """The prompt line on the picture's shape: it is asked for in the shape of its frame (post_design.py
+    DesignPlan.picture_size), and nothing in it may touch an edge, since the frame may trim a few percent there."""
+    width, height = size or (1024, 1024)
+    if width > height * 1.1:
+        shape = "a landscape picture (about 3:2)"
+    elif height > width * 1.1:
+        shape = "a portrait picture (about 2:3)"
+    else:
+        shape = "a square picture"
+    return (
+        f"- Asks for {shape}, composed for that shape: the main subject large and near the centre, and every object "
+        "completely inside the picture, a little away from all four edges - nothing cut off at an edge, since the "
+        "frame may trim a few percent there.\n"
+    )
+
 
 _TOOL_SCHEMA = {
     "type": "function",
@@ -123,22 +135,21 @@ def _function_call_item(response, name: str):
 
 
 def visual_direction_prompt_bits(visual_direction: dict | None, industry: str) -> dict[str, str]:
-    """Turns a Content Agent `visual_direction` block into the four prompt
+    """Turns a Content Agent `visual_direction` block into the three prompt
     fragments SYSTEM_PROMPT needs, falling back to this agent's own original
     guesses when no visual_direction was given (older callers, or a version
     generated before this field existed) - pure string logic, no API call,
-    so it's unit-tested directly rather than through a mocked model response."""
+    so it's unit-tested directly rather than through a mocked model response.
+
+    The eye-catcher is not passed on: the picture carries no text at all, and
+    the code draws the eye-catcher as the label on the text panel
+    (post_design.py)."""
     vd = visual_direction or {}
     primary_visual = str(vd.get("primary_visual") or "").strip()
-    eye_catcher_needed = bool(vd.get("eye_catcher_needed"))
-    eye_catcher_text = str(vd.get("eye_catcher_text") or "").strip()
     avoid = [str(a).strip() for a in (vd.get("avoid") or []) if str(a).strip()]
 
     if visual_direction:
         direction_bits = [f"primary visual = {primary_visual or '(none given - keep it generic)'}"]
-        direction_bits.append(
-            f"eye-catcher = {eye_catcher_text}" if eye_catcher_needed and eye_catcher_text else "eye-catcher = none - do not add one"
-        )
         if avoid:
             direction_bits.append("avoid showing = " + "; ".join(avoid))
         visual_direction_block = (
@@ -147,27 +158,6 @@ def visual_direction_prompt_bits(visual_direction: dict | None, industry: str) -
         )
     else:
         visual_direction_block = ""
-
-    if visual_direction:
-        if eye_catcher_needed and eye_catcher_text:
-            eye_catcher_rule = (
-                f'- Also describes one small badge or eyebrow label elsewhere in the image (never '
-                f'overlapping the header band or the main headline) that reads "{eye_catcher_text}" - '
-                f"short, bold, visually distinct from the main headline.\n"
-            )
-        else:
-            eye_catcher_rule = (
-                "- Does not add any extra badge, callout or eyebrow label beyond the header band and "
-                "the main headline - the content team decided this post does not need one.\n"
-            )
-    else:
-        eye_catcher_rule = (
-            "- Also describes one additional callout elsewhere in the image (never overlapping the "
-            "header band or the main headline): a clearly bordered square or rounded-rectangle box "
-            "containing one short, bold key phrase (3 to 6 words, drawn from the hashtags or short "
-            "description above) - a feature highlight or key-stat tag, visually distinct from the main "
-            "headline.\n"
-        )
 
     if primary_visual:
         primary_visual_rule = (
@@ -184,7 +174,6 @@ def visual_direction_prompt_bits(visual_direction: dict | None, industry: str) -
 
     return {
         "visual_direction_block": visual_direction_block,
-        "eye_catcher_rule": eye_catcher_rule,
         "primary_visual_rule": primary_visual_rule,
         "avoid_rule": avoid_rule,
     }
@@ -208,30 +197,16 @@ class ImagePromptLLM:
         platform: str,
         topic_name: str,
         caption: str,
-        image_text: str,
         short_brief: str = "",
         hashtags: list[str] | None = None,
         brand_name: str = "the company",
-        available_assets: list[dict] | None = None,
         visual_direction: dict | None = None,
+        picture_size: tuple[int, int] | None = None,
     ) -> str:
-        # Only the asset's name/type/description (plain text) ever reaches the
-        # model - never its file bytes. The model can only decide whether to
-        # reserve space in its written brief; the real pixels are placed by
-        # code afterward (visual_agent/compositor.py), never by this model.
-        if available_assets:
-            available_assets_str = "; ".join(
-                f"{a.get('name', 'asset')} ({a.get('asset_type', 'asset')}) - "
-                f"{a.get('description') or 'no usage note given'}"
-                for a in available_assets
-            )
-        else:
-            available_assets_str = "(none on file)"
-
-        # visual_direction comes from the Content Agent, grounded in the real
-        # source material - when given, it replaces this agent's own guesses
-        # about what the picture should show and whether it needs a badge/
-        # eyebrow callout, rather than this agent inventing both from scratch.
+        """The brief for a post's picture. picture_size: the size it is asked for in, the shape of its frame
+        (post_design.DesignPlan.picture_size). visual_direction comes from the Content Agent, grounded in the real
+        source material - when given, it replaces this agent's own guess about what the picture should show. No
+        brand asset is described: the code puts the logo and any other asset beside the text itself."""
         instructions = SYSTEM_PROMPT.format(
             persona=_persona_for_platform(platform),
             industry=industry,
@@ -239,12 +214,13 @@ class ImagePromptLLM:
             caption=caption,
             short_brief=short_brief or "(none given)",
             hashtags_str=", ".join(hashtags) if hashtags else "(none given)",
-            image_text=image_text,
             brand_name=brand_name,
-            available_assets_str=available_assets_str,
+            picture_rule=picture_rule(picture_size),
             **visual_direction_prompt_bits(visual_direction, industry),
         )
+        return self._request_brief(instructions)
 
+    def _request_brief(self, instructions: str) -> str:
         kwargs: dict[str, Any] = dict(
             model=self._config.deployment,
             instructions=instructions,

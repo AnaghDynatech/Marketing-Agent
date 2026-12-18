@@ -111,9 +111,14 @@ def sources_block(sources: list[Source]) -> str:
 
 _GRAPHIC_LINES = (
     "the headline, the subheadline, each box title and detail, the bottom_line, each slide title and each sentence "
-    "of its body, each section title, each sentence of its body and each bullet, each line of details, and the "
-    "cta_line"
+    "of its body, each sentence of a section body and each bullet, each line of details, and the cta_line; a "
+    "section title is a plain label (\"Overview\", \"Key Capabilities\") and needs no entry"
 )
+
+
+def _is_label(label: str) -> bool:
+    """A one-pager section title ("Overview", "Why It Matters"): a label, not a claim, so it needs no citation."""
+    return label.startswith("Section ") and label.endswith(" title")
 
 
 def rules(sources: list[Source], graphic: bool) -> str:
@@ -259,7 +264,7 @@ def check(raw: Any, lines: list[tuple[str, str, str]], sources: list[Source], la
                 support.append((home, quote))
         out.entries.append({"text": " ".join(str(e["text"]).split()), "support": support, "claimed": claimed})
 
-    missing = [text for _, _, text in lines if not _matching(text, out.entries)]
+    missing = [text for _, label, text in lines if not _is_label(label) and not _matching(text, out.entries)]
     if missing and sources:
         out.notes.append(f"{label}: citations has no entry for {len(missing)} line(s), for example {missing[0]!r}; "
                          "give one entry for every sentence of the caption and every line of the graphic text")
@@ -280,7 +285,7 @@ def for_lines(entries: list[dict], lines: list[tuple[str, str, str]]) -> list[di
                     support.append(found)
         if support:
             status = SOURCED
-        elif matched and not any(e["claimed"] for e in matched):
+        elif (matched and not any(e["claimed"] for e in matched)) or (not matched and _is_label(label)):
             status = OWN_WORDS
         else:
             status = UNCONFIRMED

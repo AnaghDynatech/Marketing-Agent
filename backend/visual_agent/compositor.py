@@ -8,10 +8,16 @@ same thing any design tool does when you place a logo on a canvas.
 from __future__ import annotations
 
 import io
-import uuid
+from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageStat
+
+try:
+    import uharfbuzz as _hb  # text shaping (kerning) - see _pen_offsets
+except ImportError:  # pragma: no cover - listed in requirements.txt; without it text is drawn unkerned
+    _hb = None
 
 Position = str  # "top-left" | "top-right" | "bottom-left" | "bottom-right"
 
@@ -375,101 +381,261 @@ def composite_fill(
 # ---------------------------------------------------------------------------
 
 DEFAULT_FONT_PATH = Path(__file__).resolve().parent.parent / "assets" / "fonts" / "Inter-Variable.ttf"
-_HEADLINE_COLOR = (26, 26, 46, 255)  # near-black navy - legible on the light reserved band
-# the Image Prompt brief now always asks for (see image_prompt_client.py)
+_HEADLINE_COLOR = (26, 26, 46, 255)  # near-black navy - legible on the frosted glass header panel
+
+PANEL_DEFAULT_CORNERS = ["tr", "br"]  # a glass panel with no corners given: square on the left, rounded on the right
 
 
-def default_layers_for(
-    image_text: str,
-    brand_file_link: str | None,
-    other_asset_links: list[str] | None = None,
-) -> list[dict]:
-    """One sensible starting layout, reused across all LAYOUTS values for now
-    (not per-layout-tuned - an explicit scope cut): a top-band text layer,
-    the logo at its familiar top-left corner, and any other relevant brand
-    assets at the familiar bottom-right corner - the same positions
-    composite_logo/composite_asset used before, just now expressed as real,
-    independently movable/resizable/deletable layers (fractions of the
-    image, 0-1) instead of baked-in fixed corners.
-    """
-    layers: list[dict] = [
-        {
-            "id": str(uuid.uuid4()),
-            "type": "text",
-            "x": 0.05,
-            "y": 0.13,
-            "width": 0.9,
-            "height": 0.19,
-            "text": image_text or "",
-        },
-    ]
-    if brand_file_link:
-        layers.append(
-            {
-                "id": str(uuid.uuid4()),
-                "type": "logo",
-                "x": 0.03,
-                "y": 0.03,
-                "width": 0.28,
-                "height": 0.09,
-                "asset_link": brand_file_link,
-            }
-        )
-    for link in other_asset_links or []:
-        layers.append(
-            {
-                "id": str(uuid.uuid4()),
-                "type": "asset",
-                "x": 0.72,
-                "y": 0.84,
-                "width": 0.14,
-                "height": 0.1,
-                "asset_link": link,
-            }
-        )
-    return layers
+# --- Text layout -----------------------------------------------------------
+# Spacing between letters comes from HarfBuzz (the text-shaping engine
+# browsers use), not from Pillow: Pillow's own layout on a normal install
+# (no libraqm) applies no kerning, so pairs like "AV", "To" and "Ty" were
+# drawn with visible gaps (17 Dec 2026). Vertical placement uses the font's
+# real measurements, so the tops of the capitals sit exactly on the box's
+# top edge and every line is the same distance apart.
+
+_HEADLINE_WEIGHT = 700
+_SUPPORT_WEIGHT = 400
+_SUPPORT_SCALE = 0.55  # supporting line size as a share of the headline size
+_HEADLINE_LEADING = 1.18  # baseline to baseline, as a multiple of the font size
+_SUPPORT_LEADING = 1.4
+_HEADLINE_TO_SUPPORT_GAP = 0.6  # headline descenders to supporting capitals, x supporting size
+# Optical size follows the text's size as people see it: a post image is shown
+# at roughly half its pixel width in the LinkedIn feed.
+_OPTICAL_SIZE_PER_PIXEL = 0.5
+# Glyphs stay one per character, so each character can be placed on its own.
+_NO_LIGATURES = {"liga": False, "clig": False, "dlig": False, "calt": False}
+_AXIS_TAGS = {b"Weight": "wght", b"Optical size": "opsz", b"Optical Size": "opsz"}
 
 
-def _load_font(font_path: Path, size: int, weight: int) -> ImageFont.FreeTypeFont:
+@dataclass(frozen=True)
+class _Face:
+    """A font at one size and weight, plus the exact variation values set on
+    it, so HarfBuzz (spacing) and Pillow (drawing) use the same glyphs."""
+
+    font: ImageFont.FreeTypeFont
+    path: str
+    size: int
+    variations: tuple[tuple[str, float], ...]
+
+
+@dataclass(frozen=True)
+class _PlacedLine:
+    text: str
+    face: _Face
+    baseline: float  # distance from the top of the text box
+
+
+def _load_face(font_path: Path, size: int, weight: int) -> _Face:
     font = ImageFont.truetype(str(font_path), size)
     try:
         axes = font.get_variation_axes()
     except OSError:
-        return font  # a non-variable (e.g. brand-uploaded static) font - use as-is
-    values = [axis["default"] for axis in axes]
-    names = [axis["name"] for axis in axes]
-    if b"Weight" in names:
-        values[names.index(b"Weight")] = weight
+        return _Face(font, str(font_path), size, ())  # a static (e.g. brand-uploaded) font - use as-is
+    values: list[float] = []
+    variations: list[tuple[str, float]] = []
+    for axis in axes:
+        tag = _AXIS_TAGS.get(axis["name"])
+        if tag == "wght":
+            value = weight
+        elif tag == "opsz":
+            value = size * _OPTICAL_SIZE_PER_PIXEL
+        else:
+            value = axis["default"]
+        value = min(axis["maximum"], max(axis["minimum"], value))
+        values.append(value)
+        if tag:
+            variations.append((tag, value))
     try:
         font.set_variation_by_axes(values)
     except OSError:
-        pass
-    return font
+        return _Face(font, str(font_path), size, ())
+    return _Face(font, str(font_path), size, tuple(variations))
 
 
-def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, max_width: int) -> list[str]:
-    if not text:
+@lru_cache(maxsize=16)
+def _hb_font(path: str, variations: tuple[tuple[str, float], ...]):
+    hb_font = _hb.Font(_hb.Face(_hb.Blob.from_file_path(path)))
+    if variations:
+        hb_font.set_variations(dict(variations))
+    return hb_font
+
+
+def _pen_offsets(text: str, face: _Face) -> tuple[list[float], float] | None:
+    """Kerned x position of each character from the start of the line, and the
+    line's total advance, in pixels. None when HarfBuzz is not installed, or
+    when its result does not map one glyph to one character (combining
+    accents, right-to-left scripts); the caller then draws the line the old,
+    unkerned way instead of failing."""
+    if _hb is None or not text:
+        return None
+    hb_font = _hb_font(face.path, face.variations)
+    buf = _hb.Buffer()
+    buf.add_codepoints([ord(ch) for ch in text])
+    buf.guess_segment_properties()
+    _hb.shape(hb_font, buf, _NO_LIGATURES)
+    infos = buf.glyph_infos
+    if len(infos) != len(text) or any(info.cluster != i for i, info in enumerate(infos)):
+        return None
+    scale = face.size / hb_font.face.upem
+    offsets: list[float] = []
+    pen = 0.0
+    for pos in buf.glyph_positions:
+        offsets.append(pen + pos.x_offset * scale)
+        pen += pos.x_advance * scale
+    return offsets, pen
+
+
+def _text_width(text: str, face: _Face) -> float:
+    shaped = _pen_offsets(text, face)
+    return shaped[1] if shaped is not None else face.font.getlength(text)
+
+
+def _cap_height(face: _Face) -> int:
+    return -face.font.getbbox("H", anchor="ls")[1]
+
+
+def _ink_left(face: _Face, char: str) -> int:
+    """Pixels from the pen position to the first inked column of `char`
+    (Pillow's getbbox reports the pen position, not the ink, on the left)."""
+    left = face.font.getbbox(char, anchor="ls")[0]
+    ink = face.font.getmask(char, anchor="ls").getbbox()
+    return left + (ink[0] if ink else 0)
+
+
+def _descent(face: _Face) -> int:
+    return face.font.getbbox("gjpqy", anchor="ls")[3]
+
+
+def _wrap_words(text: str, face: _Face, max_width: float) -> list[str]:
+    words = text.split()
+    if not words:
         return []
     lines: list[str] = []
-    for paragraph in text.split("\n"):
-        words = paragraph.split()
-        if not words:
-            continue
-        current = words[0]
-        for word in words[1:]:
-            candidate = f"{current} {word}"
-            if draw.textlength(candidate, font=font) <= max_width:
-                current = candidate
-            else:
-                lines.append(current)
-                current = word
-        lines.append(current)
+    current = words[0]
+    for word in words[1:]:
+        candidate = f"{current} {word}"
+        if _text_width(candidate, face) <= max_width:
+            current = candidate
+        else:
+            lines.append(current)
+            current = word
+    lines.append(current)
     return lines
 
 
-def _line_height(font: ImageFont.FreeTypeFont) -> int:
-    bbox = font.getbbox("Agjy")
-    return int((bbox[3] - bbox[1]) * 1.35)
+def _balanced_wrap(text: str, face: _Face, max_width: float) -> list[str]:
+    """Same number of lines as a plain wrap, but with the words spread evenly
+    across them (like CSS `text-wrap: balance`), so a headline never ends on
+    one stranded word: finds the narrowest width that still needs no more
+    lines than the plain wrap at `max_width`."""
+    lines = _wrap_words(text, face, max_width)
+    if len(lines) < 2:
+        return lines
+    low = max(_text_width(word, face) for word in text.split())
+    high = float(max_width)
+    if low >= high:
+        return lines
+    for _ in range(14):
+        mid = (low + high) / 2
+        if len(_wrap_words(text, face, mid)) <= len(lines):
+            high = mid
+        else:
+            low = mid
+    return _wrap_words(text, face, high)
+
+
+def _stack_lines(headline: _Face, headline_lines: list[str], support: _Face, support_lines: list[str]) -> list[_PlacedLine]:
+    placed: list[_PlacedLine] = []
+    baseline = float(_cap_height(headline))  # capitals start exactly at the box top
+    for line in headline_lines:
+        placed.append(_PlacedLine(line, headline, baseline))
+        baseline += headline.size * _HEADLINE_LEADING
+    if support_lines:
+        if placed:
+            baseline = placed[-1].baseline + _descent(headline) + support.size * _HEADLINE_TO_SUPPORT_GAP + _cap_height(support)
+        else:
+            baseline = float(_cap_height(support))
+        for line in support_lines:
+            placed.append(_PlacedLine(line, support, baseline))
+            baseline += support.size * _SUPPORT_LEADING
+    return placed
+
+
+def _split_text(text: str) -> tuple[str, list[str]] | None:
+    """(headline, supporting paragraphs) - the first non-empty line is the headline."""
+    lines_raw = [line.strip() for line in text.split("\n") if line.strip()]
+    if not lines_raw:
+        return None
+    return lines_raw[0], lines_raw[1:]
+
+
+def _lines_at_size(
+    parts: tuple[str, list[str]], box_w: int, size: int, font_path: Path, *, balance: bool = True
+) -> list[_PlacedLine]:
+    headline_text, supporting = parts
+    headline = _load_face(font_path, size, _HEADLINE_WEIGHT)
+    support = _load_face(font_path, max(12, int(size * _SUPPORT_SCALE)), _SUPPORT_WEIGHT)
+    wrap = _balanced_wrap if balance else _wrap_words
+    headline_lines = wrap(headline_text, headline, box_w)
+    support_lines = [line for paragraph in supporting for line in wrap(paragraph, support, box_w)]
+    return _stack_lines(headline, headline_lines, support, support_lines)
+
+
+def _block_height(placed: list[_PlacedLine]) -> float:
+    return placed[-1].baseline + _descent(placed[-1].face)
+
+
+def _block_width(placed: list[_PlacedLine]) -> float:
+    return max(_text_width(line.text, line.face) for line in placed)
+
+
+def _fitted_size(text: str, box_w: int, box_h: int, font_path: Path) -> int | None:
+    """The largest headline size (even px, 96 down to 12) whose text fits the box.
+    Not capped at the box height: one line of capitals and descenders is
+    shorter than its font size, so a tight box still fits its own size."""
+    parts = _split_text(text)
+    if parts is None:
+        return None
+    size = 96
+    while size > 12:
+        placed = _lines_at_size(parts, box_w, size, font_path, balance=False)
+        if _block_height(placed) <= box_h and _block_width(placed) <= box_w:
+            break
+        size -= 2
+    return size
+
+
+def _plan_text(text: str, box_w: int, box_h: int, font_path: Path) -> list[_PlacedLine]:
+    """Lines to draw and where (relative to the box), at the largest size that
+    fits the box: first line bold (the headline), any further lines a smaller
+    supporting line. Pure measurement - nothing is drawn here."""
+    size = _fitted_size(text, box_w, box_h, font_path)
+    if size is None:
+        return []
+    # Balancing keeps the line count, so the height that fitted still fits.
+    return _lines_at_size(_split_text(text), box_w, size, font_path)
+
+
+def _draw_line(draw: ImageDraw.ImageDraw, x: float, baseline: float, text: str, face: _Face, fill) -> None:
+    """Draws one line with its baseline at `baseline` and the first letter's
+    visible left edge exactly at `x`: the letter's own built-in side space is
+    taken off, the way a designer lines text up with a logo edge."""
+    if not text:
+        return
+    _draw_at_pen(draw, x - _ink_left(face, text[0]), baseline, text, face, fill)
+
+
+def _draw_at_pen(draw: ImageDraw.ImageDraw, pen_x: float, baseline: float, text: str, face: _Face, fill) -> None:
+    """Draws `text` kerned, starting at pen position `pen_x` (no side-space adjustment): for words that continue a
+    line (visual_agent/styled_text.py)."""
+    shaped = _pen_offsets(text, face)
+    if shaped is None:
+        draw.text((pen_x, baseline), text, font=face.font, fill=fill, anchor="ls")
+        return
+    for char, offset in zip(text, shaped[0]):
+        if not char.isspace():
+            draw.text((pen_x + offset, baseline), char, font=face.font, fill=fill, anchor="ls")
 
 
 def render_text_layer(image: Image.Image, layer: dict, font_path: Path | None = None) -> None:
@@ -478,43 +644,107 @@ def render_text_layer(image: Image.Image, layer: dict, font_path: Path | None = 
     - resizing the box is how the user controls text size). First line is
     bold (the headline), any further lines are a smaller supporting line -
     the same "bold headline + smaller supporting line" look the Image
-    Prompt brief used to ask gpt-image-2 to paint itself.
+    Prompt brief used to ask gpt-image-2 to paint itself. Letters are kerned,
+    the text's visible left edge sits on the box's left edge and the
+    capitals' tops on its top edge (see _plan_text / _draw_line).
     """
     text = (layer.get("text") or "").strip()
     if not text:
         return
 
-    active_font_path = font_path or DEFAULT_FONT_PATH
     box_x = int(layer["x"] * image.width)
     box_y = int(layer["y"] * image.height)
     box_w = max(1, int(layer["width"] * image.width))
     box_h = max(1, int(layer["height"] * image.height))
 
-    lines_raw = [l for l in text.split("\n") if l.strip()]
-    headline = lines_raw[0] if lines_raw else ""
-    supporting = "\n".join(lines_raw[1:])
-
     draw = ImageDraw.Draw(image)
-    headline_font = support_font = headline_lines = support_lines = None
-    for size in range(min(96, box_h), 11, -2):
-        headline_font = _load_font(active_font_path, size, weight=700)
-        support_font = _load_font(active_font_path, max(12, int(size * 0.55)), weight=400)
-        headline_lines = _wrap_text(draw, headline, headline_font, box_w)
-        support_lines = _wrap_text(draw, supporting, support_font, box_w) if supporting else []
-        total_h = _line_height(headline_font) * len(headline_lines) + _line_height(support_font) * len(
-            support_lines
-        )
-        if total_h <= box_h or size <= 12:
-            break
+    for line in _plan_text(text, box_w, box_h, font_path or DEFAULT_FONT_PATH):
+        _draw_line(draw, box_x, box_y + line.baseline, line.text, line.face, _HEADLINE_COLOR)
 
-    y = box_y
-    for line in headline_lines or []:
-        draw.text((box_x, y), line, font=headline_font, fill=_HEADLINE_COLOR)
-        y += _line_height(headline_font)
-    if support_lines:
-        for line in support_lines:
-            draw.text((box_x, y), line, font=support_font, fill=_HEADLINE_COLOR)
-            y += _line_height(support_font)
+
+# --- Glass panel -------------------------------------------------------------
+# A frosted glass card drawn by code behind the logo and headline: the picture
+# under it is blurred and washed with white, with a thin light edge and a soft
+# shadow. Drawn by code (not asked of the image model) so it always lines up
+# with the text and keeps dark text readable on any background.
+
+_GLASS_WHITE_SHARE = 0.62  # how much white is mixed into the blurred picture
+_GLASS_BLUR = 0.03  # blur radius, fraction of the image's shorter side
+_GLASS_RADIUS = 0.06  # rounded-corner radius, fraction of the shorter side
+_GLASS_EDGE_OPACITY = 0.8
+_GLASS_EDGE_WIDTH = 0.002
+_SHADOW_COLOR = (38, 51, 103)  # brand Indigo #263367
+_SHADOW_OPACITY = 0.18
+_SHADOW_BLUR = 0.02
+_SHADOW_OFFSET = 0.008
+_SUPERSAMPLE = 4  # rounded edges are drawn 4x larger and scaled down, for smooth curves
+_CORNER_KEYS = ("tl", "tr", "br", "bl")  # Pillow's rounded_rectangle corner order
+
+
+def _panel_shape(size: tuple[int, int], layer: dict, *, offset_y: float = 0.0, outline_width: int = 0) -> Image.Image:
+    """Full-image "L" mask of the panel. A side that touches the image edge is
+    pushed past it, so the panel bleeds off that edge: no rounded corner or
+    light edge shows there, only on the sides facing into the picture."""
+    width, height = size
+    ss = _SUPERSAMPLE
+    radius = layer.get("radius")
+    radius = max(0.0, float(_GLASS_RADIUS if radius is None else radius)) * min(width, height)
+    x0, y0 = layer["x"] * width, layer["y"] * height + offset_y
+    x1, y1 = (layer["x"] + layer["width"]) * width, (layer["y"] + layer["height"]) * height + offset_y
+    bleed = 2 * radius + outline_width
+    if layer["x"] <= 0.002:
+        x0 = -bleed
+    if layer["y"] <= 0.002:
+        y0 = -bleed
+    if layer["x"] + layer["width"] >= 0.998:
+        x1 = width + bleed
+    if layer["y"] + layer["height"] >= 0.998:
+        y1 = height + bleed
+    corners = layer.get("corners") or PANEL_DEFAULT_CORNERS
+    mask = Image.new("L", (width * ss, height * ss), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        [x0 * ss, y0 * ss, x1 * ss, y1 * ss],
+        radius=radius * ss,
+        fill=None if outline_width else 255,
+        outline=255 if outline_width else None,
+        width=outline_width * ss if outline_width else 0,
+        corners=tuple(key in corners for key in _CORNER_KEYS),
+    )
+    return mask.resize(size, Image.LANCZOS)
+
+
+def _render_glass_panel(image: Image.Image, layer: dict) -> None:
+    width, height = image.size
+    short_side = min(width, height)
+    if layer["width"] <= 0 or layer["height"] <= 0:
+        return
+
+    if layer.get("shadow") is not False:  # False: the text panel beside a post's picture casts none onto it
+        shadow_mask = _panel_shape(image.size, layer, offset_y=_SHADOW_OFFSET * short_side)
+        shadow_mask = shadow_mask.filter(ImageFilter.GaussianBlur(_SHADOW_BLUR * short_side))
+        shadow = Image.new("RGBA", image.size, (*_SHADOW_COLOR, 0))
+        shadow.putalpha(shadow_mask.point(lambda p: int(p * _SHADOW_OPACITY)))
+        image.alpha_composite(shadow)
+
+    body = _panel_shape(image.size, layer)
+    blurred = image.convert("RGB").filter(ImageFilter.GaussianBlur(_GLASS_BLUR * short_side))
+    frosted = Image.blend(blurred, Image.new("RGB", image.size, (255, 255, 255)), _GLASS_WHITE_SHARE)
+    image.paste(frosted.convert("RGBA"), (0, 0), body)
+
+    edge = _panel_shape(image.size, layer, outline_width=max(1, round(_GLASS_EDGE_WIDTH * short_side)))
+    light = Image.new("RGBA", image.size, (255, 255, 255, 0))
+    light.putalpha(edge.point(lambda p: int(p * _GLASS_EDGE_OPACITY)))
+    image.alpha_composite(light)
+
+
+def _trim_transparent_edges(img: Image.Image) -> Image.Image:
+    """Crops fully transparent margins off an RGBA image, so the logo's visible
+    edge - not its file's empty padding - lands at the layer's x/y. Only
+    empty pixels are removed; the logo itself is not changed."""
+    bbox = img.split()[-1].getbbox()
+    if bbox is None or bbox == (0, 0, img.width, img.height):
+        return img
+    return img.crop(bbox)
 
 
 def render_layers(background_png_bytes: bytes, layers: list[dict], resolve_asset_path, font_path: Path | None = None) -> bytes:
@@ -528,14 +758,24 @@ def render_layers(background_png_bytes: bytes, layers: list[dict], resolve_asset
 
     for layer in layers:
         layer_type = layer.get("type")
-        if layer_type == "text":
+        if layer_type == "text" and layer.get("style"):
+            from .styled_text import render_styled_text  # styled_text.py builds on this module
+
+            render_styled_text(image, layer, font_path)
+        elif layer_type == "text":
             render_text_layer(image, layer, font_path)
+        elif layer_type == "panel":
+            _render_glass_panel(image, layer)
+        elif layer_type == "shape":
+            from .styled_text import render_shape
+
+            render_shape(image, layer)
         elif layer_type in ("logo", "asset"):
             asset_link = layer.get("asset_link")
             if not asset_link:
                 continue
             try:
-                asset_img = Image.open(resolve_asset_path(asset_link)).convert("RGBA")
+                asset_img = _trim_transparent_edges(Image.open(resolve_asset_path(asset_link)).convert("RGBA"))
             except (FileNotFoundError, OSError):
                 continue
             box_w = max(1, int(layer["width"] * image.width))

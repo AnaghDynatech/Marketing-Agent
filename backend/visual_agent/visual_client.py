@@ -67,13 +67,15 @@ class VisualAgent:
         self._config = config
         self._client = OpenAI(base_url=config.endpoint, api_key=config.api_key)
 
-    def generate_image(self, brief: str) -> bytes:
+    def generate_image(self, brief: str, size: str | None = None) -> bytes:
+        """`size` ("1024x1536") overrides the configured default: a post's picture is asked for in the shape of its
+        frame (visual_agent/post_design.py)."""
         try:
             result = self._client.images.generate(
                 model=self._config.image_deployment,
                 prompt=brief,
                 n=1,
-                size=self._config.image_size,
+                size=size or self._config.image_size,
             )
         except APIError as exc:
             raise VisualAgentError(f"image generation failed: {exc}") from exc

@@ -34,9 +34,11 @@ from app.db.models import (
     PostPlatform,
     PostVersion,
     SelectedContent,
+    SourceItem,
     User,
     VideoTranscript,
 )
+from app.db.models import Source as SourceRow
 from app.db.models import Topic as TopicRow
 from app.db.session import get_session
 from app.routers.topics import topic_sources
@@ -65,9 +67,17 @@ from content_agent import citations as cites
 from content_agent import validation
 from content_agent.config import MAX_VERSIONS_PER_POST, MIN_VERSIONS_PER_POST, load_config
 from content_agent.edit_client import EditLLM, EditLLMError
-from content_agent.llm_client import LAYOUTS, LAYOUT_LABELS, ContentLLM, ContentLLMError
-from visual_agent.compositor import RASTER_EXTENSIONS, default_layers_for, render_layers
+from content_agent.llm_client import (
+    DEFAULT_LAYOUT,
+    ENABLED_LAYOUTS,
+    LAYOUT_LABELS,
+    ContentLLM,
+    ContentLLMError,
+    resolve_layout,
+)
+from visual_agent.compositor import RASTER_EXTENSIONS, render_layers
 from visual_agent.config import load_image_prompt_config, load_visual_config
+from visual_agent.post_design import choose_design, compose_background, plan_design, post_text
 from visual_agent.edit_agent import ImageEditAgent, ImageEditAgentError
 from visual_agent.edit_prompt_client import EditPromptError, EditPromptLLM
 from visual_agent.image_prompt_client import ImagePromptError, ImagePromptLLM
@@ -93,7 +103,9 @@ def get_content_config() -> dict:
         "max_caption_chars": validation.MAX_CAPTION_CHARS,
         "min_versions_per_post": MIN_VERSIONS_PER_POST,
         "max_versions_per_post": MAX_VERSIONS_PER_POST,
-        "layouts": list(LAYOUTS),
+        # Only the layouts the app offers today (one-pagers, 18 Dec 2026); "auto" gets the default.
+        "layouts": list(ENABLED_LAYOUTS),
+        "default_layout": DEFAULT_LAYOUT,
         "layout_labels": LAYOUT_LABELS,
     }
 
@@ -107,8 +119,8 @@ class GenerateContentRequest(BaseModel):
     @field_validator("layout")
     @classmethod
     def _valid_layout(cls, value: str) -> str:
-        if value not in ("auto", *LAYOUTS):
-            raise ValueError(f"layout must be 'auto' or one of {list(LAYOUTS)}")
+        if value not in ("auto", *ENABLED_LAYOUTS):
+            raise ValueError(f"layout must be 'auto' or one of {list(ENABLED_LAYOUTS)}")
         return value
 
 
@@ -183,14 +195,51 @@ def _version_dict(
     }
 
 
+_MAX_BLOGS_PER_SOURCE = 3
+
+
+def _blogs_of(session, sources: list[dict]) -> dict[str, list[str]]:
+    """article link -> the addresses of the blog sources it may come from, the likeliest first: the one the Research
+    Agent's fetch log (source_items) says it was fetched from (none when that source is not a blog); when the log does
+    not have it (the log misses some runs' articles), the blog sources of its category (the source name a topic keeps
+    with each article). Articles from elsewhere (a web search) have none."""
+    urls = [str(s["url"]) for s in sources if s.get("url")]
+    if not urls:
+        return {}
+    logged = {
+        item_url: [blog_url] if source_type == "blog" else []
+        for item_url, source_type, blog_url in (
+            session.query(SourceItem.url, SourceRow.source_type, SourceRow.url)
+            .join(SourceRow, SourceRow.id == SourceItem.source_id)
+            .filter(SourceItem.url.in_(urls))
+        )
+    }
+    by_category: dict[str, list[str]] = {}
+    for category, blog_url in (
+        session.query(SourceRow.category, SourceRow.url).filter(SourceRow.source_type == "blog").order_by(SourceRow.id)
+    ):
+        by_category.setdefault(category, []).append(blog_url)
+    out: dict[str, list[str]] = {}
+    for s in sources:
+        url = str(s.get("url") or "")
+        blogs = logged[url] if url in logged else by_category.get(str(s.get("source") or ""), [])
+        if url and blogs:
+            out[url] = blogs[:_MAX_BLOGS_PER_SOURCE]
+    return out
+
+
 def _citable_sources(session, topic: TopicRow | None) -> list[dict]:
     """The sources a post's lines can be taken from, main first and numbered as on the Topics page: every article
     the topic is built from (topics.topic_sources), each with the words the Research agent quoted from it (`known`,
-    used when its page cannot be read) and, for a video, its transcript as its text; for a topic added by hand, also
-    the text its author typed. The Content and Edit agents read the pages (content_agent/citations.py)."""
+    used when its page cannot be read), the blogs it may come from (`feed_of`, _blogs_of: their feeds are read when
+    the article's page cannot be; content_agent/llm_client.py read_article_from_feed) and, for a video, its
+    transcript as its text;
+    for a topic added by hand, also the text its author typed. The Content and Edit agents read the pages
+    (content_agent/citations.py)."""
     if topic is None:
         return []
     sources, topic_citations = topic_sources(session, topic)
+    blogs = _blogs_of(session, sources)
     out: list[dict] = []
     for s in sources:
         url = s.get("url")
@@ -200,6 +249,8 @@ def _citable_sources(session, topic: TopicRow | None) -> list[dict]:
             **s,
             "known": [x["quote"] for c in topic_citations for x in c.get("support") or [] if x.get("url") == url],
         }
+        if url in blogs:
+            entry["feed_of"] = blogs[url]
         video = session.query(VideoTranscript).filter_by(video_url=url).one_or_none()
         if video is not None and video.has_transcript and video.transcript_text:
             entry["text"] = video.transcript_text[:_TRANSCRIPT_EXCERPT_CHARS]
@@ -343,6 +394,29 @@ def _lookup_image_brief(session, post_id: int) -> str | None:
     return version.image_brief if version else None
 
 
+def _image_size_from_config(value: str) -> tuple[int, int]:
+    """"1024x1536" -> (1024, 1536); anything else (e.g. "auto") -> the square default."""
+    try:
+        width, height = (int(part) for part in value.lower().split("x"))
+        if width > 0 and height > 0:
+            return width, height
+    except ValueError:
+        pass
+    return 1024, 1024
+
+
+def _designs_in_use(session, post_id: int) -> list[str]:
+    """The designs of this post's images (visual_agent/post_design.py, kept on each image's text panel layer), so a
+    new image gets a different one."""
+    rows = session.query(PostVersion.image_layers).filter(PostVersion.post_id == post_id).all()
+    return [
+        layer["design"]
+        for (layers,) in rows
+        for layer in layers or []
+        if isinstance(layer, dict) and isinstance(layer.get("design"), str)
+    ]
+
+
 def _generate_image_for_post(
     *,
     industry_name: str,
@@ -356,35 +430,28 @@ def _generate_image_for_post(
     brand_file_link: str | None,
     other_assets: list[dict] | None = None,
     visual_direction: dict | None = None,
+    graphic: dict | None = None,
+    used_designs: list[str] | None = None,
 ) -> tuple[str, str, list[dict], str]:
-    """Runs Image Prompt -> Visual Agent (always gpt-image-2, per its own
-    config) to get a CLEAN background (no text/logo/assets baked in - the
-    brief now explicitly reserves that space, see image_prompt_client.py),
-    then draws the headline text and places the logo/brand-asset badges
-    itself as real, independently editable layers (visual_agent.compositor.
-    render_layers) instead of baking them into the AI's output. Returns
-    (image_brief, background_image_link, image_layers, image_link) - the
-    first two plus image_layers are what later let the canvas's Layers tab
-    move/resize/delete/reorder any of them for free, with no further AI
-    call. Raises HTTPException(502) on a real model/service failure, same
-    shape every image-generating endpoint already surfaces.
+    """One post image (visual_agent/post_design.py, 18 Dec 2026): the picture in its own frame and the text beside
+    it, so nothing ever covers the picture, in a design that changes from image to image - which side the text
+    sits on, what it sits on and the frame's shape (choose_design, which avoids `used_designs`: the post's other
+    images).
 
-    other_assets' file bytes are NEVER sent to either model - only each
-    asset's name/type/description (plain text) goes into the Image Prompt
-    call, so the brief can reserve space for one if it's relevant. Whichever
-    asset actually ends up relevant is pasted onto the final PNG by plain
-    Pillow code (render_layers), identically to the brand logo - no model
-    ever touches its pixels. An asset_type == "font" entry is used as the
-    brand's own typeface instead of the bundled default, if one was uploaded.
+    The layout is planned first, so the picture is asked for in the shape of its frame (portrait beside the text,
+    landscape above or below it); the image model (Visual Agent) paints only the picture, with no text, logo or
+    asset in it. If the deployment refuses that size, the picture is made in the configured size and shown whole in
+    its frame. The page with the framed picture is the version's background; the code draws the text panel, the
+    logo, the headline, the key points and the call to action as real, independently editable layers
+    (render_layers), so the canvas window's Layers tab can move, resize or delete any of them with no further AI
+    call. Returns (image_brief, background_image_link, image_layers, image_link). Raises HTTPException(502) on a
+    real model/service failure, same shape every image-generating endpoint already surfaces.
 
-    visual_direction (the Content Agent's own call on what the image should
-    contain) is passed straight through to the Image Prompt agent, which
-    follows it instead of guessing its own scene/callout from scratch.
-
-    Which assets get placed is decided first (_asset_matches_topic), and the
-    Image Prompt agent is told about exactly those, so its brief never makes
-    room for an asset that will not be placed, or leaves none for one that
-    will (15 Dec 2026)."""
+    The text: the headline and subheadline from image_text, key points, call to action and contact line from the
+    graphic, and the Content agent's eye-catcher (visual_direction) as a small label. other_assets' file bytes are
+    never sent to any model: an asset that matches the post (_asset_matches_topic) is pasted beside the logo by
+    plain Pillow code, and an asset_type == "font" entry is used as the brand's own typeface instead of the bundled
+    default, if one was uploaded."""
     topic_text = " ".join(filter(None, [topic_name, caption, short_brief, image_text, " ".join(hashtags or [])]))
     placed_assets: list[dict] = []
     font_path = None
@@ -398,8 +465,20 @@ def _generate_image_for_post(
         if not _asset_matches_topic(asset, topic_text):
             continue
         placed_assets.append(asset)
-    relevant_asset_links = [a["file_link"] for a in placed_assets]
 
+    direction = visual_direction or {}
+    label = str(direction.get("eye_catcher_text") or "") if direction.get("eye_catcher_needed") else ""
+    text = post_text(graphic, image_text, label)
+    visual_config = load_visual_config()
+    page = _image_size_from_config(visual_config.image_size)
+    design = choose_design(used_designs or (), size=page)
+    logo_path = resolve_asset_path(brand_file_link) if brand_file_link else None
+    assets = [(a["file_link"], resolve_asset_path(a["file_link"])) for a in placed_assets]
+    plan = plan_design(text, design, brand_file_link=brand_file_link, logo_path=logo_path, assets=assets,
+                       size=page, font_path=font_path)
+    if plan.left_out:
+        logger.info("Post image (%s) left out what did not fit: %s", design.key, plan.left_out)
+    wanted = "%dx%d" % plan.picture_size
     try:
         brief = ImagePromptLLM(load_image_prompt_config().azure).write_brief(
             industry=industry_name,
@@ -408,22 +487,27 @@ def _generate_image_for_post(
             caption=caption,
             short_brief=short_brief,
             hashtags=hashtags,
-            image_text=image_text,
             brand_name=brand_name,
-            available_assets=placed_assets,
             visual_direction=visual_direction,
+            picture_size=plan.picture_size,
         )
-        background_bytes = VisualAgent(load_visual_config()).generate_image(brief)
+        visual_agent = VisualAgent(visual_config)
+        try:
+            picture_bytes = visual_agent.generate_image(brief, size=wanted)
+        except VisualAgentError as exc:
+            if wanted == visual_config.image_size:
+                raise
+            logger.warning("Image size %s refused (%s); making the picture in the configured size", wanted, exc)
+            picture_bytes = visual_agent.generate_image(brief)
     except (ImagePromptError, VisualAgentError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    layers = default_layers_for(
-        image_text=image_text, brand_file_link=brand_file_link, other_asset_links=relevant_asset_links
-    )
+    background_bytes = compose_background(picture_bytes, plan)
+    layers = plan.layers
     try:
         composite_bytes = render_layers(background_bytes, layers, resolve_asset_path, font_path)
     except Exception:
-        logger.exception("Layer rendering failed; using the clean background without text/logo")
+        logger.exception("Layer rendering failed; using the page with only its picture")
         composite_bytes = background_bytes
 
     background_image_link = save_generated_image(background_bytes)
@@ -461,10 +545,14 @@ def _run_content_llm(
     version_count: int,
     config,
     layout: str = "auto",
+    existing_versions: list[dict] | None = None,
 ) -> tuple[list[dict], int, int]:
     """Looks up the topic/platform and calls the LLM. No DB writes beyond the
     lookup - callers decide what to persist (a brand-new post, or one
-    appended version for Regenerate)."""
+    appended version for Regenerate). The layout is always one the app
+    offers (content_agent.llm_client.resolve_layout): today a one-pager.
+    `existing_versions` ({headline, hook}): the post's versions, for Regenerate."""
+    layout = resolve_layout(layout)
     with get_session() as session:
         topic = session.get(TopicRow, topic_id)
         if topic is None:
@@ -503,6 +591,7 @@ def _run_content_llm(
             version_count=version_count,
             layout=layout,
             source_type=topic_source_type,
+            existing_versions=existing_versions,
         )
     except ContentLLMError as exc:
         raise _ContentGenerationError(f"content generation failed: {exc}") from exc
@@ -1361,15 +1450,27 @@ def regenerate_version(
         next_number = max(v.version_number for v in existing) + 1
         topic_id = post.topic_id
         platform_id = platform.id
-        # Reuse whatever shape this version already had, so a plain
-        # "regenerate" doesn't randomly flip a post from e.g. carousel to
-        # one-pager; a version written before `layout` existed falls back
-        # to "auto", same as the model picking fresh.
-        source_layout = source_version.layout or "auto"
+        # Reuse whatever shape this version already had, as long as the app
+        # still offers it; a version in a layout that is switched off (or
+        # written before `layout` existed) becomes the default - a one-pager.
+        source_layout = resolve_layout(source_version.layout or "auto")
+        # What the post already says, so the new version is not a near-copy.
+        existing_versions = [
+            {
+                "headline": (v.graphic or {}).get("headline") or "",
+                "hook": (validation.sentences(cites.caption_body(v.caption or "")) or [""])[0],
+            }
+            for v in sorted(existing, key=lambda v: v.version_number)
+        ]
 
     try:
         versions, _, _ = _run_content_llm(
-            topic_id, payload.platform, version_count=1, config=config, layout=source_layout
+            topic_id,
+            payload.platform,
+            version_count=1,
+            config=config,
+            layout=source_layout,
+            existing_versions=existing_versions,
         )
     except _ContentGenerationError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -1476,13 +1577,29 @@ def delete_version(
 
 class ImageLayerSpec(BaseModel):
     id: str
-    type: str  # "text" | "logo" | "asset"
+    type: str  # "text" | "logo" | "asset" | "panel" | "shape"
     x: float
     y: float
     width: float
     height: float
     text: str | None = None
     asset_link: str | None = None
+    # "panel" and "shape": which corners are rounded ("tl", "tr", "br", "bl").
+    corners: list[str] | None = None
+    # A post design's layers (visual_agent/post_design.py, styled_text.py): a text's `style` (styled_text.STYLES) and
+    # `size` (fraction of the image height); a text's or shape's `color` ("#263367"); a text's `accent` (the
+    # headline's first part, the key points' markers); a panel's or shape's corner `radius` (fraction of the image's
+    # shorter side); a shape's or panel's `name` in the Layers list ("Text panel", "Button"); and on the text panel,
+    # the image's `design` ("left-indigo-tab"), so the post's next image gets a different one; `shadow` False: a glass
+    # panel without its drop shadow (the text panel beside a post's picture, so nothing falls on the picture).
+    style: str | None = None
+    size: float | None = None
+    color: str | None = None
+    accent: str | None = None
+    radius: float | None = None
+    name: str | None = None
+    design: str | None = None
+    shadow: bool | None = None
 
 
 class EditVersionManualRequest(BaseModel):
@@ -1562,6 +1679,7 @@ def edit_version_manual(
         source_graphic = source_version.graphic or {}
         source_missing_info = source_version.missing_info or []
         source_visual_direction = source_version.visual_direction or {}
+        used_designs = _designs_in_use(session, post_id) if needs_full_regen else []
         # Where each line is taken from: a line the person left as it was keeps its sources; one they changed or
         # added is marked as edited by hand. A version that had no citations gives none.
         old_cited = _citation_records(session, [source_version.id]).get(source_version.id)
@@ -1586,7 +1704,7 @@ def edit_version_manual(
             # Came from the Layers tool - same background, new positions,
             # so this version STAYS layer-editable.
             background_image_link = payload.staged_background_image_link
-            image_layers = [layer.model_dump() for layer in payload.staged_layers]
+            image_layers = [layer.model_dump(exclude_none=True) for layer in payload.staged_layers]
         # Otherwise this came from the AI-brush tool, which operates on the
         # flat composited picture and necessarily re-flattens it - this
         # version is a plain picture again, not layer-editable, same as any
@@ -1605,6 +1723,8 @@ def edit_version_manual(
             brand_file_link=ctx["brand_file_link"],
             other_assets=ctx["other_assets"],
             visual_direction=source_visual_direction,
+            graphic=source_graphic,
+            used_designs=used_designs,
         )
 
     with get_session() as session:
@@ -1774,6 +1894,7 @@ def edit_version_ai(
         source_graphic = source_version.graphic or {}
         source_missing_info = source_version.missing_info or []
         source_visual_direction = source_version.visual_direction or {}
+        used_designs = _designs_in_use(session, post_id) if payload.regenerate_image else []
 
     try:
         result = EditLLM(config.azure).apply_edit(
@@ -1799,7 +1920,7 @@ def edit_version_ai(
         image_link = payload.staged_image_link
         if payload.staged_background_image_link and payload.staged_layers is not None:
             background_image_link = payload.staged_background_image_link
-            image_layers = [layer.model_dump() for layer in payload.staged_layers]
+            image_layers = [layer.model_dump(exclude_none=True) for layer in payload.staged_layers]
     elif payload.regenerate_image:
         image_brief, background_image_link, image_layers, image_link = _generate_image_for_post(
             industry_name=ctx["industry_name"],
@@ -1813,6 +1934,8 @@ def edit_version_ai(
             brand_file_link=ctx["brand_file_link"],
             other_assets=ctx["other_assets"],
             visual_direction=source_visual_direction,
+            graphic=source_graphic,
+            used_designs=used_designs,
         )
 
     # The Edit agent cites the caption it wrote; the graphic is unchanged, so its lines keep the sources they had
@@ -1906,6 +2029,9 @@ def generate_image(
         image_text = version.image_text
         version_caption = version.caption
         version_visual_direction = version.visual_direction or {}
+        version_graphic = version.graphic or {}
+        # The post's designs, this version's own included: a new image of it looks different.
+        used_designs = _designs_in_use(session, post_id)
         version_id = version.id
         version_number = version.version_number
         platform_id = platform.id
@@ -1930,6 +2056,8 @@ def generate_image(
             brand_file_link=ctx["brand_file_link"],
             other_assets=ctx["other_assets"],
             visual_direction=version_visual_direction,
+            graphic=version_graphic,
+            used_designs=used_designs,
         )
     except HTTPException:
         with get_session() as session:
@@ -2007,7 +2135,7 @@ def render_layers_endpoint(
         if font_asset is not None:
             font_path = resolve_asset_path(font_asset.file_link)
 
-    layer_dicts = [layer.model_dump() for layer in payload.layers]
+    layer_dicts = [layer.model_dump(exclude_none=True) for layer in payload.layers]
     try:
         composite_bytes = render_layers(background_bytes, layer_dicts, resolve_asset_path, font_path)
     except Exception as exc:

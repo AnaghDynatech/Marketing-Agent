@@ -14,7 +14,11 @@ How a post is shaped
 - LAYOUTS (what the graphic looks like): `headline_boxes` (headline + three
   boxes + a bottom line), `carousel`, `one_pager`, `event_or_webinar`. The layout
   is chosen from the topic ("auto") or fixed by the caller. Boxes are only one
-  option - a post does not need them.
+  option - a post does not need them. The app offers only ENABLED_LAYOUTS (one-
+  pagers since 18 Dec 2026); resolve_layout maps anything else to the default.
+- What code can fix it fixes (tidy_graphic, tidy_visual_direction, hashtag top-up)
+  instead of asking the model again. When a rule is broken, the second request
+  carries the first answer, and whichever answer breaks fewer rules is kept.
 - The house rules (facts, voice, graphic text limits, caption shape) and one
   marketing-written example per layout live in SYSTEM_PROMPT / _EXAMPLES below.
   They come from reading 207 marketing files. Examples teach the SHAPE only.
@@ -66,6 +70,8 @@ import json
 import logging
 import re
 import socket
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -73,6 +79,7 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any, Callable
 
+import feedparser
 from openai import APIError, OpenAI
 
 from research_agent.config import AzureOpenAIConfig
@@ -85,25 +92,42 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------------------------
-LAYOUTS = ("headline_boxes", "carousel", "one_pager", "event_or_webinar")
+LAYOUTS = ("headline_boxes", "carousel", "one_pager", "event_or_webinar")  # every layout the agent knows
 LAYOUT_LABELS = {
     "headline_boxes": "a headline with three short boxes and a bottom line",
     "carousel": "a carousel (cover, content slides, closing slide)",
     "one_pager": "a one-page explainer with sections",
     "event_or_webinar": "an event or webinar announcement",
 }
+# The layouts the app offers. Marketing's goal for now (18 Dec 2026): one-pagers only. Put a name back here to offer
+# that layout again; the agent still knows all of LAYOUTS.
+ENABLED_LAYOUTS = ("one_pager",)
+DEFAULT_LAYOUT = ENABLED_LAYOUTS[0]
+
+
+def resolve_layout(layout: str | None) -> str:
+    """The layout a post really gets: an enabled layout as asked; "auto", a switched-off layout or none (an old
+    version's) -> the default, or "auto" while several layouts are enabled."""
+    if layout in ENABLED_LAYOUTS:
+        return layout
+    if layout == "auto" and len(ENABLED_LAYOUTS) > 1:
+        return "auto"
+    return DEFAULT_LAYOUT
 
 # Added to the graphic in code (never written by the model). Set to "" to switch it off.
 CONTACT_LINE = "sales@dynatechconsultancy.com | www.dynatechconsultancy.com"
 
 SOURCE_FETCH_MODES = ("auto", "always", "never")  # auto / always: read every source's page; never: titles only
 
-# Caption (measured on the 25 captions marketing wrote)
-CAPTION_MIN_CHARS = 350
-CAPTION_MAX_CHARS = 900           # prompt asks for 350-700; this is the hard check
+# Caption. Marketing's 18 product one-pager captions (2025): 182 to 501 characters, median 326; 4 short paragraphs;
+# first line median 50 characters; 12 of 18 name DynaTech; none ends with a question.
+CAPTION_MIN_CHARS = 200           # hard checks (a retry below / above these)
+CAPTION_MAX_CHARS = 900
+CAPTION_TARGET_CHARS = (250, 500)  # what the prompt asks for
+HOOK_TARGET_CHARS = 60
 CAPTION_EVENT_MIN_CHARS = 120
 CAPTION_EVENT_MAX_CHARS = 1000
-CAPTION_MIN_PARAGRAPHS = 3
+CAPTION_MIN_PARAGRAPHS = 2
 CAPTION_MAX_PARAGRAPHS = 5
 CAPTION_EVENT_MIN_PARAGRAPHS = 2
 CAPTION_EVENT_MAX_PARAGRAPHS = 8
@@ -123,11 +147,16 @@ CAROUSEL_COVER_LINE_MAX_WORDS = 20
 CAROUSEL_TITLE_MAX_WORDS = 10
 CAROUSEL_BODY_MAX_WORDS = 50
 CTA_LINE_MAX_WORDS = 25
+# One-pager: Marketing's 11 product one-pagers have 142 to 273 words (median 191), 3 to 5 labelled sections and
+# mostly "Lead: text" bullets of about 10 words.
 ONE_PAGER_SECTIONS = (3, 5)
 ONE_PAGER_SUBHEAD_MAX_WORDS = 22
+ONE_PAGER_SECTION_TITLE_MAX_WORDS = 8
+ONE_PAGER_SECTION_BODY_MAX_WORDS = 70
 ONE_PAGER_BULLETS_MAX = 6
 ONE_PAGER_BULLET_MAX_WORDS = 18
-ONE_PAGER_TOTAL_MAX_WORDS = 260
+ONE_PAGER_TARGET_WORDS = (170, 240)
+ONE_PAGER_TOTAL_MAX_WORDS = 280
 EVENT_DETAILS_MAX_LINES = 8
 EVENT_DETAIL_MAX_WORDS = 20
 
@@ -143,6 +172,7 @@ AVOID_ITEM_MAX_WORDS = 10
 _BASELINE_AVOID = [
     "a competitor's logo or name (SAP, Oracle, Salesforce, Workday, etc.)",
     "any real customer, partner or attendee name, email, phone number, or screenshot of real data",
+    "human faces: portraits, facial close-ups or any scene where a person's face stands out",
 ]
 
 _BANNED_PHRASES = ("game-changer", "game changer", "revolutionary", "cutting-edge", "dynatech consultancy")
@@ -163,22 +193,34 @@ _PRODUCT_TAG_SOURCE = {
     "powerplatform": r"power\s*platform",
     "copilotstudio": r"copilot\s*studio",
     "powerpages": r"power\s*pages",
+    "powerbi": r"power\s*bi\b",
     "azure": r"\bazure\b",
 }
+_PRODUCT_TAG_NAMES = {
+    "dynamics365": "#Dynamics365",
+    "microsoftfabric": "#MicrosoftFabric",
+    "powerplatform": "#PowerPlatform",
+    "copilotstudio": "#CopilotStudio",
+    "powerpages": "#PowerPages",
+    "powerbi": "#PowerBI",
+    "azure": "#Azure",
+}
 
+# Hook angles, one per version. Marketing's one-pager captions open with a short line: "Smarter, safer portals are
+# here.", "Approval flow made simple and powerful.", "Smart Assist is going away - what's next?"
 _ANGLES = [
-    "question: open with a question the reader will recognise from their own work",
-    "bold claim: open with one confident statement that reframes the problem",
-    "problem to solution: name the pain in the first line and give the fix in the second",
-    "specific fact: open with the most concrete number or named feature in the source",
-    "scenario: open with a short everyday situation the reader knows (no named customer)",
+    "announcement: open with one short, confident line on what is new",
+    "outcome: open with the result the reader gets, in a few words",
+    "problem to solution: name the pain in the first line and give the fix in the next",
+    "specific fact: open with the most concrete number, date or named feature in the source",
+    "question: open with a short question the reader will recognise from their own work",
 ]
 
 # ---------------------------------------------------------------------------------------------
 # The prompt
 # ---------------------------------------------------------------------------------------------
 SYSTEM_PROMPT = """You are the Content Agent of a B2B marketing system for DynaTech Systems, a \
-Microsoft Gold Partner. You are given one topic, already researched, for the industry "{industry}" \
+Microsoft Solutions Partner. You are given one topic, already researched, for the industry "{industry}" \
 and the platform "{platform}". Write exactly {n} version(s) of one post.
 
 A post is two things: (1) the TEXT that goes on the graphic - you only decide what the graphic \
@@ -217,8 +259,8 @@ the detail lives, so read them and use them to fill the boxes, slides and sectio
 not try to cover the whole page.
 - Condense. Turn page sentences into short labels and short statements in your own words. Do not \
 copy long passages, navigation text, cookie notices, prices, or other products found on a page.
-- Use only the parts of the sources that are about THIS topic. If a source and the topic's caption \
-disagree, follow the topic's caption.
+- Use only the parts of the sources that are about THIS topic. The topic's caption and short brief are a \
+summary another agent wrote from these sources: if they disagree with a numbered source, follow the source.
 - Every point you take from a source still names it in `citations`.
 - If the sources do not give enough distinct points for the layout, do not pad. In "auto" choose a \
 layout that needs fewer points; if the layout is fixed, use fewer boxes, slides or sections (down to \
@@ -264,22 +306,24 @@ specific product screen or UI the source describes, an icon-based diagram of ste
 lists, or a realistic scene a {industry} professional would recognize. Ground it in the source \
 material; if the source does not describe anything specific enough, describe a plain, generic \
 visual instead of inventing a specific screen, product UI or number that is not in the source.
+- Never a human face: no portraits, facial close-ups or scenes where a person's face stands out. Show \
+products, screens, icons, diagrams, places or objects instead.
 - `avoid`: up to {avoid_max_items} short things the image must NOT show, specific to this topic \
 (for example a named competitor only if the source contrasts against it). Leave empty if nothing \
 specific applies - code adds its own baseline safety rules regardless.
 
 CAPTION RULES
-- 350 to 700 characters (event and webinar captions may be shorter or longer). Never over \
-{max_caption_chars}.
-- 3 to 5 short paragraphs separated by a blank line, 1 to 3 sentences each (event and webinar \
-captions may use 2).
-- The first line is the hook and must end within the first {fold_chars} characters, because most \
-readers never tap "see more". Follow the angle given for each version below.
-- The second paragraph carries one concrete detail from the source.
-- Close with ONE specific next step tied to this exact topic: a question that invites the reader \
-to answer in the comments, an invitation to swipe or read the source, or an invitation to find us \
-at an event. Never a generic line such as "review these updates", "evaluate your options" or "let \
-us know your thoughts".{source_type_cta_rule}
+- {caption_min} to {caption_max} characters (event and webinar captions may be shorter or longer). \
+Never over {max_caption_chars}. Short and specific beats long and general.
+- 3 to 4 short paragraphs separated by a blank line, 1 to 2 sentences each, never more than 3 (event \
+and webinar captions may use 2).
+- The first line is the hook: one short line, ideally under {hook_chars} characters, and it must end \
+within the first {fold_chars} characters, because most readers (on mobile) never tap "see more". \
+Follow the angle given for each version below.
+- The second paragraph carries the most concrete detail from the source (what changed, a named \
+feature, a number or a date).
+- {caption_close_rule} Never a generic line such as "review these updates", "evaluate your \
+options" or "let us know your thoughts".{source_type_cta_rule}
 - No emojis in product or insight captions. Event and webinar captions may use up to four \
 functional markers for a date, time, place or link (calendar, clock, pin, link) and no other emoji.
 - Do not include hashtags in the caption text - hashtags are returned separately, shared by all \
@@ -302,7 +346,8 @@ Also return once for the whole post (shared by every version):
 - hashtags: 3 to 5, no spaces inside a tag, no # symbol - the code adds it. Put the main Microsoft \
 product family named in the source first (for example Dynamics365, MicrosoftFabric, PowerPlatform, \
 CopilotStudio, PowerPages), then the industry or theme. Every other tag must come from the topic's \
-own words. Never invent an event hashtag. Do not pad.
+own words: each word of a tag must appear in the topic or in source [1], or the code drops the tag. \
+Never invent an event hashtag. Do not pad.
 
 {examples_block}
 Return JSON that matches the schema."""
@@ -321,10 +366,19 @@ _LAYOUT_CARDS = {
 - slides: 4 to 6 content slides, so 6 to 8 slides in all with the cover and the closing slide. Each slide `title` is a statement of ONE idea, at most 10 words (typical: 7); `body` is 15 to 35 words, never more than 50. boxes, sections and details stay empty.
 - Order for a product update: what changed, then one feature or step per slide, then a recap slide ("why it matters"). Order for an insight: the problem or claim, then 3 to 5 points (signs, ways, myths, what to standardise), then the reframe.
 - cta_line = the closing slide: a question or invitation tied to this topic, then how DynaTech Systems helps with this exact topic. One or two short sentences, at most 25 words.""",
-    "one_pager": """LAYOUT CARD - one_pager: one page for a single product update or explainer (about 195 words in marketing's files, never more than 260 for all graphic text together).
-- headline: at most 14 words (typical: 11). subheadline: ONE sentence at most 22 words, or empty.
-- sections: 3 to 5, in this order: an overview (2 to 3 sentences: what it is and why now), then 1 to 3 sections such as "What It Does" or "Key Capabilities", then "Why It Matters" (1 to 2 sentences). Section `title` is a plain label. Give each section a `body` OR `bullets` (3 to 6 bullets, each at most 18 words, written as "Lead: text" with a 2 to 4 word lead). A "Key Benefits" section with exactly 3 bullets is optional.
-- cta_line: one sentence tied to this topic. boxes, slides and details stay empty.""",
+    "one_pager": f"""LAYOUT CARD - one_pager: one page that explains ONE product update, feature or idea. Marketing's product one-pagers have 142 to 273 words (median about 190), {ONE_PAGER_SECTIONS[0]} to {ONE_PAGER_SECTIONS[1]} labelled sections, and most of the substance in short "Lead: text" bullets.
+- headline: names the product or feature and what it gives the reader, at most {HEADLINE_MAX_WORDS} words (typical: 10 to 12), in Title Case like marketing's (short words such as a, and, for, in, of, to, with stay lowercase). A colon or dash form works well, for example "Generative Pages with GPT-5: Smarter, Faster, More Reliable" or "Strengthen Power Pages Security with CodeQL Scan".
+- subheadline: ONE sentence, at most {ONE_PAGER_SUBHEAD_MAX_WORDS} words: what it is and why it matters now. Leave it empty only when the overview already says exactly this.
+- sections: {ONE_PAGER_SECTIONS[0]} to {ONE_PAGER_SECTIONS[1]}, in this order:
+  1. An opening section titled "Overview" (or a plain question such as "What Is <the feature>?"): a `body` of 2 to 3 sentences on what it is, what is new and why now. No bullets.
+  2. One or two sections with the substance, titled for example "Key Capabilities", "What's New", "What It Does", "How It Works", "Key Benefits" or "What This Means for Your Business": 3 to {ONE_PAGER_BULLETS_MAX} `bullets` each, every bullet written as "Lead: text" - a 2 to 4 word lead, a colon, then the point - at most {ONE_PAGER_BULLET_MAX_WORDS} words for the whole bullet. Add a one-sentence `body` before the bullets only when it says something the bullets do not - never a filler line such as "Core features you should know." Capabilities and benefits go in different sections, and no point appears twice.
+  3. Only if a source gives it: "How to Access" or "Availability" (where to switch it on, the licence, the preview or release date) as a short `body`. Never invent one.
+  4. "Why It Matters" (or "The Bottom Line"): a `body` of 1 to 2 sentences on what it changes for the reader's business. No bullets.
+- Section titles are short plain labels in Title Case (at most {ONE_PAGER_SECTION_TITLE_MAX_WORDS} words), each different; they need no citation. A section `body` is at most {ONE_PAGER_SECTION_BODY_MAX_WORDS} words.
+- All graphic text together (headline, subheadline, sections and cta_line): aim for {ONE_PAGER_TARGET_WORDS[0]} to {ONE_PAGER_TARGET_WORDS[1]} words, never more than {ONE_PAGER_TOTAL_MAX_WORDS}. A thin source gets fewer and shorter sections, never padding.
+- cta_line: one line that ties DynaTech Systems to this exact topic and invites the reader to talk, at most {CTA_LINE_MAX_WORDS} words. A short question plus a short invitation is fine, for example "Want to secure your Power Pages with CodeQL? Let's talk." or "Transform your apps with DynaTech Systems and unlock Generative Pages with GPT-5." The code adds the email and website under it.
+- boxes, slides, details and bottom_line stay empty.
+- Caption: 3 to 4 short paragraphs. Paragraph 1 is a short hook line (what is new, or the outcome). Paragraph 2 gives the most concrete detail from the sources. Paragraph 3 says who it helps or why it matters. The last line says how DynaTech Systems helps with this exact topic and invites the reader to connect.""",
     "event_or_webinar": """LAYOUT CARD - event_or_webinar: an announcement for an event, conference or webinar. It needs facts the person who typed the topic provides; you cannot find them.
 - Needed facts: event or webinar name, dates (and time with time zone for a webinar), venue and city, DynaTech's role (sponsor level, speaker, attendee), booth number, session title, day, time and room if a session is mentioned, speaker names and job titles, registration or recording link. Anything missing from the source: write "TBC" there and add "Needs the <fact>." to `missing_info`. Never invent an agenda item, speaker or number.
 - headline: "DynaTech Systems is Attending", "I'm Speaking at" or the webinar title (use the wording the source uses). subheadline: the event name, or for a webinar ONE sentence (at most 30 words) on what attendees will see.
@@ -382,22 +436,62 @@ Swipe through for what to standardize, what to let flex, and a simple test for e
 
 At Convergence 2026? Join JT Gorrell’s case study session on Dec 9 to see how one global manufacturer did it.
 hashtags: #Dynamics365 #Manufacturing #SupplyChain #ERP #Convergence2026""",
-    "one_pager": """headline: Protecting Your Organization with the Phishing Detection Security Agent for Power Pages
+    "one_pager": """Example 1 - marketing's one-pager on the Phishing Detection Security Agent (bullets put in the "Lead: text" form)
+headline: Protecting Your Organization with the Phishing Detection Security Agent for Power Pages
 subheadline: (empty)
 sections:
   - Overview: Power Pages now includes a built-in Phishing Detection Security Agent to strengthen site security. As organizations rely more on external-facing portals, this agent helps detect and block phishing attempts before they impact users.
   - What It Does: It continuously scans public Power Pages sites, identifies suspicious behavior, and triggers immediate protective actions, reducing reliance on external reports and keeping your environment safer.
   - Key Benefits
-      * Enhanced trust & security: Prevents phishing threats from being hosted on your portals.
+      * Enhanced trust and security: Prevents phishing threats from being hosted on your portals.
       * Secure by default: Proactive monitoring catches issues early.
       * Actionable alerts: Admins receive clear notifications for quick response.
   - Capabilities at a Glance
-      * Automatic suspension of confirmed phishing sites.
-      * Multi-channel notifications via email, Teams, and PPAC.
-      * Dispute support to reinstate legitimate sites flagged incorrectly.
+      * Automatic suspension: Confirmed phishing sites are suspended automatically.
+      * Multi-channel notifications: Alerts arrive by email, in Teams and in PPAC.
+      * Dispute support: Legitimate sites flagged by mistake can be reinstated.
 cta_line: Strengthen your Power Pages security with proactive protection.
 visual_direction: eye_catcher_needed: true | eye_catcher_text: NOW AVAILABLE | primary_visual: A Power Pages admin screen showing a flagged phishing site being automatically suspended, with a shield icon overlay | avoid: (none)
-caption: (not part of the marketing file - write it by the caption rules)""",
+
+Example 2 - marketing's one-pager on case enrichment simulation in Dynamics 365 Customer Service (shortened; the cta_line is ours)
+headline: Test AI Accuracy Before It Reaches Production in Dynamics 365 Customer Service
+subheadline: Run case enrichment simulations to validate AI-powered field predictions using real support data.
+sections:
+  - Overview: AI-driven case enrichment can improve how support teams handle incoming requests, but prediction quality matters. The new Case Management Agent simulation lets administrators check prediction accuracy before enabling it in production.
+  - Key Capabilities
+      * Flexible test data: Use historical case records or upload sample email and chat data through Excel.
+      * Field-level accuracy reports: See how accurately the AI predicts each case field.
+      * Side-by-side comparison: Compare predicted values with actual case data.
+      * Exportable results: Download simulation reports in Excel for stakeholder review.
+      * Shadow run validation: Test on live data without writing changes back to records.
+  - How to Access: Copilot Service admin center > Case settings > Case Management Agent > Case creation and update > Simulation.
+  - Why It Matters: Instead of enabling AI enrichment blindly, administrators can validate prediction quality in advance, reduce risk and fine-tune configurations before rollout.
+cta_line: Planning AI case enrichment in Dynamics 365 Customer Service? Let's talk.
+visual_direction: eye_catcher_needed: true | eye_catcher_text: NEW CAPABILITY | primary_visual: An icon-based diagram of the simulation: historical cases go in, predicted fields are compared with actual values, an accuracy report comes out | avoid: (none)
+
+Captions marketing wrote for one-pager posts (their email line left out: contact details are handled in code)
+  Caption A:
+    Smarter Quality Compliance Starts Here!
+
+    The latest public preview (Version 10.0.44) introduces advanced features to streamline quality control, reduce risk, and improve compliance, from CAPA management and test instrument calibration to electronic batch records and customer-specific COAs.
+
+    At DynaTech Systems, we help businesses implement these capabilities to drive smarter, safer, and more efficient supply chains.
+
+    Connect with us to get started.
+  Caption B:
+    Smarter agents. Smarter business.
+
+    Microsoft has integrated GPT-5 into Copilot Studio, bringing more intelligent, context-aware automation.
+
+    With GPT-5, your AI agents can handle complex workflows, make sharper decisions, and deliver faster, more accurate results.
+
+    Put GPT-5 to work and transform the way your business operates. Talk to our experts.
+  Caption C:
+    Approval flow made simple and powerful.
+
+    Advanced Approvals in Copilot Studio turns real-world steps into one smooth path, with multi-stage sign-offs and IF-THEN rules built right in.
+
+    Need it running at your workplace? Reach out to DynaTech Systems and we'll help set it up.""",
     "event_or_webinar": """headline: DynaTech Systems is Attending
 subheadline: Community Summit NA 2026
 details:
@@ -405,7 +499,7 @@ details:
   - October 11–15, 2026
   - Gaylord Opryland, Nashville, TN
 cta_line: Meet our team at the Summit
-visual_direction: eye_catcher_needed: true | eye_catcher_text: WE'RE ATTENDING | primary_visual: A realistic conference-hall scene with a DynaTech team at a booth, attendees walking by | avoid: any real attendee's face or name being identifiable
+visual_direction: eye_catcher_needed: true | eye_catcher_text: WE'RE ATTENDING | primary_visual: An empty, branded conference booth on a show floor, with the event signage in soft focus behind it | avoid: people in the frame
 caption:
 Our team is heading to Nashville.
 
@@ -438,18 +532,49 @@ def _examples_block(layout: str) -> str:
     return "\n".join(parts)
 
 
-def _angles_block(version_count: int) -> str:
-    if version_count <= 1:
+def _angles_block(version_count: int, start: int = 0) -> str:
+    """The hook angle of each version. `start`: how many versions the post already has (Regenerate writes one more,
+    so it gets the next angle instead of always the first)."""
+    if version_count <= 1 and not start:
         return ""
+    if version_count <= 1:
+        return f"\nVERSION\n- Hook angle for this version: {_ANGLES[start % len(_ANGLES)]}\n"
     lines = [
         "\nVERSIONS\n- Make the versions genuinely different, not reworded copies. Different hook angle per version:"
     ]
     for i in range(version_count):
-        lines.append(f"  - Version {i + 1}: {_ANGLES[i % len(_ANGLES)]}")
+        lines.append(f"  - Version {i + 1}: {_ANGLES[(start + i) % len(_ANGLES)]}")
     lines.append(
         "  Also change which points lead the graphic and the wording of the headline and `cta_line`. "
         "Each version needs its own headline.\n"
     )
+    return "\n".join(lines)
+
+
+# How each layout's caption ends. Marketing's one-pager captions close on how DynaTech helps and an invitation to
+# connect (12 of 18 name DynaTech, none ends with a question).
+_CAPTION_CLOSE = {
+    "one_pager": (
+        "Close with ONE short paragraph that says how DynaTech Systems helps with this exact topic and invites the "
+        "reader to connect, worded differently in every version (no two versions may share a sentence, the closing "
+        "one included) and differently from the graphic's cta_line. Do not end with a question."
+    ),
+}
+_CAPTION_CLOSE_DEFAULT = (
+    "Close with ONE specific next step tied to this exact topic: a question that invites the reader to answer in the "
+    "comments, an invitation to swipe or read the source, or an invitation to find us at an event."
+)
+
+
+def _existing_versions_block(existing: list[dict] | None) -> str:
+    """The versions a post already has, so a regenerated one says something new."""
+    shown = [e for e in existing or [] if _s(e.get("headline")) or _s(e.get("hook"))]
+    if not shown:
+        return ""
+    lines = ["\n\nThis post already has these versions. Write a new one that differs from all of them: a different "
+             "hook, a different headline and a different point leading the graphic."]
+    for e in shown:
+        lines.append(f"- headline: {_s(e.get('headline')) or '(none)'} | first line: {_s(e.get('hook')) or '(none)'}")
     return "\n".join(lines)
 
 
@@ -520,8 +645,12 @@ def _tool_schema(layout: str = "auto") -> dict:
 # ---------------------------------------------------------------------------------------------
 # Pure checks (no API, no DB) - unit-testable
 # ---------------------------------------------------------------------------------------------
+_WORDLIKE_RE = re.compile(r"[A-Za-z0-9]")
+
+
 def _wc(text: str) -> int:
-    return len((text or "").split())
+    """Words, as a reader counts them: a dash, "&" or ">" standing on its own is not a word."""
+    return sum(1 for w in (text or "").split() if _WORDLIKE_RE.search(w))
 
 
 def _s(value: Any) -> str:
@@ -549,18 +678,79 @@ def image_text_from(g: dict) -> str:
     return "\n".join(p for p in (_s(g.get("headline")), support) if p)
 
 
-def _one_statement(text: str, label: str) -> list[str]:
+def _one_statement(text: str, label: str, max_sentences: int = 1) -> list[str]:
     """A headline/title/line that reads as more than one sentence is almost
     always two source snippets stitched together with no connecting grammar
     - the model satisfying "cite a verbatim snippet" by pasting the snippet
     itself as the visible text, rather than writing its own complete
     sentence around the fact. Applied only to fields a layout card calls a
     single statement/idea - never to a body/section, which may legitimately
-    run multiple sentences."""
+    run multiple sentences.
+
+    `max_sentences=2` (headlines and calls to action) also allows the house
+    style of two short, complete sentences ("One ERP. Many Plants.", "Want to
+    secure your portal? Let's talk."): each must end with . ! or ?, so an
+    unfinished fragment still fails."""
     text = _s(text)
-    if text and len(validation.sentences(text)) > 1:
-        return [f"{label} reads as more than one sentence - rewrite it as one complete sentence or phrase"]
-    return []
+    parts = validation.sentences(text) if text else []
+    if len(parts) <= 1:
+        return []
+    if len(parts) <= max_sentences and all(p[-1] in ".!?" for p in parts):
+        return []
+    return [f"{label} reads as more than one sentence - rewrite it as one complete sentence or phrase"]
+
+
+# Fields each layout leaves empty: cleared in code (tidy_graphic) instead of costing the model a second answer.
+_UNUSED_FIELDS = {
+    "headline_boxes": ("slides", "sections", "details", "subheadline", "cta_line"),
+    "carousel": ("boxes", "sections", "details", "bottom_line"),
+    "one_pager": ("boxes", "slides", "details", "bottom_line"),
+    "event_or_webinar": ("boxes", "slides", "sections", "bottom_line"),
+}
+_LIST_FIELDS = ("boxes", "slides", "sections", "details")
+_BULLET_MARK_RE = re.compile(r"^\s*(?:[-*•‣▪●–—]|\d+[.)])\s+")
+
+
+def tidy_graphic(g: Any, layout: str) -> dict:
+    """The graphic block with what code can fix fixed: text trimmed, list marks the model typed ("- ", "1. ") taken
+    off bullets, empty items dropped, and the fields this layout does not use emptied."""
+    g = g if isinstance(g, dict) else {}
+    out: dict[str, Any] = {k: _s(g.get(k)) for k in ("headline", "subheadline", "bottom_line", "cta_line")}
+    out["boxes"] = [
+        {"title": _s(b.get("title")), "detail": _s(b.get("detail"))}
+        for b in g.get("boxes") or [] if isinstance(b, dict) and _s(b.get("title"))
+    ]
+    out["slides"] = [
+        {"title": _s(s.get("title")), "body": _s(s.get("body"))}
+        for s in g.get("slides") or [] if isinstance(s, dict) and (_s(s.get("title")) or _s(s.get("body")))
+    ]
+    sections = []
+    for sec in g.get("sections") or []:
+        if not isinstance(sec, dict):
+            continue
+        bullets = [_BULLET_MARK_RE.sub("", _s(x)) for x in sec.get("bullets") or []]
+        item = {"title": _s(sec.get("title")), "body": _s(sec.get("body")), "bullets": [x for x in bullets if x]}
+        if item["title"] or item["body"] or item["bullets"]:
+            sections.append(item)
+    out["sections"] = sections
+    out["details"] = [_s(d) for d in g.get("details") or [] if _s(d)]
+    for name in _UNUSED_FIELDS.get(layout, ()):
+        out[name] = [] if name in _LIST_FIELDS else ""
+    return out
+
+
+def tidy_visual_direction(vd: Any) -> dict:
+    """The visual direction with its eye-catcher made consistent in code: a badge is shown only when the model both
+    asked for one and wrote its text."""
+    vd = vd if isinstance(vd, dict) else {}
+    text = _s(vd.get("eye_catcher_text"))
+    needed = bool(vd.get("eye_catcher_needed")) and bool(text)
+    return {
+        "eye_catcher_needed": needed,
+        "eye_catcher_text": text if needed else "",
+        "primary_visual": _s(vd.get("primary_visual")),
+        "avoid": [_s(a) for a in vd.get("avoid") or [] if _s(a)],
+    }
 
 
 def check_graphic(g: dict, layout: str) -> list[str]:
@@ -570,7 +760,7 @@ def check_graphic(g: dict, layout: str) -> list[str]:
     headline = _s(g.get("headline"))
     if not headline:
         problems.append("the graphic has no headline")
-    problems += _one_statement(headline, "headline")
+    problems += _one_statement(headline, "headline", max_sentences=2)
     text = graphic_text(g)
     if _EMOJI_RE.search(text):
         problems.append("the graphic text contains an emoji")
@@ -638,29 +828,41 @@ def check_graphic(g: dict, layout: str) -> list[str]:
         problems += _one_statement(g.get("subheadline"), "subheadline")
         if not ONE_PAGER_SECTIONS[0] <= len(sections) <= ONE_PAGER_SECTIONS[1]:
             problems.append(f"needs {ONE_PAGER_SECTIONS[0]} to {ONE_PAGER_SECTIONS[1]} sections, got {len(sections)}")
+        titles = []
         for i, sec in enumerate(sections, 1):
             bullets = sec.get("bullets") or []
-            if not _s(sec.get("title")):
+            title, body = _s(sec.get("title")), _s(sec.get("body"))
+            titles.append(title.lower())
+            if not title:
                 problems.append(f"section {i} has no title")
-            if not _s(sec.get("body")) and not bullets:
+            elif _wc(title) > ONE_PAGER_SECTION_TITLE_MAX_WORDS:
+                problems.append(f"section {i} title is over {ONE_PAGER_SECTION_TITLE_MAX_WORDS} words; use a short label")
+            if not body and not bullets:
                 problems.append(f"section {i} has neither a body nor bullets")
+            if _wc(body) > ONE_PAGER_SECTION_BODY_MAX_WORDS:
+                problems.append(f"section {i} body has {_wc(body)} words; the limit is {ONE_PAGER_SECTION_BODY_MAX_WORDS}")
             if len(bullets) > ONE_PAGER_BULLETS_MAX:
                 problems.append(f"section {i} has {len(bullets)} bullets; the limit is {ONE_PAGER_BULLETS_MAX}")
             if any(_wc(_s(x)) > ONE_PAGER_BULLET_MAX_WORDS for x in bullets):
                 problems.append(f"section {i} has a bullet over {ONE_PAGER_BULLET_MAX_WORDS} words")
+        if len(set(titles)) < len(titles):
+            problems.append("two sections have the same title")
         total = _wc(text)
         if total > ONE_PAGER_TOTAL_MAX_WORDS:
             problems.append(f"the graphic has {total} words; the limit is {ONE_PAGER_TOTAL_MAX_WORDS}")
-        if not _s(g.get("cta_line")):
+        cta = _s(g.get("cta_line"))
+        if not cta:
             problems.append("cta_line is empty")
-        problems += _one_statement(g.get("cta_line"), "cta_line")
+        elif _wc(cta) > CTA_LINE_MAX_WORDS:
+            problems.append(f"cta_line has {_wc(cta)} words; the limit is {CTA_LINE_MAX_WORDS}")
+        problems += _one_statement(cta, "cta_line", max_sentences=2)
 
     elif layout == "event_or_webinar":
         if not 1 <= len(details) <= EVENT_DETAILS_MAX_LINES:
             problems.append(f"needs 1 to {EVENT_DETAILS_MAX_LINES} detail lines, got {len(details)}")
         if any(_wc(_s(d)) > EVENT_DETAIL_MAX_WORDS for d in details):
             problems.append(f"a detail line is over {EVENT_DETAIL_MAX_WORDS} words")
-        problems += _one_statement(g.get("cta_line"), "cta_line")
+        problems += _one_statement(g.get("cta_line"), "cta_line", max_sentences=2)
     return problems
 
 
@@ -703,7 +905,8 @@ def check_caption_house(caption: str, layout: str) -> list[str]:
     n = len(caption)
     lo, hi = (CAPTION_EVENT_MIN_CHARS, CAPTION_EVENT_MAX_CHARS) if event else (CAPTION_MIN_CHARS, CAPTION_MAX_CHARS)
     if not lo <= n <= hi:
-        problems.append(f"caption is {n} characters; aim for {lo} to {700 if not event else hi}")
+        aim = f"{lo} to {hi}" if event else f"{CAPTION_TARGET_CHARS[0]} to {CAPTION_TARGET_CHARS[1]}"
+        problems.append(f"caption is {n} characters; aim for {aim}")
     paras = len(validation.paragraphs(caption))
     plo, phi = (
         (CAPTION_EVENT_MIN_PARAGRAPHS, CAPTION_EVENT_MAX_PARAGRAPHS)
@@ -759,6 +962,25 @@ def _restore_product_tags(normalized: list[str], kept: list[str], source_text: s
             out.insert(0, t)
             have.add(key)
     return out[:HASHTAG_MAX]
+
+
+def _top_up_product_tags(tags: list[str], topic_text: str, source_text: str) -> list[str]:
+    """When the relevance filter leaves fewer than HASHTAG_MIN tags, adds the Microsoft product-family tags the topic
+    (first) or its sources really name, in the order they first appear. Never invents a tag."""
+    out = list(tags)
+    have = {t.lstrip("#").lower() for t in out}
+    for text in (topic_text, source_text):
+        found = []
+        for key, rx in _PRODUCT_TAG_SOURCE.items():
+            m = re.search(rx, text or "", re.IGNORECASE)
+            if m and key not in have:
+                found.append((m.start(), key))
+        for _, key in sorted(found):
+            if len(out) >= HASHTAG_MIN:
+                return out
+            out.append(_PRODUCT_TAG_NAMES[key])
+            have.add(key)
+    return out
 
 
 # ---------------------------------------------------------------------------------------------
@@ -873,9 +1095,19 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _download(url: str, timeout: float | None = None) -> tuple[bytes, str, str] | None:
+_PAGE_KINDS = ("html", "text/plain")
+_FEED_KINDS = ("xml",)  # RSS and Atom: text/xml, application/xml, application/rss+xml, application/atom+xml
+_ACCEPT = {
+    _PAGE_KINDS: "text/html,text/plain;q=0.9,*/*;q=0.1",
+    _FEED_KINDS: "application/rss+xml,application/atom+xml,application/xml;q=0.9,text/xml;q=0.9,*/*;q=0.1",
+}
+
+
+def _download(url: str, timeout: float | None = None,
+              kinds: tuple[str, ...] = _PAGE_KINDS) -> tuple[bytes, str, str] | None:
     """`timeout`: seconds to wait for each step of each request; _FETCH_TIMEOUT_SECONDS when not given. The Research
-    Agent's web search passes a longer one, since some Microsoft sites (Tech Community) are slow to answer."""
+    Agent's web search passes a longer one, since some Microsoft sites (Tech Community) are slow to answer. `kinds`:
+    the content types accepted (a page by default; _FEED_KINDS for a blog's feed); anything else is not downloaded."""
     opener = urllib.request.build_opener(_NoRedirect)
     current = url
     for _ in range(_MAX_REDIRECTS + 1):
@@ -883,7 +1115,7 @@ def _download(url: str, timeout: float | None = None) -> tuple[bytes, str, str] 
             logger.info("Source fetch refused for %s", current)
             return None
         req = urllib.request.Request(
-            current, headers={"User-Agent": _USER_AGENT, "Accept": "text/html,text/plain;q=0.9,*/*;q=0.1"}
+            current, headers={"User-Agent": _USER_AGENT, "Accept": _ACCEPT.get(kinds, "*/*")}
         )
         try:
             resp = opener.open(req, timeout=timeout or _FETCH_TIMEOUT_SECONDS)
@@ -898,7 +1130,7 @@ def _download(url: str, timeout: float | None = None) -> tuple[bytes, str, str] 
             return None
         with resp:
             ctype = resp.headers.get("Content-Type", "").lower()
-            if "html" not in ctype and "text/plain" not in ctype:
+            if not any(kind in ctype for kind in kinds):
                 logger.info("Source fetch skipped content type %r for %s", ctype, current)
                 return None
             body = resp.read(_MAX_DOWNLOAD_BYTES + 1)[:_MAX_DOWNLOAD_BYTES]
@@ -924,13 +1156,102 @@ def fetch_source_page(url: str) -> SourcePage | None:
         if len(text) < _MIN_USEFUL_CHARS or (len(text) < 1200 and _BLOCKED_PAGE_RE.search(text)):
             logger.info("Source page %s had no usable text (%d chars)", final_url, len(text))
             return None
-        if len(text) > _MAX_EXCERPT_CHARS:
-            cut = text[:_MAX_EXCERPT_CHARS]
-            last = max(cut.rfind(". "), cut.rfind("\n"))
-            text = cut[: last + 1] if last > _MAX_EXCERPT_CHARS // 2 else cut
-        return SourcePage(url=final_url, title=(parser.meta_title or parser.title).strip(), text=text.strip())
+        return SourcePage(url=final_url, title=(parser.meta_title or parser.title).strip(), text=_excerpt(text))
     except Exception:  # noqa: BLE001 - a source page must never break content generation
         logger.exception("Unexpected error reading source page %s", url)
+        return None
+
+
+def _excerpt(text: str) -> str:
+    """At most _MAX_EXCERPT_CHARS, cut after a full sentence or line when one ends in the second half."""
+    if len(text) > _MAX_EXCERPT_CHARS:
+        cut = text[:_MAX_EXCERPT_CHARS]
+        last = max(cut.rfind(". "), cut.rfind("\n"))
+        text = cut[: last + 1] if last > _MAX_EXCERPT_CHARS // 2 else cut
+    return text.strip()
+
+
+# ---------------------------------------------------------------------------------------------
+# An article from its blog's feed, when its page cannot be read
+# ---------------------------------------------------------------------------------------------
+# Some blogs refuse automated readers: every page of the Fabric Updates Blog (community.fabric.microsoft.com) answers
+# HTTP 403, while its feed carries each article in full. So when an article's page cannot be read and it came from a
+# blog source (app/routers/content.py `_blogs_of` gives the blogs it may come from as `feed_of`, the likeliest first),
+# the article is looked up in those blogs' feeds. A feed keeps only its newest entries (the Fabric one: 20, about two
+# weeks), so an older article can drop out of it; it is then unreadable, as before.
+FEED_MIN_ARTICLE_CHARS = 1000  # a feed entry with less text is a teaser, not the article
+_FEED_CACHE_SECONDS = 600
+# Where a blog keeps its feed, tried in order (the Research Agent's list: research_agent/fetchers/blog_fetcher.py).
+_FEED_SUFFIXES = ("", "feed/", "feed", "?feed=rss2")
+_feed_cache: dict[str, tuple[float, list[tuple[str, str, str]]]] = {}
+_feed_locks: dict[str, threading.Lock] = {}
+_feed_locks_guard = threading.Lock()
+
+
+def _article_key(url: str) -> tuple[str, str, tuple]:
+    """What makes two links the same article: the site (without www.), the path (any case, no trailing slash) and the
+    query without tracking tags (utm_...)."""
+    parsed = urllib.parse.urlparse(url.strip())
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    path = urllib.parse.unquote(parsed.path).rstrip("/").lower()
+    query = tuple(sorted((k, v) for k, v in urllib.parse.parse_qsl(parsed.query) if not k.lower().startswith("utm_")))
+    return host, path, query
+
+
+def _download_feed(blog_url: str) -> list[tuple[str, str, str]]:
+    """(link, title, article HTML) of each entry of the blog's feed: the first of its usual feed addresses that has
+    entries; [] when none does. The article HTML is the longest the entry gives (its full content or its summary)."""
+    base = blog_url if blog_url.endswith("/") else blog_url + "/"
+    for feed_url in dict.fromkeys(urllib.parse.urljoin(base, suffix) for suffix in _FEED_SUFFIXES):
+        got = _download(feed_url, kinds=_FEED_KINDS)
+        if got is None:
+            continue
+        entries = []
+        for entry in feedparser.parse(got[0]).entries:  # bytes: feedparser never opens a link itself
+            link = (entry.get("link") or "").strip()
+            if not link:
+                continue
+            bodies = [str(c.get("value") or "") for c in entry.get("content") or []] + [str(entry.get("summary") or "")]
+            entries.append((link, str(entry.get("title") or "").strip(), max(bodies, key=len)))
+        if entries:
+            return entries
+    return []
+
+
+def _feed_entries(blog_url: str) -> list[tuple[str, str, str]]:
+    """_download_feed, kept for _FEED_CACHE_SECONDS: a post built from several articles of one blog (and a Regenerate
+    soon after) downloads the feed once. A feed that could not be read is not kept, so the next post tries again."""
+    with _feed_locks_guard:
+        lock = _feed_locks.setdefault(blog_url, threading.Lock())
+    with lock:
+        cached = _feed_cache.get(blog_url)
+        if cached is not None and time.monotonic() - cached[0] < _FEED_CACHE_SECONDS:
+            return cached[1]
+        entries = _download_feed(blog_url)
+        if entries:
+            _feed_cache[blog_url] = (time.monotonic(), entries)
+        return entries
+
+
+def read_article_from_feed(url: str, blog_url: str) -> SourcePage | None:
+    """The article at `url` as the feed of `blog_url` gives it. None when the feed cannot be read, does not list the
+    article, or gives only a teaser (under FEED_MIN_ARTICLE_CHARS of text); never raises."""
+    try:
+        want = _article_key(url)
+        for link, title, html in _feed_entries(blog_url.strip()):
+            if _article_key(link) != want:
+                continue
+            parser = _TextExtractor()
+            parser.feed(html)
+            text = parser.text()
+            if len(text) < FEED_MIN_ARTICLE_CHARS:
+                logger.info("The feed of %s gives only %d characters of %s", blog_url, len(text), url)
+                return None
+            return SourcePage(url=url, title=title, text=_excerpt(text))
+        logger.info("The feed of %s does not list %s", blog_url, url)
+        return None
+    except Exception:  # noqa: BLE001 - a source must never break content generation
+        logger.exception("Unexpected error reading %s from the feed of %s", url, blog_url)
         return None
 
 
@@ -938,13 +1259,34 @@ def read_post_sources(
     given: list[dict] | None,
     mode: str = "auto",
     fetcher: Callable[[str], SourcePage | None] | None = None,
+    feed_reader: Callable[[str, str], SourcePage | None] | None = None,
 ) -> tuple[list[cites.Source], str]:
     """Reads a post's numbered sources (citations.read_sources) and says how it went, for the version's
     source_status: "used" (the main source's text was read) | "unreadable" (its page could not be read) |
-    "disabled" (mode "never": titles only) | "no_link" (no source)."""
+    "disabled" (mode "never": titles only) | "no_link" (no source). A source whose page cannot be read but which may
+    come from a known blog (`feed_of`: a blog's address or a list of them, the likeliest first) is looked up in those
+    blogs' feeds in turn (`feed_reader`, read_article_from_feed by default)."""
     if mode not in SOURCE_FETCH_MODES:
         mode = "auto"
-    fetch = None if mode == "never" else (fetcher or fetch_source_page)
+    fetch = None
+    if mode != "never":
+        read_page = fetcher or fetch_source_page
+        from_feed = feed_reader or read_article_from_feed
+        blogs: dict[str, list[str]] = {}
+        for g in given or []:
+            feeds = g.get("feed_of")
+            if g.get("url") and feeds:
+                blogs[str(g["url"])] = [str(feeds)] if isinstance(feeds, str) else [str(f) for f in feeds]
+
+        def fetch(url: str) -> SourcePage | None:
+            page = read_page(url)
+            for blog in blogs.get(url, []) if page is None else []:
+                page = from_feed(url, blog)
+                if page is not None:
+                    logger.info("Read %s from the feed of %s", url, blog)
+                    break
+            return page
+
     sources = cites.read_sources(given or [], fetch)
     if not sources:
         return sources, "no_link"
@@ -971,11 +1313,19 @@ def _function_call_item(response, name: str):
     )
 
 
-def _retry_note(problems: list[str]) -> str:
-    shown = problems[:10]
+def _retry_note(problems: list[str], previous: dict | None = None) -> str:
+    """The second request: the model's first answer (so it can see what each problem points at) and the rules it
+    broke. It fixes those and keeps the rest, instead of writing everything again from nothing."""
+    shown = problems[:12]
+    answer = (
+        "\n\nYour previous answer was:\n" + json.dumps(previous, ensure_ascii=False)
+        if previous is not None else ""
+    )
     return (
-        "\n\nYour previous answer broke these rules. Return the full corrected set of versions "
-        "(and layout and hashtags) again:\n" + "\n".join(f"- {p}" for p in shown)
+        answer
+        + "\n\nYour previous answer broke these rules. Return the full set of versions (and layout and hashtags) "
+        "again: keep everything that was fine and change only what these rules need:\n"
+        + "\n".join(f"- {p}" for p in shown)
     )
 
 
@@ -1049,6 +1399,7 @@ class ContentLLM:
         version_count: int,
         layout: str = "auto",
         source_type: str = "",
+        angle_start: int = 0,
     ) -> str:
         source_type_cta_rule = (
             " If the source is a video, close with an invitation to watch it (e.g. \"watch the full "
@@ -1082,12 +1433,17 @@ class ContentLLM:
                 else f"always {layout}."
             ),
             max_caption_chars=min(validation.MAX_CAPTION_CHARS, CAPTION_MAX_CHARS),
-            fold_chars=validation.FOLD_DESKTOP_CHARS,
+            caption_min=CAPTION_TARGET_CHARS[0],
+            caption_max=CAPTION_TARGET_CHARS[1],
+            hook_chars=HOOK_TARGET_CHARS,
+            # Asked of the model: the mobile fold. Checked in code (validation.check_versions): the desktop one.
+            fold_chars=validation.FOLD_MOBILE_CHARS,
+            caption_close_rule=_CAPTION_CLOSE.get(layout, _CAPTION_CLOSE_DEFAULT),
             source_type_cta_rule=source_type_cta_rule,
             eye_catcher_max_words=EYE_CATCHER_MAX_WORDS,
             primary_visual_max_words=PRIMARY_VISUAL_MAX_WORDS,
             avoid_max_items=AVOID_MAX_ITEMS,
-            angles_block=_angles_block(version_count),
+            angles_block=_angles_block(version_count, angle_start),
             examples_block=_examples_block(layout),
         )
 
@@ -1108,11 +1464,15 @@ class ContentLLM:
         source_type: str = "",
         fetch_source: str = "auto",
         source_fetcher: Callable[[str], SourcePage | None] | None = None,
+        existing_versions: list[dict] | None = None,
     ) -> list[dict]:
         """`sources`: the topic's sources, main first ({source, title, url, published, is_primary}, plus `text` for a
         source that brings its own text and `known` lines for one whose page cannot be read; see
         app/routers/content.py `_citable_sources`). Each version comes back with its `citations` and the numbered
-        `citation_sources` they point to (both None when the topic has no source)."""
+        `citation_sources` they point to (both None when the topic has no source).
+
+        `existing_versions`: the versions the post already has ({headline, hook}), when Regenerate writes one more:
+        the new one gets the next hook angle and is told to differ from them."""
         if layout != "auto" and layout not in LAYOUTS:
             raise ContentLLMError(f"unknown layout {layout!r}; use 'auto' or one of {list(LAYOUTS)}")
 
@@ -1131,19 +1491,20 @@ class ContentLLM:
             version_count=version_count,
             layout=layout,
             source_type=source_type,
+            angle_start=len(existing_versions or []),
         )
-        input_text = f"Write {version_count} version(s) for this post."
+        input_text = f"Write {version_count} version(s) for this post." + _existing_versions_block(existing_versions)
         tool = _tool_schema(layout)
 
         source_text = "\n".join(filter(None, [topic_name, caption, short_brief, *(s.text for s in numbered)]))
         topic_text_for_hashtags = f"{topic_name} {caption} {short_brief}"
+        # A tag is kept when its words are in the topic or in the article the post is about (source 1: its page, or
+        # when that cannot be read, its title and the lines the Research agent quoted from it).
+        main_source_text = numbered[0].text if numbered else ""
+        hashtag_text = f"{topic_text_for_hashtags}\n{main_source_text}"
 
-        kept: list[dict] = []
-        prepared: list[dict] = []
-        checked: list[cites.Checked] = []
-        shared_hashtags: list[str] = []
-        used_layout = layout if layout != "auto" else "carousel"
-        per_version_warnings: list[list[str]] = []
+        default_layout = layout if layout != "auto" else DEFAULT_LAYOUT
+        best: dict | None = None  # the attempt with the fewest problems (a later one wins a tie)
         note = ""
         for attempt in (1, 2):
             try:
@@ -1160,23 +1521,27 @@ class ContentLLM:
                 if attempt == 1:
                     note = "\n\nYour previous answer was missing 'versions' or 'hashtags' - return both."
                     continue
+                if best is not None:
+                    logger.warning("Retry answer had no versions/hashtags; using the first answer")
+                    break
                 raise ContentLLMError("model returned no usable versions/hashtags after retry")
 
-            attempt_layout = payload.get("layout") if payload.get("layout") in LAYOUTS else used_layout
+            attempt_layout = payload.get("layout") if payload.get("layout") in LAYOUTS else default_layout
             if layout != "auto":
                 attempt_layout = layout
 
-            # validation.check_versions expects `image_text`; derive it from the graphic block.
+            # validation.check_versions expects `image_text`; derive it from the graphic block. What code can fix
+            # (fields the layout does not use, list marks, a badge with no text) is fixed here, not by asking again.
             attempt_prepared: list[dict] = []
             for v in raw_versions:
                 if not isinstance(v, dict):
                     attempt_prepared.append({})
                     continue
                 pv = dict(v)
-                g = pv.get("graphic") if isinstance(pv.get("graphic"), dict) else {}
+                g = tidy_graphic(pv.get("graphic"), attempt_layout)
                 pv["graphic"] = g
                 pv["image_text"] = image_text_from(g)
-                pv["visual_direction"] = pv.get("visual_direction") if isinstance(pv.get("visual_direction"), dict) else {}
+                pv["visual_direction"] = tidy_visual_direction(pv.get("visual_direction"))
                 # The facts are checked through the citations below (their quotes are the version's facts_used).
                 pv["facts_used"] = []
                 attempt_prepared.append(pv)
@@ -1185,9 +1550,12 @@ class ContentLLM:
                 attempt_prepared, version_count, source_text, is_first_attempt=(attempt == 1)
             )
             problems = list(problems)
+            if 0 < len(attempt_kept) < version_count:
+                problems.append(f"only {len(attempt_kept)} usable version(s) came back; write all {version_count}")
             # Broken citation rules other than a quote found in no source: told to the model only when it is asked
             # again anyway (a missed line alone is not worth a second full answer; it shows as unconfirmed).
             citation_notes: list[str] = []
+            citation_problems: list[str] = []  # quotes found in no source (asked again only after the first answer)
 
             attempt_warnings: list[list[str]] = []
             attempt_checked: list[cites.Checked] = []
@@ -1210,29 +1578,46 @@ class ContentLLM:
                     f"version {k['idx'] + 1}",
                 )
                 attempt_checked.append(c)
-                if attempt == 1:
-                    problems += c.problems
+                citation_problems += c.problems
                 citation_notes += c.notes
+            if attempt == 1:
+                problems += citation_problems
             set_problems = check_version_set([k["caption"] for k in attempt_kept], graphics)
             problems += set_problems
 
+            # Hashtags: filtered, product tags restored and topped up in code. Too few left is shown on the versions,
+            # never a reason to ask again (the model cannot see which of its tags the filter dropped).
             normalized = validation.normalize_hashtags(raw_hashtags)
-            relevant, _dropped = validation.filter_relevant_hashtags(normalized, topic_text_for_hashtags)
+            relevant, _dropped = validation.filter_relevant_hashtags(normalized, hashtag_text)
             attempt_hashtags = _restore_product_tags(normalized, relevant, source_text)
-            tag_problems = check_hashtags(attempt_hashtags)
-            problems += tag_problems
+            attempt_hashtags = _top_up_product_tags(attempt_hashtags, topic_text_for_hashtags, main_source_text)
+            tag_warnings = check_hashtags(attempt_hashtags)
 
-            kept, prepared, shared_hashtags, used_layout = attempt_kept, attempt_prepared, attempt_hashtags, attempt_layout
-            checked = attempt_checked
-            per_version_warnings = [w + set_problems + tag_problems for w in attempt_warnings]
+            # The same measure for both answers: every broken rule, quotes found in no source included.
+            score = len(problems) + (0 if attempt == 1 else len(citation_problems))
+            state = {
+                "kept": attempt_kept,
+                "prepared": attempt_prepared,
+                "hashtags": attempt_hashtags,
+                "layout": attempt_layout,
+                "checked": attempt_checked,
+                "warnings": [w + set_problems + tag_warnings for w in attempt_warnings],
+                "rank": (0 if attempt_kept else 1, score),
+            }
+            if best is None or state["rank"] <= best["rank"]:
+                best = state
+            else:
+                logger.warning("The second answer broke more rules than the first; keeping the first")
 
             if not problems:
                 break
             logger.warning("Content answer failed checks (attempt %d): %s", attempt, problems + citation_notes)
-            note = _retry_note(problems + citation_notes)
+            note = _retry_note(problems + citation_notes, payload)
 
-        if not kept:
+        if best is None or not best["kept"]:
             raise ContentLLMError("model returned versions but none were usable after validation")
+        kept, prepared, shared_hashtags, used_layout = best["kept"], best["prepared"], best["hashtags"], best["layout"]
+        checked, per_version_warnings = best["checked"], best["warnings"]
 
         results: list[dict] = []
         link = source_link.strip() if source_link else ""

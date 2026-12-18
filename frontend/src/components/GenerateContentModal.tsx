@@ -10,7 +10,8 @@ import { ApiError } from "../api";
 const PLATFORMS = ["LinkedIn"];
 const FALLBACK_MIN_VERSIONS = 1;
 const FALLBACK_MAX_VERSIONS = 5;
-const FALLBACK_LAYOUTS = ["headline_boxes", "carousel", "one_pager", "event_or_webinar"];
+// The backend's GET /content/config says which layouts are offered; today only one-pagers.
+const FALLBACK_LAYOUTS = ["one_pager"];
 const FALLBACK_LAYOUT_LABELS: Record<string, string> = {
   headline_boxes: "Headline + 3 boxes",
   carousel: "Carousel",
@@ -51,10 +52,14 @@ export default function GenerateContentModal({ topicIds, opened, onClose, onGene
       });
   }, []);
 
-  const layoutData = [
-    { value: "auto", label: "Auto - let the Content Agent choose" },
-    ...layouts.map((l) => ({ value: l, label: layoutLabels[l] ?? l })),
-  ];
+  // With one layout offered there is nothing to choose: the field shows it, read-only.
+  const singleLayout = layouts.length === 1 ? layouts[0] : null;
+  const layoutData = singleLayout
+    ? [{ value: singleLayout, label: FALLBACK_LAYOUT_LABELS[singleLayout] ?? layoutLabels[singleLayout] ?? singleLayout }]
+    : [
+        { value: "auto", label: "Auto - let the Content Agent choose" },
+        ...layouts.map((l) => ({ value: l, label: layoutLabels[l] ?? l })),
+      ];
 
   // Every version of every successfully-generated post gets its own image,
   // one at a time (gentler on the image model than firing them all at
@@ -133,7 +138,7 @@ export default function GenerateContentModal({ topicIds, opened, onClose, onGene
     });
 
     api
-      .generateContent(token, ids, platform, requestedVersions, layout)
+      .generateContent(token, ids, platform, requestedVersions, singleLayout ?? layout)
       .then(({ results }) => {
         const okCount = results.filter((r) => r.ok).length;
         const failCount = results.length - okCount;
@@ -204,12 +209,17 @@ export default function GenerateContentModal({ topicIds, opened, onClose, onGene
 
         <Select
           label="Post layout"
-          description="What the graphic looks like: boxes, a carousel, a one-page explainer, or an event announcement."
+          description={
+            singleLayout
+              ? "The only layout offered for now."
+              : "What the graphic looks like: boxes, a carousel, a one-page explainer, or an event announcement."
+          }
           data={layoutData}
-          value={layout}
+          value={singleLayout ?? layout}
           onChange={(v) => v && setLayout(v)}
+          readOnly={singleLayout !== null}
           allowDeselect={false}
-          rightSection={<IconSelector size={16} stroke={1.75} aria-hidden="true" />}
+          rightSection={singleLayout ? undefined : <IconSelector size={16} stroke={1.75} aria-hidden="true" />}
         />
       </div>
 

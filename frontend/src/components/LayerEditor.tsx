@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { Button } from "@mantine/core";
 import {
   IconArrowDown,
@@ -7,6 +14,8 @@ import {
   IconPhoto,
   IconPointer,
   IconRestore,
+  IconSquare,
+  IconSquareRounded,
   IconTrash,
   IconTypography,
 } from "@tabler/icons-react";
@@ -85,7 +94,71 @@ const CORNERS: Corner[] = ["nw", "ne", "sw", "se"];
 function layerLabel(layer: ImageLayer): string {
   if (layer.type === "text") return layer.text?.split("\n")[0] || "Headline text";
   if (layer.type === "logo") return "Logo";
+  if (layer.name && (layer.type === "panel" || layer.type === "shape")) return layer.name;
+  if (layer.type === "panel") return "Glass panel";
+  if (layer.type === "shape") {
+    if (layer.width >= 0.95) return "Band";
+    if (layer.height < 0.01) return "Accent bar";
+    return "Box";
+  }
   return layer.asset_link ? `Asset: ${layer.asset_link.split("_").slice(1).join("_") || layer.asset_link}` : "Asset";
+}
+
+function LayerIcon({ layer, size }: { layer: ImageLayer; size: number }) {
+  if (layer.type === "text") return <IconTypography size={size} stroke={1.75} aria-hidden="true" />;
+  if (layer.type === "panel") return <IconSquareRounded size={size} stroke={1.75} aria-hidden="true" />;
+  if (layer.type === "shape") return <IconSquare size={size} stroke={1.75} aria-hidden="true" />;
+  return <IconPhoto size={size} stroke={1.75} aria-hidden="true" />;
+}
+
+// Matches the server's glass panel (visual_agent/compositor.py): corner radius from the layer (6% of
+// the picture's shorter side when it has none), and a side touching the picture's edge runs off it,
+// so only corners facing into the picture are rounded.
+const PANEL_DEFAULT_CORNERS = ["tr", "br"];
+const PANEL_RADIUS = 0.06;
+const EDGE = 0.002;
+
+// A post design's panels, buttons and bars (visual_agent/styled_text.py): square unless `corners`
+// says otherwise, radius from the layer (3% of the shorter side when it has none).
+const SHAPE_RADIUS = 0.03;
+
+type Dims = { width: number; height: number } | null;
+
+function panelRadii(layer: ImageLayer, dims: Dims): Record<string, string> {
+  return cornerRadii(layer, dims, layer.radius ?? PANEL_RADIUS, layer.corners ?? PANEL_DEFAULT_CORNERS);
+}
+
+function shapeStyle(layer: ImageLayer, dims: Dims): CSSProperties {
+  // The colour is the layer's own data from the server, passed as a custom property.
+  return {
+    ...cornerRadii(layer, dims, layer.radius ?? SHAPE_RADIUS, layer.corners ?? []),
+    ...(layer.color ? { "--layer-color": layer.color } : {}),
+  } as CSSProperties;
+}
+
+// A styled text layer: its colour and its size (a share of the image height) - runtime data, like the
+// layer's position.
+function textStyle(layer: ImageLayer, dims: Dims): CSSProperties | undefined {
+  if (!layer.style) return undefined;
+  const style: Record<string, string> = {};
+  if (layer.color) style["--layer-color"] = layer.color;
+  if (layer.size && dims) style.fontSize = `${(layer.size * dims.height * 100) / dims.width}cqw`;
+  return style as CSSProperties;
+}
+
+function cornerRadii(layer: ImageLayer, dims: Dims, share: number, corners: string[]): Record<string, string> {
+  const radius = dims ? (share * Math.min(dims.width, dims.height) * 100) / dims.width : share * 100;
+  const atLeft = layer.x <= EDGE;
+  const atTop = layer.y <= EDGE;
+  const atRight = layer.x + layer.width >= 1 - EDGE;
+  const atBottom = layer.y + layer.height >= 1 - EDGE;
+  const round = (key: string, onEdge: boolean) => (corners.includes(key) && !onEdge ? `${radius}cqw` : "0");
+  return {
+    borderTopLeftRadius: round("tl", atTop || atLeft),
+    borderTopRightRadius: round("tr", atTop || atRight),
+    borderBottomRightRadius: round("br", atBottom || atRight),
+    borderBottomLeftRadius: round("bl", atBottom || atLeft),
+  };
 }
 
 const sameLayers = (a: ImageLayer[], b: ImageLayer[]) => JSON.stringify(a) === JSON.stringify(b);
@@ -458,7 +531,17 @@ export default function LayerEditor({
                           onClick={(e) => e.stopPropagation()}
                         >
                           {layer.type === "text" ? (
-                            <div className="ui-cv-layer-text">{layer.text}</div>
+                            <div
+                              className="ui-cv-layer-text"
+                              data-style={layer.style ?? undefined}
+                              style={textStyle(layer, dims)}
+                            >
+                              {layer.text}
+                            </div>
+                          ) : layer.type === "panel" ? (
+                            <div className="ui-cv-layer-panel" style={panelRadii(layer, dims)} />
+                          ) : layer.type === "shape" ? (
+                            <div className="ui-cv-layer-shape" style={shapeStyle(layer, dims)} />
                           ) : (
                             layer.asset_link && (
                               <img
@@ -500,11 +583,7 @@ export default function LayerEditor({
             ) : selected ? (
               <>
                 <span className="ui-cv-toolbar-tool">
-                  {selected.type === "text" ? (
-                    <IconTypography size={18} stroke={1.75} aria-hidden="true" />
-                  ) : (
-                    <IconPhoto size={18} stroke={1.75} aria-hidden="true" />
-                  )}
+                  <LayerIcon layer={selected} size={18} />
                   <span className="ui-cv-toolbar-name">{layerLabel(selected)}</span>
                 </span>
                 <span className="ui-cv-toolbar-sep" aria-hidden="true" />
@@ -565,11 +644,7 @@ export default function LayerEditor({
                           onClick={() => setSelectedId(layer.id)}
                         >
                           <span className="ui-cv-history-icon">
-                            {layer.type === "text" ? (
-                              <IconTypography size={16} stroke={1.75} aria-hidden="true" />
-                            ) : (
-                              <IconPhoto size={16} stroke={1.75} aria-hidden="true" />
-                            )}
+                            <LayerIcon layer={layer} size={16} />
                           </span>
                           <span className="ui-cv-history-label" title={layerLabel(layer)}>
                             {layerLabel(layer)}

@@ -17,4 +17,5 @@ pytest>=8.0
 bcrypt>=4.0
 itsdangerous>=2.2
 pillow>=11.0
+uharfbuzz>=0.57
 yt-dlp[default]>=2026.12.12

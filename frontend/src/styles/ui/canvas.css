@@ -1008,6 +1008,56 @@ button.ui-cv-history-row:hover:not(:disabled) {
   white-space: pre-wrap;
   pointer-events: none;
 }
+/* Styled text layers (server: visual_agent/styled_text.py): its own colour and size come from the
+   layer (--layer-color, font-size); the weight and alignment from its style. */
+.ui-cv-layer-text[data-style] {
+  color: var(--layer-color, var(--canvas-layer-text));
+  font-weight: 400;
+  line-height: 1.4;
+}
+.ui-cv-layer-text[data-style='title'],
+.ui-cv-layer-text[data-style='heading'],
+.ui-cv-layer-text[data-style='label'] {
+  font-weight: 700;
+  line-height: 1.15;
+}
+.ui-cv-layer-text[data-style='label'] {
+  letter-spacing: 0.08em;
+}
+.ui-cv-layer-text[data-style='points'] {
+  font-weight: 600;
+  line-height: 1.3;
+}
+.ui-cv-layer-text[data-style='note'] {
+  font-weight: 500;
+}
+.ui-cv-layer-text[data-style='cta'],
+.ui-cv-layer-text[data-style='button'] {
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: center;
+}
+.ui-cv-layer-text[data-style='button'] {
+  font-weight: 600;
+  line-height: 1.25;
+}
+/* A post design's panels, buttons and accent bars, in the layer's own colour. */
+.ui-cv-layer-shape {
+  width: 100%;
+  height: 100%;
+  background-color: var(--layer-color, var(--canvas-layer-text));
+  pointer-events: none;
+}
+/* Preview of the frosted glass panel the server draws behind the text and logo. */
+.ui-cv-layer-panel {
+  width: 100%;
+  height: 100%;
+  background-color: var(--canvas-glass);
+  box-shadow: inset 0 0 0 1px var(--canvas-glass-edge);
+  -webkit-backdrop-filter: blur(3cqw);
+  backdrop-filter: blur(3cqw);
+  pointer-events: none;
+}
 .ui-cv-layer-asset {
   width: 100%;
   height: 100%;

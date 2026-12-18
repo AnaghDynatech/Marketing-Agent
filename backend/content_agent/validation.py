@@ -87,6 +87,10 @@ def is_hashtag_relevant(tag: str, topic_text: str) -> bool:
     raw_words = _CAMEL_WORD_RE.findall(tag.lstrip("#"))
     if not raw_words:
         return False
+    # A name the topic uses as one word (BigQuery, OneLake, SharePoint) is relevant as it stands; splitting it into
+    # "Big" + "Query" would wrongly drop it.
+    if re.search(rf"\b{re.escape(tag.lstrip('#'))}\b", topic_text, re.IGNORECASE):
+        return True
     # For a multi-word tag, ignore trivial 1-2 letter fragments (camelCase
     # splitting can produce these) - but a single-word tag (e.g. "#IT",
     # "#AI") must still be checked in full, short or not.
@@ -258,8 +262,9 @@ def check_versions(
             key = sentence.strip(" .!?").lower()
             owner = sentence_owner.get(key)
             if owner is not None and owner != slot:
+                # Quote it: the model must see WHICH sentence to reword (a closing line is the usual one).
                 problems.append(
-                    f"version {slot} repeats a sentence nearly identical to version {owner} - "
+                    f'version {slot} repeats a sentence nearly identical to version {owner} ("{sentence.strip()}") - '
                     f"restate that point in different words"
                 )
             else:
