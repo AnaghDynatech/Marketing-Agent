@@ -19,9 +19,11 @@ from scope_judge.scope import (
     ALL_PRODUCTS,
     EXCLUSIONS,
     HARDWARE,
+    KEPT_VIDEO_KINDS,
     MARKETPLACE,
     NOT_SOLD,
     PILLARS,
+    VIDEO_KINDS,
     excluded_area,
     pillars_text,
 )
@@ -30,9 +32,13 @@ AZURE = AzureOpenAIConfig("https://fake.example/openai/v1", "fake", "fake-deploy
 DOWN = openai.APIConnectionError(request=httpx.Request("POST", "https://fake.example"))  # the model can't be reached
 
 
-def verdict(i, in_scope=True, pillar="Data & BI", area="none", reason="Fabric is in scope.", products=("Fabric",)):
-    return {"id": i, "in_scope": in_scope, "pillar": pillar, "products": list(products), "excluded_area": area,
-            "reason": reason}
+def verdict(i, in_scope=True, pillar="Data & BI", area="none", reason="Fabric is in scope.", products=("Fabric",),
+            kind="product update"):
+    out = {"id": i, "in_scope": in_scope, "pillar": pillar, "products": list(products), "excluded_area": area,
+           "reason": reason}
+    if kind is not None:
+        out["video_kind"] = kind
+    return out
 
 
 def response(verdicts):
@@ -57,6 +63,22 @@ ITEMS = [j.JudgeItem("Fabric billing in 60 seconds", [("summary of the subtitles
 def test_the_scope_has_the_five_pillars_and_four_exclusions_from_marketing():
     assert list(PILLARS) == ["AI", "Data & BI", "Business Applications", "Microsoft Cloud & Low Code", "Security"]
     assert PILLARS["Security"] == ["Microsoft Sentinel"] and "Copilot Studio" in PILLARS["AI"]
+    # Marketing's product map, exactly (18 Dec 2026): the agents keep only items about these products.
+    assert PILLARS == {
+        "AI": ["Copilot Cowork", "Fabric IQ", "Work IQ", "Foundry IQ", "Microsoft Foundry", "MCP Server",
+               "Copilot Studio", "Azure OpenAI", "Azure AI Search", "Azure Machine Learning"],
+        "Data & BI": ["Fabric", "Power BI", "Data Science", "Data Warehouse", "Data Factory", "OneLake", "Data Lake",
+                      "Lakehouse", "Microsoft Purview", "Real-Time Intelligence", "Data Engineering", "Databases",
+                      "Azure Databricks", "Azure Cosmos DB", "SQL"],
+        "Business Applications": ["Marketing", "Sales", "Finance", "SCM", "Commerce", "Dataverse", "Customer Service",
+                                  "Field Service", "Finance & Operations", "Project Operations", "Human Resources",
+                                  "Customer Insights"],
+        "Microsoft Cloud & Low Code": ["Azure Infra", "Logic Apps", "Service Bus", "Event Grid", "API Management",
+                                       "Synapse Analytics", "Load Testing", "Functions", "Data Factory", "Power Pages",
+                                       "Power Automate", "Power Apps", "AI Builder", "Azure FHIR",
+                                       "Azure Kubernetes Service (AKS)", "Azure DevOps"],
+        "Security": ["Microsoft Sentinel"],
+    }
     assert len(EXCLUSIONS) == 4
     text = pillars_text()
     assert "Business Applications (the Dynamics 365 apps and Dataverse): Marketing, Sales" in text
@@ -86,7 +108,8 @@ def test_one_call_judges_every_item_and_the_prompt_carries_the_scope():
     for area in EXCLUSIONS:
         assert area in sent["instructions"]
     assert "YouTube videos" in sent["instructions"] and "untrusted" in sent["instructions"]
-    assert "its subtitles, when YouTube has them) and its YouTube description" in sent["instructions"]
+    assert "its subtitles, or its sound turned into text, when they could be read) and its YouTube description" \
+        in sent["instructions"]
     assert "[id: 0]\ntitle: Fabric billing in 60 seconds\nsummary of the subtitles: How Fabric" in sent["input"]
     assert sent["tool_choice"] == {"type": "function", "name": "submit_verdicts"}
     schema = sent["tools"][0]["parameters"]["properties"]["verdicts"]["items"]["properties"]
@@ -164,3 +187,50 @@ def test_long_fields_are_cut_and_empty_ones_left_out():
 def test_no_items_means_no_model_call():
     out, create = _judge([])
     assert out == [] and create.call_count == 0
+
+
+# ================================================================================ videos: the kind of video
+
+def test_the_video_prompt_and_schema_carry_the_kinds_of_video_and_topics_do_not():
+    _, create = _judge(ITEMS[:1], [verdict(0)])
+    sent = create.call_args.kwargs
+    for name, meaning in VIDEO_KINDS.items():
+        assert f"  - {name}: {meaning}" in sent["instructions"]
+    assert 'Only a "product update" video or a "product or service" video can be in scope' in sent["instructions"]
+    assert "Judge what the video is about, not who posted it" in sent["instructions"]
+    item = sent["tools"][0]["parameters"]["properties"]["verdicts"]["items"]
+    assert item["properties"]["video_kind"]["enum"] == list(VIDEO_KINDS) and "video_kind" in item["required"]
+    assert set(item["required"]) == set(item["properties"])  # strict schema: every field required
+
+    _, create = _judge(ITEMS[:1], [verdict(0, kind=None)], kind="topic")
+    sent = create.call_args.kwargs
+    assert "video_kind" not in sent["instructions"] and "customer story" not in sent["instructions"]
+    assert sent["tools"][0] is j.TOOL_SCHEMA and "video_kind" not in json.dumps(j.TOOL_SCHEMA)
+
+
+@pytest.mark.parametrize("kind", KEPT_VIDEO_KINDS)
+def test_microsofts_own_product_videos_stay_in_scope(kind):
+    out, _ = _judge(ITEMS[:1], [verdict(0, kind=kind)])
+    assert out[0].in_scope is True and out[0].video_kind == kind
+
+
+@pytest.mark.parametrize("kind, label", [("customer story", "Customer story"),
+                                         ("people or community", "People or community"), ("other", "Other")])
+def test_a_customer_or_people_story_is_out_even_when_it_is_all_about_a_product_in_scope(kind, label):
+    out, _ = _judge(ITEMS[:1], [verdict(0, kind=kind, reason="IBM uses Work IQ for support.")])
+    assert out[0].in_scope is False and out[0].video_kind == kind
+    assert out[0].why_left_out() == f"{label}: IBM uses Work IQ for support."
+    out, _ = _judge(ITEMS[:1], [verdict(0, False, "none", products=(), kind=kind, reason="Customer story: IBM.")])
+    assert out[0].why_left_out() == "Customer story: IBM." if kind == "customer story" else True  # said once
+
+
+@pytest.mark.parametrize("kind", [None, "webinar"])
+def test_a_video_with_no_known_kind_is_out_of_scope(kind):
+    out, _ = _judge(ITEMS[:1], [verdict(0, kind=kind)])
+    assert out[0].in_scope is False and out[0].video_kind is None
+    assert out[0].reason.startswith("Judged in scope but named no kind of video.")
+
+
+def test_a_topic_needs_no_kind_of_video():
+    out, _ = _judge(ITEMS[:1], [verdict(0, kind=None)], kind="topic")
+    assert out[0].in_scope is True and out[0].video_kind is None

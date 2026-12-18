@@ -51,6 +51,11 @@ _NO_SUBTITLES: tuple[type[Exception], ...] = (
 )
 
 
+class SubtitlesBlocked(FetchError):
+    """YouTube refuses subtitle requests from this computer for now: it does so for a while after many of them. Every
+    further request can make that last longer, so a run stops asking (video_agent/transcripts.py SubtitleGate)."""
+
+
 @dataclass
 class Subtitles:
     available: bool
@@ -75,7 +80,9 @@ def fetch_subtitles(video_url: str) -> Subtitles:
     except _NO_SUBTITLES:
         return Subtitles(available=False)
     except RequestBlocked as exc:  # IpBlocked is a kind of RequestBlocked
-        raise FetchError("YouTube is blocking subtitle requests from this computer for now (too many requests)") from exc
+        raise SubtitlesBlocked(
+            "YouTube is blocking subtitle requests from this computer for now (too many requests)"
+        ) from exc
     except Exception as exc:
         # The library's messages run to many lines of advice; the first line says what happened.
         first_line = next((line.strip() for line in str(exc).splitlines() if line.strip()), type(exc).__name__)

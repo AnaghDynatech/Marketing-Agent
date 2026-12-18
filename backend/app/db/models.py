@@ -126,8 +126,9 @@ class VideoTranscript(Base):
 
 
 class Video(Base):
-    """A regular YouTube video (never a Short) kept by the Video Agent: 3 minutes or shorter and inside Dynatech's
-    scope (Marketing team: YouTube is used only for video posts, never for topics). Keeps what the Video Agent page
+    """A regular YouTube video (never a Short) kept by the Video Agent: 3 minutes or shorter, inside Dynatech's scope
+    and one in which Microsoft itself presents its product, service or an update of it, never a customer story
+    (Marketing team: YouTube is used only for video posts, never for topics). Keeps what the Video Agent page
     shows (title, YouTube's own description, duration, channel name as YouTube shows it) plus the link, YouTube id and
     upload date.
     The subtitles the scope judge read are not kept. Who ran the agent and why each video was kept or left out is in

@@ -45,6 +45,23 @@ NOT_SOLD = (
     "your own agents. \"Copilot\" on its own, or Copilot in an Office app, is not Copilot Studio."
 )
 
+# The kinds of YouTube video (Video Agent; Marketing team, 18 Dec 2026): only videos in which Microsoft itself presents
+# its products, services or their updates are kept - never its customers', partners' or people's stories, even when
+# such a story is all about a product in scope. The judge names one kind for every video.
+VIDEO_KINDS: dict[str, str] = {
+    "product update": "Microsoft announces or shows a new or changed feature, a preview, a release or what's new in "
+                      "one of its products or services",
+    "product or service": "Microsoft presents, explains, demos or teaches its own product or service: an overview, "
+                          "a product tour, a demo, a how-to or tips",
+    "customer story": "a customer's, partner's or other organisation's story: a case study, success story, "
+                      "testimonial, customer review or interview, results or savings, how an organisation uses a "
+                      "product",
+    "people or community": "a person's own story or career (such as \"Meet the Maker\"), a community spotlight, a "
+                           "contest, championship or hackathon",
+    "other": "anything else, such as an event promo or recap with no product content, or a vision or corporate piece",
+}
+KEPT_VIDEO_KINDS: tuple[str, ...] = ("product update", "product or service")
+
 # Out-of-scope areas, spelled as the Marketing team wrote them.
 HARDWARE = "Hardware (CPU, GPU, chips, Azure Cobalt-type topics)"
 M365_CONSUMER = "Pure Microsoft 365 / Office consumer app topics"

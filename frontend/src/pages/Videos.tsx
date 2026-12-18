@@ -417,7 +417,7 @@ export default function Videos() {
       <EmptyPanel
         icon={IconBrandYoutube}
         title="No videos kept yet."
-        description="Find new videos checks the newest videos from your YouTube sources (Shorts are never included) and keeps the ones that are 3 minutes or shorter and inside Dynatech's scope."
+        description="Find new videos checks the videos your YouTube sources uploaded in the last 20 days (Shorts are never included) and keeps the ones that are 3 minutes or shorter, inside Dynatech's scope and made by Microsoft about its own products and updates (never customer stories)."
         action={
           <Button variant="default" onClick={runAgent} loading={running}>
             Find new videos
@@ -482,7 +482,7 @@ export default function Videos() {
         icon={IconBrandYoutube}
         eyebrow="Create"
         title="Video Agent"
-        description="Keeps the newest regular YouTube videos (never Shorts) from your YouTube sources that are 3 minutes or shorter and inside Dynatech's scope. A scope judge reads what each video says (its subtitles) and its YouTube description, and leaves out the rest. Save downloads a video in its highest resolution in the background; then you can preview it here and post it on LinkedIn."
+        description="Keeps regular YouTube videos (never Shorts) that your YouTube sources uploaded in the last 20 days and that are 3 minutes or shorter, inside Dynatech's scope and made by Microsoft about its own products, services and updates. A scope judge reads what each video says (its subtitles) and its YouTube description, and leaves out the rest, including customer stories, case studies and people's stories. Save downloads a video in its highest resolution in the background; then you can preview it here and post it on LinkedIn."
         refresh={{ label: "Refresh videos", onClick: reload, loading: refreshing }}
         actions={
           <div className="ui-video-run-controls">

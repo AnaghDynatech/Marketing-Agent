@@ -1,19 +1,30 @@
-"""The Video Agent: finds the newest regular YouTube videos (never Shorts) from the YouTube sources that are 3 minutes
-or shorter and inside Dynatech's scope, and saves them (title, YouTube description, duration and channel name, plus
-the link, YouTube id and upload date). Topics never come from videos: the Research Agent reads blogs only.
+"""The Video Agent: finds the newest regular YouTube videos (never Shorts) that the YouTube sources uploaded in the last
+20 days and that are 3 minutes or shorter, inside Dynatech's scope and in which Microsoft itself presents its product,
+service or an update of it (never a customer's, partner's or person's story), and saves them (title, YouTube
+description, duration and channel name, plus the link, YouTube id and upload date). Topics never come from videos: the
+Research Agent reads blogs only.
 
 YouTube is read through the YouTube Data API v3 (video_agent/youtube.py; key in YOUTUBE_API_KEY). One run does the
 cheapest checks first, so the paid step only sees videos that can still be kept:
 
 1. Read every YouTube source's channel and its newest regular videos (Data API); Shorts are never read (Marketing
-   team). Newest upload first; videos already saved or already turned down are skipped.
+   team). Only uploads from the last 20 days are looked at (MAX_AGE_DAYS; Marketing team, 18 Dec 2026); older ones
+   are skipped without any check and without being written down. Newest upload first; videos already saved or
+   already turned down are skipped.
 2. Title check (free): a title naming an excluded word (hardware, Marketplace...) is left out.
 3. Length check: one Data API call gives the batch's lengths; longer than 3 minutes is left out.
-4. Subtitles: what is said in the video (youtube-transcript-api; the Data API gives captions only to a video's
-   owner). A video of 3 minutes or less has short subtitles, so the judge reads them directly, with the YouTube
-   description; there is no summary step.
-5. Scope judge (scope_judge/judge.py): one model call for the whole batch. In scope is saved; out of scope is left
-   out with the judge's reason.
+4. What is said in the video (video_agent/transcripts.py): the transcript stored by an earlier read, else YouTube's
+   subtitles (youtube-transcript-api; the Data API gives captions only to a video's owner), asked for one at a time
+   with a pause and not at all after YouTube refused one in this run (YouTube blocks a computer's subtitle requests
+   for a while after many of them), else the video's sound turned into text (video_agent/speech.py, when
+   AZURE_OPENAI_TRANSCRIBE_DEPLOYMENT is set). What is read is stored, so YouTube is asked once per video. A video of
+   3 minutes or less has a short transcript, so the judge reads it directly, with the YouTube description; there is
+   no summary step.
+5. Scope judge (scope_judge/judge.py): one model call for the whole batch. It also names the kind of video
+   (scope_judge/scope.py VIDEO_KINDS): only a product update or a product or service video by Microsoft itself can be
+   in scope; a customer story, a person's or community story or anything else is left out, even when it is all
+   about a product in scope (Marketing team, 18 Dec 2026). In scope is saved; out of scope is left out with the
+   judge's reason.
 
 Steps 2-5 run on small batches, newest first, until the number asked for is saved or the run's budget of videos to
 look at (MAX_CHECKS_PER_RUN) is used.
@@ -36,7 +47,7 @@ import hashlib
 import logging
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import text
 
@@ -49,9 +60,9 @@ from research_agent.fetchers._http import FetchError
 from research_agent.llm_client import LLMRankingError, ResearchLLM
 from research_agent.sources import load_sources
 from scope_judge import judge as scope_judge
-from scope_judge.scope import EXCLUDED_WORDS, excluded_area
+from scope_judge.scope import EXCLUDED_WORDS, KEPT_VIDEO_KINDS, excluded_area
 
-from .subtitles import fetch_subtitles
+from . import speech, transcripts
 from .youtube import (
     DAILY_QUOTA_UNITS,
     MISSING_KEY_MESSAGE,
@@ -65,10 +76,11 @@ from .youtube import api_key as youtube_api_key
 logger = logging.getLogger(__name__)
 
 MAX_DURATION_SECONDS = 180  # 3 minutes
+MAX_AGE_DAYS = 20  # only videos uploaded in the last 20 days (Marketing team, 18 Dec 2026)
 DEFAULT_VIDEOS_PER_RUN = 3
 MAX_VIDEOS_PER_RUN = 10
 MAX_CHECKS_PER_RUN = 40  # videos looked at in one run at most, so a run's cost stays bounded
-PARALLEL = 4  # subtitles read at a time, gentle on YouTube
+PARALLEL = 4  # videos prepared at a time; YouTube's subtitles are still asked for one at a time (SubtitleGate)
 # What the judge reads about one video. 3 minutes of speech is about 2,000-3,000 characters of subtitles.
 SUBTITLE_CHARS_FOR_JUDGE = 3800
 DESCRIPTION_CHARS_FOR_JUDGE = 1500
@@ -104,6 +116,10 @@ class Decision:
     duration: int | None
 
 
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def video_sources(sources: list) -> list:
     """The sources the Video Agent reads: the YouTube (video) sources only."""
     return [s for s in sources if s.source_type == "video"]
@@ -132,41 +148,65 @@ def _cut(text: str, limit: int) -> str:
 
 # ------------------------------------------------------------------------------------- what the judge reads
 
-def judge_item(video: ChannelVideo, notes: list[str] | None = None) -> scope_judge.JudgeItem:
-    """What the judge reads about one video: its subtitles (what is said in it) and its YouTube description. Never
-    raises: subtitles that YouTube doesn't have, or that couldn't be read this time, are said so. `notes` collects
-    process-log lines, if given."""
+def judge_item(video: ChannelVideo, notes: list[str] | None = None, gate: transcripts.SubtitleGate | None = None,
+               duration_seconds: int | None = None) -> scope_judge.JudgeItem:
+    """What the judge reads about one video: what is said in it (video_agent/transcripts.py: stored, YouTube's
+    subtitles or its sound turned into text) and its YouTube description. Never raises: a transcript that doesn't
+    exist, or couldn't be read this time, is said so. `gate`: the run's pacing of YouTube subtitle requests. `notes`
+    collects process-log lines, if given."""
 
     def note(line: str) -> None:
         if notes is not None:
             notes.append(line)
 
     started = time.monotonic()
+    label = "subtitles"
     try:
-        subs = fetch_subtitles(video.url)
+        said = transcripts.keep_transcript(video.url, duration_seconds, gate=gate)
     except FetchError as exc:
-        logger.warning("Subtitles could not be read for %s: %s", video.url, exc)
+        logger.warning("What is said in %s could not be read: %s", video.url, exc)
         note(f"  '{video.title}': subtitles couldn't be read this time ({exc}, {_secs(started)}); "
              "the judge reads the title and YouTube description")
-        subtitles = "(the subtitles couldn't be read)"
+        spoken = "(the subtitles couldn't be read)"
     else:
-        if subs.available:
-            note(f"  '{video.title}': subtitles found ({subs.language or 'language not given'}, "
-                 f"{len(subs.text):,} characters, {_secs(started)})")
-            if len(subs.text) > SUBTITLE_CHARS_FOR_JUDGE:
+        if said.available:
+            if said.source == transcripts.SOUND:
+                label = "what is said (its sound, turned into text)"
+                note(f"  '{video.title}': {said.note}; its sound was turned into text instead "
+                     f"({len(said.text):,} characters, {_secs(started)})")
+            elif said.source == transcripts.STORED:
+                note(f"  '{video.title}': transcript stored by an earlier read, YouTube not asked "
+                     f"({len(said.text):,} characters, {_secs(started)})")
+            else:
+                note(f"  '{video.title}': subtitles found ({said.language or 'language not given'}, "
+                     f"{len(said.text):,} characters, {_secs(started)})")
+            if len(said.text) > SUBTITLE_CHARS_FOR_JUDGE:
                 note(f"      cut to the first {SUBTITLE_CHARS_FOR_JUDGE:,} characters for the judge")
-            subtitles = _cut(subs.text, SUBTITLE_CHARS_FOR_JUDGE)
+            spoken = _cut(said.text, SUBTITLE_CHARS_FOR_JUDGE)
         else:
-            note(f"  '{video.title}': YouTube has no subtitles for it ({_secs(started)}); "
-                 "the judge reads the title and YouTube description")
-            subtitles = "(YouTube has no subtitles for this video)"
+            why = said.note or "YouTube has no subtitles for it"
+            if said.source == transcripts.STORED:
+                why += " (stored by an earlier read)"
+            note(f"  '{video.title}': {why} ({_secs(started)}); the judge reads the title and YouTube description")
+            spoken = "(YouTube has no subtitles for this video)"
     description = _cut(video.description, DESCRIPTION_CHARS_FOR_JUDGE) or "(no description)"
-    return scope_judge.JudgeItem(video.title, [("subtitles", subtitles), ("YouTube description", description)])
+    return scope_judge.JudgeItem(video.title, [(label, spoken), ("YouTube description", description)])
 
 
-def _prepare(video: ChannelVideo) -> tuple[scope_judge.JudgeItem, list[str]]:
+def _prepare(video: ChannelVideo, seconds: int | None,
+             gate: transcripts.SubtitleGate) -> tuple[scope_judge.JudgeItem, list[str]]:
     notes: list[str] = []
-    return judge_item(video, notes), notes
+    return judge_item(video, notes, gate, seconds), notes
+
+
+def _speech_line() -> str:
+    """The process log's word on the fallback to the video's sound."""
+    settings = speech.config()
+    if settings is None:
+        return (f"Speech-to-text is off ({speech.DEPLOYMENT_ENV} is not set in backend/.env): a video whose subtitles "
+                "can't be read is judged by its title and description.")
+    return (f"When YouTube has no subtitles for a video, or refuses them, its sound is turned into text "
+            f"(speech-to-text deployment '{settings.deployment}').")
 
 
 # ------------------------------------------------------------------------------------------------- database
@@ -350,9 +390,11 @@ def _run(config: ResearchConfig, industry: str, count: int, user_id: int | None,
          client: YouTubeClient | None) -> None:
     trace.log("=== Video Agent run: industry %s, keep up to %s, started %s IST ===", industry,
               _plural(count, "video", "videos"), datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-    trace.log("Rules: newest upload first; Shorts are never read; keep only videos of %s or shorter that the scope "
-              "judge finds inside Dynatech's scope; look at %d videos at most in one run.",
-              format_duration(MAX_DURATION_SECONDS), MAX_CHECKS_PER_RUN)
+    trace.log("Rules: only uploads from the last %d days, newest first; Shorts are never read; keep only videos of "
+              "%s or shorter that the scope "
+              "judge finds inside Dynatech's scope and of one of these kinds: %s (Microsoft's own product videos, "
+              "never customer stories); look at %d videos at most in one run.",
+              MAX_AGE_DAYS, format_duration(MAX_DURATION_SECONDS), ", ".join(KEPT_VIDEO_KINDS), MAX_CHECKS_PER_RUN)
 
     industry_id = _industry_id(industry)
     if industry_id is None:
@@ -396,14 +438,26 @@ def _run(config: ResearchConfig, industry: str, count: int, user_id: int | None,
         trace.log("Stopped: %s", result.message)
         return
 
-    checked = _already_checked(industry_id, [v.video_id for v in feed])
-    pending = [v for v in feed if v.video_id not in checked]
+    cutoff = _now() - timedelta(days=MAX_AGE_DAYS)
+    recent = [v for v in feed if v.published_at is not None and v.published_at >= cutoff]
+    trace.log("  %d of them were uploaded in the last %d days (since %s); the %d older ones (or with no upload date) "
+              "are not looked at.", len(recent), MAX_AGE_DAYS, _day(cutoff), len(feed) - len(recent))
+    if not recent:
+        result.status = "no_new"
+        result.message = (f"No new videos. None of your YouTube sources uploaded a regular video in the last "
+                          f"{MAX_AGE_DAYS} days.")
+        trace.log("Stopped: %s", result.message)
+        return
+
+    checked = _already_checked(industry_id, [v.video_id for v in recent])
+    pending = [v for v in recent if v.video_id not in checked]
     result.new_count = len(pending)
     trace.log("  %d of them were decided by an earlier run (kept or left out) and are skipped; %d are new.",
-              len(feed) - len(pending), len(pending))
+              len(recent) - len(pending), len(pending))
     if not pending:
         result.status = "no_new"
-        result.message = f"No new videos. All {len(feed)} recent videos from your YouTube sources were checked before."
+        result.message = (f"No new videos. All {len(recent)} videos your YouTube sources uploaded in the last "
+                          f"{MAX_AGE_DAYS} days were checked before.")
         trace.log("Stopped: %s", result.message)
         return
     trace.log("  Newest new upload: %s; oldest: %s.", _day(pending[0].published_at), _day(pending[-1].published_at))
@@ -426,6 +480,7 @@ def _run(config: ResearchConfig, industry: str, count: int, user_id: int | None,
 
     batch_no = 0
     judge_failed = False
+    gate = transcripts.SubtitleGate()  # this run's YouTube subtitle requests
     youtube_refused: str | None = None
     while pending and len(result.videos) < count and result.checked_count < MAX_CHECKS_PER_RUN:
         batch_no += 1
@@ -506,13 +561,15 @@ def _run(config: ResearchConfig, industry: str, count: int, user_id: int | None,
             trace.log("  No video in this batch is short enough; next batch.")
             continue
 
-        # 4. Subtitles, then 5. one judge call for the batch.
-        trace.log("STEP 4  Subtitles of the %d short videos (%d at a time). The judge reads them directly (up to "
-                  "%s characters each) with the YouTube description (up to %s); no summary step.", len(short),
-                  PARALLEL, f"{SUBTITLE_CHARS_FOR_JUDGE:,}", f"{DESCRIPTION_CHARS_FOR_JUDGE:,}")
+        # 4. What is said in each video, then 5. one judge call for the batch.
+        trace.log("STEP 4  What is said in the %d short videos: the stored transcript, else YouTube's subtitles (asked "
+                  "for one at a time, %s s apart, and not at all after YouTube refused one in this run). %s The judge "
+                  "reads it directly (up to %s characters each) with the YouTube description (up to %s); no summary "
+                  "step.", len(short), f"{gate.pause:g}", _speech_line(), f"{SUBTITLE_CHARS_FOR_JUDGE:,}",
+                  f"{DESCRIPTION_CHARS_FOR_JUDGE:,}")
         step = time.monotonic()
         with concurrent.futures.ThreadPoolExecutor(max_workers=PARALLEL) as pool:
-            prepared = list(pool.map(lambda pair: _prepare(pair[0]), short))
+            prepared = list(pool.map(lambda pair: _prepare(pair[0], pair[1], gate), short))
         for _item, notes in prepared:
             for line in notes:
                 trace.log(line)
@@ -561,6 +618,15 @@ def _run(config: ResearchConfig, industry: str, count: int, user_id: int | None,
     trace.log("")
     trace.log("Stopped looking: %s. %s not looked at; %s for the next run.", why,
               _plural(len(pending), "new video was", "new videos were"), "it waits" if len(pending) == 1 else "they wait")
+    trace.log("YouTube subtitle requests in this run: %d%s.", gate.asked,
+              f" (YouTube refused one: {gate.blocked}; none was asked after that)" if gate.blocked else "")
+    if gate.blocked:
+        result.warnings.append(
+            "YouTube refused subtitle requests during this run, so they weren't asked for again. "
+            + ("The videos it refused were judged from their sound, turned into text." if speech.enabled() else
+               f"The videos it refused were judged by their title and YouTube description only (set "
+               f"{speech.DEPLOYMENT_ENV} in backend/.env to turn their sound into text instead).")
+        )
 
     saved = len(result.videos)
     if saved:
@@ -574,5 +640,5 @@ def _run(config: ResearchConfig, industry: str, count: int, user_id: int | None,
         result.status = "no_match"
         result.message = (
             f"Checked {result.checked_count} new {'video' if result.checked_count == 1 else 'videos'}; "
-            "none was 3 minutes or shorter and inside Dynatech's scope."
+            "none was 3 minutes or shorter and a Microsoft product video inside Dynatech's scope."
         )
