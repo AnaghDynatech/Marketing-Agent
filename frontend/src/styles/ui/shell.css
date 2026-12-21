@@ -15,19 +15,21 @@
   display: flex;
   flex: 1;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
   min-width: 0;
   color: var(--text-primary);
   text-decoration: none;
 }
-.ui-app-brand-name {
-  overflow: hidden;
-  font-size: 16px;
-  font-weight: 700;
-  line-height: 22px;
-  letter-spacing: -0.01em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+/* Company logo (PNG, light and dark copies); the product pill sits beside it. */
+.ui-app-logo {
+  display: block;
+  flex: 0 1 auto;
+  width: auto;
+  height: 30px;
+  min-width: 0;
+  max-width: 100%;
+  object-fit: contain;
+  object-position: left center;
 }
 .ui-product-pill {
   flex: none;
@@ -148,6 +150,9 @@
   .ui-product-pill,
   .ui-account-name {
     display: none;
+  }
+  .ui-app-logo {
+    height: 24px;
   }
   .ui-account-btn {
     padding: 0 6px 0 4px;

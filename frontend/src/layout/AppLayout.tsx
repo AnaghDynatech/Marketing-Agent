@@ -35,6 +35,9 @@ import { NotificationBell } from "../components/NotificationBell";
 import { IconButton } from "../components/ui/IconButton";
 import { Avatar } from "../components/ui/Avatar";
 import { roleLabel } from "../lib/status";
+// DynaTech Systems logo, cut from Brand assets' "DT with Microsoft" logo; the dark copy has the navy turned white.
+import logoLight from "../assets/dynatech-logo.png";
+import logoDark from "../assets/dynatech-logo-dark.png";
 
 interface NavItem {
   to: string;
@@ -183,12 +186,9 @@ export default function AppLayout() {
           aria-label={opened ? "Close navigation" : "Open navigation"}
           aria-expanded={opened}
         />
-        <Link to="/" className="ui-app-brand" aria-label="Marketing Agent, go to Research Agent">
-          <span className="ui-tile" data-size="sm" aria-hidden="true">
-            <IconSparkles size={18} stroke={1.75} />
-          </span>
-          <span className="ui-app-brand-name">Marketing Agent</span>
-          <span className="ui-product-pill">Dynatech</span>
+        <Link to="/" className="ui-app-brand" aria-label="DynaTech Systems Marketing Agent, go to Research Agent">
+          <img className="ui-app-logo" src={isDark ? logoDark : logoLight} alt="" width={666} height={93} />
+          <span className="ui-product-pill">Marketing Agent</span>
         </Link>
 
         <div className="ui-app-actions">

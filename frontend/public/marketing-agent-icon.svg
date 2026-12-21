@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -91.44 105.44 105.44">
+  <title>Marketing Agent</title>
+  <!-- Marketing Agent mark, version 2 (branding/marketing-agent-bars). In a dark browser theme
+       the Indigo bars turn white so they stay visible on a dark tab strip. -->
+  <style>
+    .indigo { fill: #263367; }
+    .blue { fill: #1D99D5; }
+    .green { fill: #83C041; }
+    @media (prefers-color-scheme: dark) {
+      .indigo { fill: #FFFFFF; }
+    }
+  </style>
+  <rect class="indigo" x="0" y="-64" width="12" height="64" rx="6"/>
+  <rect class="blue" x="19" y="-44" width="12" height="44" rx="6"/>
+  <rect class="indigo" x="38" y="-24" width="12" height="24" rx="6"/>
+  <rect class="blue" x="57" y="-44" width="12" height="44" rx="6"/>
+  <rect class="indigo" x="76" y="-64" width="12" height="64" rx="6"/>
+  <circle class="green" cx="95.44" cy="-71.44" r="6"/>
+</svg>
