@@ -1,15 +1,16 @@
 """What is said in a YouTube video (its transcript), kept in the database (video_transcripts) so it is read only once.
 
-It is read by the Video Agent's scope judge (video_agent/agent.py), when someone saves a video (app/video_saves.py)
-and, for a video saved before transcripts were kept, the first time a LinkedIn caption is written for it
-(app/video_captions.py; video_agent/caption.py writes the caption from it).
+It is read when someone saves a video (app/video_saves.py) and, when that read failed or the video was saved before
+transcripts were kept, the first time an AI caption is written for it (app/video_captions.py; video_agent/caption.py
+writes the caption from it). Video Agent runs don't read transcripts: the scope judge decides from the title and the
+YouTube description (Marketing team, 18 Dec 2026), so a run sends YouTube no subtitle requests. YouTube blocks a
+computer's subtitle requests for a while after many of them (seen 8 and 18 Dec 2026, after about 20-35 requests in a
+few minutes); one request per saved video stays far below that.
 
 Where it comes from, in this order (keep_transcript):
 1. The stored transcript: YouTube is not asked again.
-2. YouTube's subtitles (video_agent/subtitles.py). In a Video Agent run they are asked for one at a time, at least
-   SUBTITLE_PAUSE_SECONDS apart, and not at all once YouTube has refused one (SubtitleGate): YouTube blocks a
-   computer's subtitle requests for a while after many of them (seen 8 and 18 Dec 2026, after about 20-35 requests in
-   a few minutes), and every further request can make that last longer.
+2. YouTube's subtitles, read with yt-dlp (video_agent/subtitles.py): the uploader's English subtitles, else YouTube's
+   automatic English captions.
 3. When YouTube has no subtitles for the video, or refused this time: its sound turned into text
    (video_agent/speech.py), when speech-to-text is set up.
 
@@ -20,8 +21,6 @@ the sound) stores nothing, so the next try reads it again.
 from __future__ import annotations
 
 import logging
-import threading
-import time
 from dataclasses import dataclass, field, replace
 
 from sqlalchemy import or_
@@ -32,11 +31,9 @@ from app.db.session import get_session
 from research_agent.fetchers._http import FetchError
 
 from . import speech
-from .subtitles import Subtitles, SubtitlesBlocked, extract_video_id, fetch_subtitles
+from .subtitles import extract_video_id, fetch_subtitles
 
 logger = logging.getLogger(__name__)
-
-SUBTITLE_PAUSE_SECONDS = 2.0  # between two subtitle requests of one Video Agent run
 
 STORED, SUBTITLES, SOUND, NONE = "stored", "YouTube's subtitles", "its sound, turned into text", "none"
 
@@ -50,35 +47,6 @@ class Transcript:
     # on the way. Not part of the transcript itself, so a stored transcript equals the one first read.
     source: str = field(default="", compare=False)
     note: str = field(default="", compare=False)
-
-
-class SubtitleGate:
-    """The YouTube subtitle requests of one run: one at a time, at least `pause` seconds apart, and none after YouTube
-    refused one (fetch then raises SubtitlesBlocked at once). Safe to share between threads."""
-
-    def __init__(self, pause: float | None = None):
-        self.pause = SUBTITLE_PAUSE_SECONDS if pause is None else pause
-        self.blocked: str | None = None  # YouTube's refusal, once it refused
-        self.asked = 0  # requests sent to YouTube
-        self._last: float | None = None
-        self._lock = threading.Lock()
-
-    def fetch(self, url: str) -> Subtitles:
-        with self._lock:
-            if self.blocked:
-                raise SubtitlesBlocked(f"not asked, as YouTube refused subtitles earlier in this run ({self.blocked})")
-            if self._last is not None:
-                wait = self._last + self.pause - time.monotonic()
-                if wait > 0:
-                    time.sleep(wait)
-            self.asked += 1
-            try:
-                return fetch_subtitles(url)
-            except SubtitlesBlocked as exc:
-                self.blocked = str(exc)
-                raise
-            finally:
-                self._last = time.monotonic()
 
 
 def stored_transcript(url: str) -> Transcript | None:
@@ -115,10 +83,9 @@ def _store(url: str, duration_seconds: int | None, transcript: Transcript) -> No
         logger.info("Transcript of %s was stored meanwhile.", url)
 
 
-def keep_transcript(url: str, duration_seconds: int | None = None, gate: SubtitleGate | None = None) -> Transcript:
-    """What is said in the video (see the module notes): stored, or read now and stored. `gate`: one run's pacing of
-    YouTube subtitle requests; without it YouTube is asked straight away. Raises FetchError when YouTube couldn't be
-    read this time and nothing could be read from the video's sound either."""
+def keep_transcript(url: str, duration_seconds: int | None = None) -> Transcript:
+    """What is said in the video (see the module notes): stored, or read now and stored. Raises FetchError when
+    YouTube couldn't be read this time and nothing could be read from the video's sound either."""
     stored = stored_transcript(url)
     if stored is not None and (stored.available or not speech.enabled()):
         return replace(stored, source=STORED)
@@ -126,7 +93,7 @@ def keep_transcript(url: str, duration_seconds: int | None = None, gate: Subtitl
     problem: FetchError | None = None
     if stored is None:
         try:
-            subs = gate.fetch(url) if gate is not None else fetch_subtitles(url)
+            subs = fetch_subtitles(url)
         except FetchError as exc:
             problem = exc
         else:

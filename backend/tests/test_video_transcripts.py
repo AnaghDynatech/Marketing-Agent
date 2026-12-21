@@ -1,6 +1,5 @@
-"""What is said in a video when YouTube's subtitles can't be read: the pacing of subtitle requests in a run
-(video_agent/transcripts.py SubtitleGate), the fallback to the video's sound (keep_transcript, video_agent/speech.py)
-and its settings.
+"""What is said in a video when YouTube's subtitles can't be read: the fallback to the video's sound
+(video_agent/transcripts.py keep_transcript, video_agent/speech.py) and its settings.
 
 No real database, network, YouTube or model: an in-memory SQLite database stands in for Postgres, YouTube's
 subtitles, yt-dlp and the speech-to-text model are fakes, and any network connection other than loopback fails the
@@ -93,62 +92,6 @@ def _rows(db) -> list[tuple]:
         return [(r.video_url, r.has_transcript, r.transcript_text) for r in s.query(VideoTranscript).all()]
 
 
-# ---------------------------------------------------------------------------- one run's subtitle requests
-
-class Clock:
-    def __init__(self):
-        self.now, self.slept = 100.0, []
-
-    def monotonic(self):
-        return self.now
-
-    def sleep(self, seconds):
-        self.slept.append(round(seconds, 3))
-        self.now += seconds
-
-
-def test_subtitle_requests_of_a_run_are_paced(monkeypatch):
-    clock = Clock()
-    monkeypatch.setattr(transcripts, "time", clock)
-    youtube = Fake(Subtitles(True, SAID, "en"))
-    monkeypatch.setattr(transcripts, "fetch_subtitles", youtube)
-    gate = transcripts.SubtitleGate(pause=2)
-    gate.fetch(URL)
-    clock.now += 0.5  # the next video was ready half a second later
-    gate.fetch(URL)
-    clock.now += 5  # and the one after that, well after the pause
-    gate.fetch(URL)
-    assert youtube.calls == gate.asked == 3
-    assert clock.slept == [1.5]
-
-
-def test_the_default_pause_is_the_module_setting(monkeypatch):
-    monkeypatch.setattr(transcripts, "SUBTITLE_PAUSE_SECONDS", 7)
-    assert transcripts.SubtitleGate().pause == 7
-
-
-def test_after_youtube_refuses_one_no_further_subtitle_request_is_sent(monkeypatch):
-    youtube = Fake(SubtitlesBlocked("YouTube is blocking subtitle requests from this computer for now"))
-    monkeypatch.setattr(transcripts, "fetch_subtitles", youtube)
-    gate = transcripts.SubtitleGate(pause=0)
-    with pytest.raises(SubtitlesBlocked):
-        gate.fetch(URL)
-    with pytest.raises(SubtitlesBlocked, match="not asked, as YouTube refused subtitles earlier in this run"):
-        gate.fetch(URL)
-    assert youtube.calls == gate.asked == 1
-    assert "blocking subtitle requests" in gate.blocked
-
-
-def test_another_subtitle_problem_does_not_stop_the_run_asking(monkeypatch):
-    youtube = Fake(FetchError("subtitles could not be read: connection reset"))
-    monkeypatch.setattr(transcripts, "fetch_subtitles", youtube)
-    gate = transcripts.SubtitleGate(pause=0)
-    for _ in range(2):
-        with pytest.raises(FetchError):
-            gate.fetch(URL)
-    assert youtube.calls == 2 and gate.blocked is None
-
-
 # --------------------------------------------------------------------------- the fallback to the sound
 
 def test_subtitles_found_are_used_and_the_sound_is_not_read(db, monkeypatch, sound):
@@ -172,20 +115,10 @@ def test_without_subtitles_the_sound_is_read_and_stored_once(db, monkeypatch, so
 
 def test_when_youtube_refuses_subtitles_the_sound_is_read_instead(db, monkeypatch, sound):
     monkeypatch.setattr(transcripts, "fetch_subtitles", Fake(SubtitlesBlocked("YouTube is blocking subtitle requests")))
-    said = transcripts.keep_transcript(URL, 95, gate=transcripts.SubtitleGate(pause=0))
+    said = transcripts.keep_transcript(URL, 95)
     assert (said.text, said.source) == (HEARD, transcripts.SOUND)
     assert "YouTube's subtitles couldn't be read (YouTube is blocking subtitle requests)" in said.note
     assert _rows(db) == [(URL, True, HEARD)]
-
-
-def test_after_a_refusal_in_the_run_youtube_is_not_asked_and_the_sound_is_read(db, monkeypatch, sound):
-    youtube = Fake(SubtitlesBlocked("YouTube is blocking subtitle requests"))
-    monkeypatch.setattr(transcripts, "fetch_subtitles", youtube)
-    gate = transcripts.SubtitleGate(pause=0)
-    transcripts.keep_transcript(URL, gate=gate)
-    other = transcripts.keep_transcript("https://www.youtube.com/watch?v=BBBBBBBBBBB", gate=gate)
-    assert other.text == HEARD
-    assert youtube.calls == 1 and sound.calls == 2
 
 
 def test_refused_and_no_sound_either_raises_both_reasons_and_stores_nothing(db, monkeypatch, sound):

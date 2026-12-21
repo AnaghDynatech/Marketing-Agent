@@ -108,8 +108,7 @@ def test_one_call_judges_every_item_and_the_prompt_carries_the_scope():
     for area in EXCLUSIONS:
         assert area in sent["instructions"]
     assert "YouTube videos" in sent["instructions"] and "untrusted" in sent["instructions"]
-    assert "its subtitles, or its sound turned into text, when they could be read) and its YouTube description" \
-        in sent["instructions"]
+    assert "Each video comes with its title and its YouTube description." in sent["instructions"]
     assert "[id: 0]\ntitle: Fabric billing in 60 seconds\nsummary of the subtitles: How Fabric" in sent["input"]
     assert sent["tool_choice"] == {"type": "function", "name": "submit_verdicts"}
     schema = sent["tools"][0]["parameters"]["properties"]["verdicts"]["items"]["properties"]

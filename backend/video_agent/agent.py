@@ -12,21 +12,18 @@ cheapest checks first, so the paid step only sees videos that can still be kept:
    are skipped without any check and without being written down. Newest upload first; videos already saved or
    already turned down are skipped.
 2. Title check (free): a title naming an excluded word (hardware, Marketplace...) is left out.
-3. Length check: one Data API call gives the batch's lengths; longer than 3 minutes is left out.
-4. What is said in the video (video_agent/transcripts.py): the transcript stored by an earlier read, else YouTube's
-   subtitles (youtube-transcript-api; the Data API gives captions only to a video's owner), asked for one at a time
-   with a pause and not at all after YouTube refused one in this run (YouTube blocks a computer's subtitle requests
-   for a while after many of them), else the video's sound turned into text (video_agent/speech.py, when
-   AZURE_OPENAI_TRANSCRIBE_DEPLOYMENT is set). What is read is stored, so YouTube is asked once per video. A video of
-   3 minutes or less has a short transcript, so the judge reads it directly, with the YouTube description; there is
-   no summary step.
-5. Scope judge (scope_judge/judge.py): one model call for the whole batch. It also names the kind of video
-   (scope_judge/scope.py VIDEO_KINDS): only a product update or a product or service video by Microsoft itself can be
-   in scope; a customer story, a person's or community story or anything else is left out, even when it is all
-   about a product in scope (Marketing team, 18 Dec 2026). In scope is saved; out of scope is left out with the
-   judge's reason.
+3. Length check: one Data API call gives the batch's lengths and full descriptions; longer than 3 minutes is left
+   out.
+4. Scope judge (scope_judge/judge.py): one model call for the whole batch, reading each video's title and YouTube
+   description. A run reads no transcripts (Marketing team, 18 Dec 2026): on 14 videos the judge made the same
+   decisions from title and description alone, and YouTube blocks a computer's subtitle requests for a while after
+   many of them. The transcript is read when someone saves a video, for its LinkedIn caption
+   (video_agent/transcripts.py). The judge also names the kind of video (scope_judge/scope.py VIDEO_KINDS): only a
+   product update or a product or service video by Microsoft itself can be in scope; a customer story, a person's or
+   community story or anything else is left out, even when it is all about a product in scope (Marketing team, 18
+   Dec 2026). In scope is saved; out of scope is left out with the judge's reason.
 
-Steps 2-5 run on small batches, newest first, until the number asked for is saved or the run's budget of videos to
+Steps 2-4 run on small batches, newest first, until the number asked for is saved or the run's budget of videos to
 look at (MAX_CHECKS_PER_RUN) is used.
 
 Each decision that is a fact about the video (too long, out of scope, saved) is written to audit_log, so no later run
@@ -62,7 +59,6 @@ from research_agent.sources import load_sources
 from scope_judge import judge as scope_judge
 from scope_judge.scope import EXCLUDED_WORDS, KEPT_VIDEO_KINDS, excluded_area
 
-from . import speech, transcripts
 from .youtube import (
     DAILY_QUOTA_UNITS,
     MISSING_KEY_MESSAGE,
@@ -80,10 +76,10 @@ MAX_AGE_DAYS = 20  # only videos uploaded in the last 20 days (Marketing team, 1
 DEFAULT_VIDEOS_PER_RUN = 3
 MAX_VIDEOS_PER_RUN = 10
 MAX_CHECKS_PER_RUN = 40  # videos looked at in one run at most, so a run's cost stays bounded
-PARALLEL = 4  # videos prepared at a time; YouTube's subtitles are still asked for one at a time (SubtitleGate)
-# What the judge reads about one video. 3 minutes of speech is about 2,000-3,000 characters of subtitles.
-SUBTITLE_CHARS_FOR_JUDGE = 3800
-DESCRIPTION_CHARS_FOR_JUDGE = 1500
+PARALLEL = 4  # YouTube channels read at a time
+# What the judge reads of a video's YouTube description (its main evidence besides the title; the judge takes at most
+# 4,000 characters per field).
+DESCRIPTION_CHARS_FOR_JUDGE = 3000
 
 DECISION_ACTION = "video_checked"  # audit_log.action of a decision about one video
 
@@ -148,65 +144,11 @@ def _cut(text: str, limit: int) -> str:
 
 # ------------------------------------------------------------------------------------- what the judge reads
 
-def judge_item(video: ChannelVideo, notes: list[str] | None = None, gate: transcripts.SubtitleGate | None = None,
-               duration_seconds: int | None = None) -> scope_judge.JudgeItem:
-    """What the judge reads about one video: what is said in it (video_agent/transcripts.py: stored, YouTube's
-    subtitles or its sound turned into text) and its YouTube description. Never raises: a transcript that doesn't
-    exist, or couldn't be read this time, is said so. `gate`: the run's pacing of YouTube subtitle requests. `notes`
-    collects process-log lines, if given."""
-
-    def note(line: str) -> None:
-        if notes is not None:
-            notes.append(line)
-
-    started = time.monotonic()
-    label = "subtitles"
-    try:
-        said = transcripts.keep_transcript(video.url, duration_seconds, gate=gate)
-    except FetchError as exc:
-        logger.warning("What is said in %s could not be read: %s", video.url, exc)
-        note(f"  '{video.title}': subtitles couldn't be read this time ({exc}, {_secs(started)}); "
-             "the judge reads the title and YouTube description")
-        spoken = "(the subtitles couldn't be read)"
-    else:
-        if said.available:
-            if said.source == transcripts.SOUND:
-                label = "what is said (its sound, turned into text)"
-                note(f"  '{video.title}': {said.note}; its sound was turned into text instead "
-                     f"({len(said.text):,} characters, {_secs(started)})")
-            elif said.source == transcripts.STORED:
-                note(f"  '{video.title}': transcript stored by an earlier read, YouTube not asked "
-                     f"({len(said.text):,} characters, {_secs(started)})")
-            else:
-                note(f"  '{video.title}': subtitles found ({said.language or 'language not given'}, "
-                     f"{len(said.text):,} characters, {_secs(started)})")
-            if len(said.text) > SUBTITLE_CHARS_FOR_JUDGE:
-                note(f"      cut to the first {SUBTITLE_CHARS_FOR_JUDGE:,} characters for the judge")
-            spoken = _cut(said.text, SUBTITLE_CHARS_FOR_JUDGE)
-        else:
-            why = said.note or "YouTube has no subtitles for it"
-            if said.source == transcripts.STORED:
-                why += " (stored by an earlier read)"
-            note(f"  '{video.title}': {why} ({_secs(started)}); the judge reads the title and YouTube description")
-            spoken = "(YouTube has no subtitles for this video)"
+def judge_item(video: ChannelVideo) -> scope_judge.JudgeItem:
+    """What the judge reads about one video: its title and its YouTube description (cut to
+    DESCRIPTION_CHARS_FOR_JUDGE). A run reads no transcripts (see the module notes)."""
     description = _cut(video.description, DESCRIPTION_CHARS_FOR_JUDGE) or "(no description)"
-    return scope_judge.JudgeItem(video.title, [(label, spoken), ("YouTube description", description)])
-
-
-def _prepare(video: ChannelVideo, seconds: int | None,
-             gate: transcripts.SubtitleGate) -> tuple[scope_judge.JudgeItem, list[str]]:
-    notes: list[str] = []
-    return judge_item(video, notes, gate, seconds), notes
-
-
-def _speech_line() -> str:
-    """The process log's word on the fallback to the video's sound."""
-    settings = speech.config()
-    if settings is None:
-        return (f"Speech-to-text is off ({speech.DEPLOYMENT_ENV} is not set in backend/.env): a video whose subtitles "
-                "can't be read is judged by its title and description.")
-    return (f"When YouTube has no subtitles for a video, or refuses them, its sound is turned into text "
-            f"(speech-to-text deployment '{settings.deployment}').")
+    return scope_judge.JudgeItem(video.title, [("YouTube description", description)])
 
 
 # ------------------------------------------------------------------------------------------------- database
@@ -480,7 +422,6 @@ def _run(config: ResearchConfig, industry: str, count: int, user_id: int | None,
 
     batch_no = 0
     judge_failed = False
-    gate = transcripts.SubtitleGate()  # this run's YouTube subtitle requests
     youtube_refused: str | None = None
     while pending and len(result.videos) < count and result.checked_count < MAX_CHECKS_PER_RUN:
         batch_no += 1
@@ -561,22 +502,15 @@ def _run(config: ResearchConfig, industry: str, count: int, user_id: int | None,
             trace.log("  No video in this batch is short enough; next batch.")
             continue
 
-        # 4. What is said in each video, then 5. one judge call for the batch.
-        trace.log("STEP 4  What is said in the %d short videos: the stored transcript, else YouTube's subtitles (asked "
-                  "for one at a time, %s s apart, and not at all after YouTube refused one in this run). %s The judge "
-                  "reads it directly (up to %s characters each) with the YouTube description (up to %s); no summary "
-                  "step.", len(short), f"{gate.pause:g}", _speech_line(), f"{SUBTITLE_CHARS_FOR_JUDGE:,}",
+        # 4. One judge call for the batch, from each video's title and YouTube description.
+        trace.log("STEP 4  Scope judge: one model call for the %d short videos of this batch. It reads each video's "
+                  "title and YouTube description (up to %s characters); a run reads no subtitles.", len(short),
                   f"{DESCRIPTION_CHARS_FOR_JUDGE:,}")
-        step = time.monotonic()
-        with concurrent.futures.ThreadPoolExecutor(max_workers=PARALLEL) as pool:
-            prepared = list(pool.map(lambda pair: _prepare(pair[0], pair[1], gate), short))
-        for _item, notes in prepared:
-            for line in notes:
-                trace.log(line)
-        trace.log("  [%s]", _secs(step))
-        items = [item for item, _notes in prepared]
-
-        trace.log("STEP 5  Scope judge: one model call for the %d videos of this batch", len(items))
+        for v, _seconds in short:
+            if len((v.description or "").strip()) > DESCRIPTION_CHARS_FOR_JUDGE:
+                trace.log("  '%s': description cut to its first %s characters", v.title,
+                          f"{DESCRIPTION_CHARS_FOR_JUDGE:,}")
+        items = [judge_item(v) for v, _seconds in short]
         step = time.monotonic()
         try:
             verdicts = scope_judge.judge(llm, items, kind="video")
@@ -587,7 +521,7 @@ def _run(config: ResearchConfig, industry: str, count: int, user_id: int | None,
             break
         trace.log("  [%s]", _secs(step))
 
-        trace.log("STEP 6  Decisions (each one is written to audit_log as '%s', so no later run checks the video "
+        trace.log("STEP 5  Decisions (each one is written to audit_log as '%s', so no later run checks the video "
                   "again)", DECISION_ACTION)
         judged: list[Decision] = []
         room = count - len(result.videos)
@@ -618,15 +552,6 @@ def _run(config: ResearchConfig, industry: str, count: int, user_id: int | None,
     trace.log("")
     trace.log("Stopped looking: %s. %s not looked at; %s for the next run.", why,
               _plural(len(pending), "new video was", "new videos were"), "it waits" if len(pending) == 1 else "they wait")
-    trace.log("YouTube subtitle requests in this run: %d%s.", gate.asked,
-              f" (YouTube refused one: {gate.blocked}; none was asked after that)" if gate.blocked else "")
-    if gate.blocked:
-        result.warnings.append(
-            "YouTube refused subtitle requests during this run, so they weren't asked for again. "
-            + ("The videos it refused were judged from their sound, turned into text." if speech.enabled() else
-               f"The videos it refused were judged by their title and YouTube description only (set "
-               f"{speech.DEPLOYMENT_ENV} in backend/.env to turn their sound into text instead).")
-        )
 
     saved = len(result.videos)
     if saved:

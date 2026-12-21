@@ -11,7 +11,7 @@ export interface StatusInfo {
   tone: Tone;
 }
 
-export type StatusKind = "post" | "version" | "run" | "approval" | "hook" | "placement";
+export type StatusKind = "post" | "version" | "run" | "approval" | "hook" | "placement" | "video";
 
 const STATUS: Record<StatusKind, Record<string, StatusInfo>> = {
   // Post / platform status (backend values)
@@ -55,6 +55,18 @@ const STATUS: Record<StatusKind, Record<string, StatusInfo>> = {
     eligible: { label: "Auto-placement", tone: "info" },
     reference_only: { label: "Reference only", tone: "neutral" },
   },
+  // Saved video, from videoStatusValue(): its file, then its caption's review (Marketing, then the Director)
+  video: {
+    saving: { label: "Saving", tone: "info" },
+    failed: { label: "Couldn't save", tone: "danger" },
+    draft: { label: "Draft", tone: "neutral" },
+    changes_requested: { label: "Changes requested", tone: "danger" },
+    marketing_review: { label: "In Marketing review", tone: "warning" },
+    director_review: { label: "In Director review", tone: "info" },
+    ready_to_post: { label: "Ready to post", tone: "success" },
+    scheduled: { label: "Scheduled", tone: "info" },
+    posted: { label: "Posted", tone: "success" },
+  },
 };
 
 /** Label and tone for a status value; anything unknown shows its raw value, neutral. */
@@ -93,6 +105,13 @@ export const STAGE_LABELS: Record<string, string> = { marketing: "Marketing", di
 export const stageLabel = (stage: string | null | undefined) => (stage ? STAGE_LABELS[stage] ?? stage : "");
 
 export const hookStatusValue = (fits: boolean) => (fits ? "fits" : "too_long");
+
+/** A saved video's status for StatusChip kind "video": its file first (saving, failed), then its caption's review. */
+export function videoStatusValue(saved: { status: string; review_stage: string; changes_requested: boolean }): string {
+  if (saved.status !== "ready") return saved.status;
+  if (saved.changes_requested) return "changes_requested";
+  return saved.review_stage;
+}
 export const placementStatusValue = (eligible: boolean) => (eligible ? "eligible" : "reference_only");
 
 // ---------------------------------------------------------------------------

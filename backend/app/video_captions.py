@@ -1,10 +1,12 @@
-"""Captions for posting a saved video on LinkedIn (the Post on LinkedIn dialog): written by the model from the video's
-stored transcript (video_agent/transcripts.py, video_agent/caption.py), once, then kept; Write again writes a new one.
+"""Captions for posting a saved video on LinkedIn (Generate caption in the saved video's Preview): written by the model
+from the video's transcript, stored when the video was saved (video_agent/transcripts.py, video_agent/caption.py),
+once, then kept; Write again writes a new one. The person edits it and sends it for approval (app/video_reviews.py).
 
 A caption is kept in audit_log (action "video_caption_written", entity_type "video", entity_id = the kept video's id,
 the same way topic sources and citations are kept), so it stays with the video when its saved copy is saved again,
-and the newest one is shown. Opening the dialog twice, or two people at once, waits for the caption being written
-instead of paying for a second one.
+and the newest one is shown. A caption written after a reviewer sent the video back names that review
+(after_review_id), so the Preview shows it instead of the caption that was sent. Asking twice, or two people at once,
+waits for the caption being written instead of paying for a second one.
 """
 from __future__ import annotations
 
@@ -29,9 +31,10 @@ FROM_TRANSCRIPT = "transcript"
 NO_TRANSCRIPT = "no_transcript"  # YouTube has no subtitles for the video
 TRANSCRIPT_UNREADABLE = "transcript_unreadable"  # YouTube couldn't be read this time
 NOTES = {
-    FROM_TRANSCRIPT: "Written by AI from what is said in the video (its transcript). Edit it here before you copy it.",
+    FROM_TRANSCRIPT: "Written by AI from what is said in the video (its transcript). Check and edit it before you "
+                     "send it for approval.",
     NO_TRANSCRIPT: "YouTube has no transcript for this video, so AI wrote it from the title and YouTube description. "
-                   "Check it before you copy it.",
+                   "Check it before you send it for approval.",
     TRANSCRIPT_UNREADABLE: "YouTube's transcript couldn't be read just now, so AI wrote it from the title and YouTube "
                            "description. Write again to try the transcript again.",
 }
@@ -66,23 +69,28 @@ def _as_item(row: AuditLog, written_by: str | None, fresh: bool = False) -> dict
         "note": NOTES.get(source, NOTES[FROM_TRANSCRIPT]),
         "written_at": row.created_at.isoformat() if row.created_at else None,
         "written_by": written_by,
-        "fresh": fresh,  # written by this request (the dialog types it out), not one kept from before
+        "fresh": fresh,  # written by this request (the Preview types it out), not one kept from before
+        "after_review_id": d.get("after_review_id"),  # the review that sent the video back before it was written
     }
+
+
+def latest_in(session, video_row_id: int) -> dict | None:
+    """The newest caption written for the kept video, or None, read in the caller's database session."""
+    row = (
+        session.query(AuditLog)
+        .filter(AuditLog.action == ACTION, AuditLog.entity_type == "video", AuditLog.entity_id == str(video_row_id))
+        .order_by(AuditLog.id.desc())
+        .first()
+    )
+    if row is None:
+        return None
+    return _as_item(row, _name(session, row.user_id))
 
 
 def latest(video_row_id: int) -> dict | None:
     """The newest caption written for the kept video, or None."""
     with get_session() as session:
-        row = (
-            session.query(AuditLog)
-            .filter(AuditLog.action == ACTION, AuditLog.entity_type == "video",
-                    AuditLog.entity_id == str(video_row_id))
-            .order_by(AuditLog.id.desc())
-            .first()
-        )
-        if row is None:
-            return None
-        return _as_item(row, _name(session, row.user_id))
+        return latest_in(session, video_row_id)
 
 
 def _material(video_row_id: int) -> tuple[dict, dict | None]:
@@ -96,9 +104,12 @@ def _material(video_row_id: int) -> tuple[dict, dict | None]:
         return facts, (platform.tone_rules if platform else None)
 
 
-def caption_for(video_row_id: int, saved_id: int, user_id: int | None, rewrite: bool = False) -> dict:
-    """The caption for posting the video: the newest one written, or (none yet, or rewrite) a new one. Raises
-    CaptionError with a plain sentence when it can't be written."""
+def caption_for(
+    video_row_id: int, saved_id: int, user_id: int | None, rewrite: bool = False, after_review_id: int | None = None
+) -> dict:
+    """The caption for posting the video: the newest one written, or (none yet, or rewrite) a new one. `after_review_id`:
+    the newest review of the saved video, kept with a new caption (see the module notes). Raises CaptionError with a
+    plain sentence when it can't be written."""
     if not rewrite and (kept := latest(video_row_id)) is not None:
         return kept
     with _lock(video_row_id):
@@ -118,8 +129,8 @@ def caption_for(video_row_id: int, saved_id: int, user_id: int | None, rewrite: 
         try:
             llm = ContentLLM(load_content_config().azure)
             written = writer.write_caption(
-                llm, title=facts["title"], channel=facts["channel"], duration_seconds=facts["duration_seconds"],
-                description=facts["description"], transcript=text, tone_rules=tone_rules,
+                llm, title=facts["title"], channel=facts["channel"], description=facts["description"],
+                transcript=text, tone_rules=tone_rules,
             )
         except ContentLLMError as exc:
             logger.warning("Caption for video %s couldn't be written: %s", video_row_id, exc)
@@ -133,7 +144,8 @@ def caption_for(video_row_id: int, saved_id: int, user_id: int | None, rewrite: 
                 entity_type="video",
                 entity_id=str(video_row_id),
                 details={"caption": written.caption, "hashtags": written.hashtags, "from": source,
-                         "saved_video_id": saved_id, "rewrite": rewrite, "problems": written.problems},
+                         "saved_video_id": saved_id, "rewrite": rewrite, "problems": written.problems,
+                         "after_review_id": after_review_id},
             )
             session.add(row)
             session.flush()

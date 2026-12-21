@@ -15,9 +15,10 @@ import {
 import * as api from "../api";
 import { ApiError } from "../api";
 import { useAuth } from "../auth/AuthContext";
-import { formatDate, formatDuration } from "../lib/format";
+import { formatDate, formatDateTime, formatDuration } from "../lib/format";
 import { notify, type NotifyTone } from "../lib/notify";
-import { STARTING, WAITING, plural, savedDetails, withVideos } from "../lib/savedVideos";
+import { videoStatusValue } from "../lib/status";
+import { STARTING, WAITING, isPostableVideo, plural, savedDetails, withVideos } from "../lib/savedVideos";
 import { useSaveProgress } from "../lib/useSaveProgress";
 import { PageBody, PageHeader } from "../components/ui/PageHeader";
 import { TableCard } from "../components/ui/TableCard";
@@ -91,8 +92,9 @@ function VideosHead() {
   );
 }
 
-// Save starts a background download in the highest resolution -> Saving with its progress -> Preview (plays it here)
-// and Post (the steps to post it on LinkedIn) -> Posted. A failed save says why and offers Try again.
+// Save starts a background download in the highest resolution -> Saving with its progress -> Preview (plays it here,
+// with its LinkedIn caption to write and send for approval) and its review stage -> Post (once the Director approved
+// the caption) -> Posted. A failed save says why and offers Try again.
 function SaveCell({
   video,
   starting,
@@ -156,12 +158,12 @@ function SaveCell({
       Preview
     </Button>
   );
-  if (saved.posted_at) {
+  if (saved.review_stage === "posted") {
     return (
       <div className="ui-videos-save">
         <div className="ui-videos-save-actions">
           {preview}
-          <StatusChip kind="post" value="Posted" />
+          <StatusChip kind="video" value="posted" />
         </div>
         {saved.post_url && (
           <ExternalLink href={saved.post_url} size="sm">
@@ -179,17 +181,25 @@ function SaveCell({
     <div className="ui-videos-save">
       <div className="ui-videos-save-actions">
         {preview}
-        <Button
-          variant="default"
-          size="sm"
-          leftSection={<IconBrandLinkedin size={16} stroke={1.75} aria-hidden="true" />}
-          onClick={onPost}
-          aria-label={`Post “${video.title}” on LinkedIn`}
-        >
-          Post
-        </Button>
+        {isPostableVideo(saved) ? (
+          <Button
+            variant="default"
+            size="sm"
+            leftSection={<IconBrandLinkedin size={16} stroke={1.75} aria-hidden="true" />}
+            onClick={onPost}
+            aria-label={`Post “${video.title}” on LinkedIn`}
+          >
+            Post
+          </Button>
+        ) : (
+          <StatusChip kind="video" value={videoStatusValue(saved)} />
+        )}
       </div>
-      <span className="ui-videos-save-meta">Saved · {savedDetails(saved)}</span>
+      <span className="ui-videos-save-meta">
+        {saved.review_stage === "scheduled" && saved.scheduled_for
+          ? `Scheduled for ${formatDateTime(saved.scheduled_for)}`
+          : `Saved · ${savedDetails(saved)}`}
+      </span>
     </div>
   );
 }
@@ -482,7 +492,7 @@ export default function Videos() {
         icon={IconBrandYoutube}
         eyebrow="Create"
         title="Video Agent"
-        description="Keeps regular YouTube videos (never Shorts) that your YouTube sources uploaded in the last 20 days and that are 3 minutes or shorter, inside Dynatech's scope and made by Microsoft about its own products, services and updates. A scope judge reads what each video says (its subtitles) and its YouTube description, and leaves out the rest, including customer stories, case studies and people's stories. Save downloads a video in its highest resolution in the background; then you can preview it here and post it on LinkedIn."
+        description="Keeps regular YouTube videos (never Shorts) that your YouTube sources uploaded in the last 20 days and that are 3 minutes or shorter, inside Dynatech's scope and made by Microsoft about its own products, services and updates. A scope judge reads each video's title and YouTube description, and leaves out the rest, including customer stories, case studies and people's stories. Save downloads a video in its highest resolution in the background; then you can preview it, have AI write its LinkedIn caption and send it for approval. It can be posted once the Director approves it."
         refresh={{ label: "Refresh videos", onClick: reload, loading: refreshing }}
         actions={
           <div className="ui-video-run-controls">

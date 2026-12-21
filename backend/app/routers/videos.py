@@ -4,10 +4,13 @@ and the button that runs it. Topics never come from videos; see video_agent/agen
 Like a research run, a Video Agent run is tracked as a `jobs` row and an `audit_log` entry and runs inside the request.
 
 Save downloads a kept video from YouTube in its highest resolution, in the background (app/video_saves.py), into the
-app's file storage, recorded in `saved_videos`. A saved video plays in the app (Preview) through a short-lived link.
-The app doesn't post to LinkedIn itself: the person downloads the MP4, posts it there and confirms it here
-(mark-posted), as for approved posts. The Post on LinkedIn dialog offers a caption, written by AI from the video's
-transcript, which is stored when the video is saved (app/video_captions.py).
+app's file storage, recorded in `saved_videos`, and reads its transcript. A saved video plays in the app (Preview)
+through a short-lived link. In the Preview, AI writes its LinkedIn caption from the transcript (app/video_captions.py);
+the person edits it and sends it for approval: Marketing, then the Director (app/video_reviews.py,
+app/routers/video_reviews.py). The app doesn't post to LinkedIn itself: once the Director approved, anyone can
+schedule it (a reminder at an IST time: app/scheduler.py) or post it now, as for approved posts: the person downloads
+the MP4, posts it there with the approved caption and confirms it here (mark-posted). Approved videos are listed on
+the Approved page too (GET /videos/approved).
 """
 from __future__ import annotations
 
@@ -19,16 +22,19 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy import or_
+from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import aliased
 
 from app import video_captions, video_saves
+from app import video_reviews as reviews
 from app.auth import CurrentUser, get_current_user, get_signed_in_user_id
-from app.db.models import AuditLog, Industry, Job, SavedVideo, User
+from app.db.models import AuditLog, Industry, Job, SavedVideo, User, VideoReview
 from app.db.models import Video as VideoRow
 from app.db.session import get_session
 from app.storage import resolve_saved_video_path
 from app.video_saves import FAILED, READY, SAVING
+from app.workflow import STAGE_DIRECTOR, parse_ist_schedule
 from research_agent.config import load_config
 from video_agent.agent import DEFAULT_VIDEOS_PER_RUN, MAX_VIDEOS_PER_RUN, run_video_agent, video_item
 
@@ -41,23 +47,53 @@ NO_SAVED_VIDEO = "This saved video doesn't exist any more."
 
 class MarkVideoPostedRequest(BaseModel):
     post_url: str | None = None
-    caption: str | None = None  # the caption it was posted with, as the dialog showed it (kept in audit_log)
 
 
-CAPTION_MAX_CHARS = 3000  # LinkedIn's limit for a post's text
+class ScheduleVideoRequest(BaseModel):
+    scheduled_at_ist: str  # "2026-12-22 10:00", IST
 
 
 class DeleteSavedVideosRequest(BaseModel):
     ids: list[int]
 
 
-SAVED_STATES = ("ready", "posted", "saving", "failed")  # ready: saved, not posted on LinkedIn yet
+# The Saved videos page's states (app/video_reviews.py saved_state): a saved file is a draft, in review (Marketing or
+# Director), ready to post (the Director approved), scheduled or posted; a file not saved is saving or failed.
+SAVED_STATES = (reviews.DRAFT, reviews.IN_REVIEW, reviews.READY_TO_POST, reviews.SCHEDULED, reviews.POSTED, SAVING,
+                FAILED)
 
 
-def _saved_state(status: str, posted_at: datetime | None) -> str:
-    if status == READY:
-        return "posted" if posted_at else "ready"
-    return status
+def _with_latest_review(query):
+    """The query with each saved video's newest review row joined (None for a video never sent), and that row's
+    alias."""
+    newest = (
+        select(func.max(VideoReview.id).label("review_id"), VideoReview.saved_video_id.label("saved_video_id"))
+        .group_by(VideoReview.saved_video_id)
+        .subquery()
+    )
+    latest = aliased(VideoReview)
+    query = query.outerjoin(newest, newest.c.saved_video_id == SavedVideo.id).outerjoin(
+        latest, latest.id == newest.c.review_id
+    )
+    return query, latest
+
+
+def _state_filter(state: str, latest):
+    """SQL for one of SAVED_STATES, matching app/video_reviews.py review_stage and saved_state."""
+    if state in (SAVING, FAILED):
+        return SavedVideo.status == state
+    if state == reviews.POSTED:
+        return and_(SavedVideo.status == READY, SavedVideo.posted_at.is_not(None))
+    not_posted = and_(SavedVideo.status == READY, SavedVideo.posted_at.is_(None))
+    pending = latest.status == reviews.PENDING
+    approved = and_(latest.status == reviews.APPROVED, latest.stage == STAGE_DIRECTOR)
+    if state == reviews.IN_REVIEW:
+        return and_(not_posted, pending)
+    if state == reviews.READY_TO_POST:
+        return and_(not_posted, approved, SavedVideo.scheduled_for.is_(None))
+    if state == reviews.SCHEDULED:
+        return and_(not_posted, approved, SavedVideo.scheduled_for.is_not(None))
+    return and_(not_posted, or_(latest.id.is_(None), and_(not_(pending), not_(approved))))  # draft
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -68,12 +104,14 @@ def _items(session, rows: list[VideoRow]) -> list[dict]:
     """Videos as the Video Agent page lists them, each with its saved copy (None until someone saves it)."""
     ids = [r.id for r in rows]
     saved = {s.video_id: s for s in session.query(SavedVideo).filter(SavedVideo.video_id.in_(ids))} if ids else {}
-    user_ids = {uid for s in saved.values() for uid in (s.saved_by_id, s.posted_by_id) if uid}
+    user_ids = {uid for s in saved.values() for uid in (s.saved_by_id, s.posted_by_id, s.scheduled_by_id) if uid}
     names = dict(session.query(User.id, User.name).filter(User.id.in_(user_ids)).all()) if user_ids else {}
+    latest = reviews.latest_reviews(session, [s.id for s in saved.values()])
 
     def saved_item(s: SavedVideo | None, duration: int | None) -> dict | None:
         if s is None:
             return None
+        stage = reviews.stage_of(s, latest.get(s.id))
         return {
             "id": s.id,
             "status": s.status,
@@ -87,6 +125,12 @@ def _items(session, rows: list[VideoRow]) -> list[dict]:
             "posted_at": _iso(s.posted_at),
             "posted_by": names.get(s.posted_by_id),
             "post_url": s.post_url,
+            # When it is scheduled to be posted (a reminder), while it is: once posted, posted_at says when.
+            "scheduled_for": _iso(s.scheduled_for) if stage == reviews.SCHEDULED else None,
+            "scheduled_by": names.get(s.scheduled_by_id) if stage == reviews.SCHEDULED else None,
+            # draft | marketing_review | director_review | ready_to_post | scheduled | posted (app/video_reviews.py)
+            "review_stage": stage,
+            "changes_requested": reviews.changes_requested(stage, latest.get(s.id)),
         }
 
     return [{**video_item(r), "saved": saved_item(saved.get(r.id), r.duration_seconds)} for r in rows]
@@ -129,10 +173,20 @@ def list_videos(
 
 
 @router.get("/lookup")
-def lookup_videos(ids: list[int] = Query(...), _user: CurrentUser = Depends(get_current_user)) -> dict:
-    """These kept videos as the page lists them: the page asks once a save stops running, to show how it ended."""
+def lookup_videos(
+    ids: list[int] = Query([]),
+    saved_ids: list[int] = Query([], description="saved video ids, such as a notification's link names"),
+    _user: CurrentUser = Depends(get_current_user),
+) -> dict:
+    """These kept videos (ids) or saved videos (saved_ids) as the page lists them: the page asks once a save stops
+    running, to show how it ended, and to open a saved video's Preview from a notification's link."""
     with get_session() as session:
-        rows = session.query(VideoRow).filter(VideoRow.id.in_(ids[:100])).all()
+        query = session.query(VideoRow)
+        if saved_ids:
+            query = query.outerjoin(SavedVideo, SavedVideo.video_id == VideoRow.id)
+            rows = query.filter(or_(VideoRow.id.in_(ids[:100]), SavedVideo.id.in_(saved_ids[:100]))).all()
+        else:
+            rows = query.filter(VideoRow.id.in_(ids[:100])).all()
         return {"items": _items(session, rows)}
 
 
@@ -232,7 +286,11 @@ def save_video(video_row_id: int, current_user: CurrentUser = Depends(get_curren
 @router.get("/saved")
 def list_saved_videos(
     state: str | None = Query(
-        None, pattern="^(ready|posted|saving|failed)$", description="ready: saved, not posted on LinkedIn yet"
+        None,
+        pattern="^(draft|in_review|ready_to_post|scheduled|posted|saving|failed)$",
+        description="draft: saved, not sent for approval (or sent back); in_review: with Marketing or the Director; "
+                    "ready_to_post: the Director approved; scheduled: approved, with a time to post; posted; saving; "
+                    "failed",
     ),
     search: str | None = None,
     limit: int = Query(24, ge=1, le=100),
@@ -243,19 +301,24 @@ def list_saved_videos(
     with how many there are in each state and the space the saved files take (summary)."""
     with get_session() as session:
         summary = {"count": 0, "total_bytes": 0, **dict.fromkeys(SAVED_STATES, 0)}
-        for status, posted_at, size in session.query(SavedVideo.status, SavedVideo.posted_at, SavedVideo.file_size):
+        counted, latest = _with_latest_review(
+            session.query(SavedVideo.status, SavedVideo.posted_at, SavedVideo.scheduled_for, SavedVideo.file_size)
+        )
+        for status, posted_at, scheduled_for, size, review_status, review_stage in counted.add_columns(
+            latest.status, latest.stage
+        ):
             summary["count"] += 1
-            state_of = _saved_state(status, posted_at)
+            last = VideoReview(status=review_status, stage=review_stage) if review_status else None
+            stage = reviews.review_stage(posted_at is not None, last, scheduled=scheduled_for is not None)
+            state_of = reviews.saved_state(status, stage)
             summary[state_of] = summary.get(state_of, 0) + 1
             if status == READY:
                 summary["total_bytes"] += size or 0
 
         query = session.query(VideoRow).join(SavedVideo, SavedVideo.video_id == VideoRow.id)
-        if state in ("ready", "posted"):
-            posted = SavedVideo.posted_at.is_not(None) if state == "posted" else SavedVideo.posted_at.is_(None)
-            query = query.filter(SavedVideo.status == READY, posted)
-        elif state:
-            query = query.filter(SavedVideo.status == state)
+        if state:
+            query, latest = _with_latest_review(query)
+            query = query.filter(_state_filter(state, latest))
         if search:
             like = f"%{search}%"
             query = query.filter(or_(VideoRow.title.ilike(like), VideoRow.channel.ilike(like)))
@@ -270,6 +333,10 @@ def _delete_saved(ids: list[int], user_id: int) -> dict:
     with get_session() as session:
         rows = session.query(SavedVideo).filter(SavedVideo.id.in_(ids)).all()
         gone = [(r.id, r.status, r.file_link, r.file_size or 0) for r in rows]
+        # Its review history goes with it (the table's foreign key cascades too; this also covers SQLite).
+        session.query(VideoReview).filter(VideoReview.saved_video_id.in_([g[0] for g in gone])).delete(
+            synchronize_session=False
+        )
         for r in rows:
             session.add(
                 AuditLog(
@@ -395,56 +462,168 @@ def get_saved_video_file(saved_id: int, key: str, download: bool = False) -> Fil
 def saved_video_caption(
     saved_id: int, rewrite: bool = False, current_user: CurrentUser = Depends(get_current_user)
 ) -> dict:
-    """The caption for posting the saved video on LinkedIn: the one written before or, when there is none yet (or
-    rewrite), a new one written by AI from the video's stored transcript. A new one takes as long as the model does
-    (seconds). Answers caption, hashtags, text (the caption and hashtags as one post text), from, note (where it came
+    """The caption for posting the saved video on LinkedIn (Generate caption / Write again in its Preview): the one
+    written before or, when there is none yet (or rewrite), a new one written by AI from the video's stored transcript.
+    A new one takes as long as the model does (seconds). Refused (409) while the caption is in review, approved or
+    posted. Answers caption, hashtags, text (the caption and hashtags as one post text), from, note (where it came
     from, in a sentence), written_at and written_by."""
     with get_session() as session:
         saved = session.get(SavedVideo, saved_id)
         if saved is None:
             raise HTTPException(status_code=404, detail=NO_SAVED_VIDEO)
-        video_row_id = saved.video_id
+        latest = reviews.latest_review(session, saved_id)
+        lock = reviews.caption_lock(reviews.stage_of(saved, latest))
+        if lock:
+            raise HTTPException(status_code=409, detail=lock)
+        video_row_id, after_review_id = saved.video_id, (latest.id if latest else None)
     try:
-        return video_captions.caption_for(video_row_id, saved_id, current_user.id, rewrite=rewrite)
+        return video_captions.caption_for(
+            video_row_id, saved_id, current_user.id, rewrite=rewrite, after_review_id=after_review_id
+        )
     except video_captions.CaptionError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
+
+
+def _postable_saved_video(session, saved_id: int, doing: str, done: str) -> tuple[SavedVideo, VideoReview]:
+    """The saved video (locked until the transaction ends, so two clicks can't both change it) and its approving
+    review, once the Director approved its caption and it isn't posted yet. `doing` ("scheduling it") and `done`
+    ("scheduled") name the action in the refusals."""
+    saved = session.query(SavedVideo).filter(SavedVideo.id == saved_id).with_for_update().one_or_none()
+    if saved is None:
+        raise HTTPException(status_code=404, detail=NO_SAVED_VIDEO)
+    if saved.status != READY:
+        raise HTTPException(status_code=409, detail=f"Save the video before {doing}.")
+    if saved.posted_at is not None:
+        raise HTTPException(status_code=409, detail="This video is already marked as posted.")
+    latest = reviews.latest_review(session, saved_id)
+    if reviews.stage_of(saved, latest) not in reviews.POSTABLE:
+        raise HTTPException(
+            status_code=409,
+            detail=f"This video can be {done} once the Director approves its caption. Send it for approval from its "
+                   "Preview.",
+        )
+    return saved, latest
+
+
+@router.post("/saved/{saved_id}/schedule")
+def schedule_video(
+    saved_id: int, payload: ScheduleVideoRequest, current_user: CurrentUser = Depends(get_current_user)
+) -> dict:
+    """Sets (or changes) the time to post the saved video, in IST, as for an approved post. Anyone signed in, once the
+    Director approved its caption. When the time arrives, whoever scheduled and saved it get a reminder
+    (app/scheduler.py); a person posts it on LinkedIn. Answers the video as the lists show it."""
+    try:
+        when = parse_ist_schedule(payload.scheduled_at_ist)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    with get_session() as session:
+        saved, _latest = _postable_saved_video(session, saved_id, "scheduling it", "scheduled")
+        saved.scheduled_for = when
+        saved.scheduled_by_id = current_user.id
+        saved.due_notified_at = None
+        session.add(
+            AuditLog(
+                user_id=current_user.id,
+                action="schedule_video",
+                entity_type="video",
+                entity_id=str(saved.video_id),
+                details={"saved_video_id": saved_id, "scheduled_for_utc": when.isoformat()},
+            )
+        )
+        session.flush()
+        return _items(session, [session.get(VideoRow, saved.video_id)])[0]
+
+
+@router.post("/saved/{saved_id}/unschedule")
+def unschedule_video(saved_id: int, current_user: CurrentUser = Depends(get_current_user)) -> dict:
+    """Removes the saved video's time to post: it stays approved and is ready to post again."""
+    with get_session() as session:
+        saved = session.query(SavedVideo).filter(SavedVideo.id == saved_id).with_for_update().one_or_none()
+        if saved is None:
+            raise HTTPException(status_code=404, detail=NO_SAVED_VIDEO)
+        if saved.scheduled_for is None or saved.posted_at is not None:
+            raise HTTPException(status_code=409, detail="This video isn't scheduled.")
+        saved.scheduled_for = None
+        saved.scheduled_by_id = None
+        saved.due_notified_at = None
+        session.add(
+            AuditLog(
+                user_id=current_user.id,
+                action="unschedule_video",
+                entity_type="video",
+                entity_id=str(saved.video_id),
+                details={"saved_video_id": saved_id},
+            )
+        )
+        session.flush()
+        return _items(session, [session.get(VideoRow, saved.video_id)])[0]
 
 
 @router.post("/saved/{saved_id}/mark-posted")
 def mark_video_posted(
     saved_id: int, payload: MarkVideoPostedRequest, current_user: CurrentUser = Depends(get_current_user)
 ) -> dict:
-    """Someone posted the saved video on LinkedIn and confirms it here, optionally with the link to the post. The
-    app never marks a video as posted by itself."""
+    """Someone posted the saved video on LinkedIn, with its approved caption, and confirms it here, optionally with the
+    link to the post. Only once the Director approved it (scheduled or not). Whoever saved it or sent it for approval
+    hears of it, as for a post. The app never marks a video as posted by itself."""
     url = (payload.post_url or "").strip() or None
     if url is not None and not url.lower().startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="The link to the post should start with https://")
     if url is not None and len(url) > 1000:
         raise HTTPException(status_code=400, detail="The link to the post is too long.")
-    caption = (payload.caption or "").strip() or None
-    if caption is not None and len(caption) > CAPTION_MAX_CHARS:
-        raise HTTPException(
-            status_code=400, detail=f"The caption is longer than LinkedIn's {CAPTION_MAX_CHARS:,} characters."
-        )
     with get_session() as session:
-        saved = session.get(SavedVideo, saved_id)
-        if saved is None:
-            raise HTTPException(status_code=404, detail=NO_SAVED_VIDEO)
-        if saved.status != READY:
-            raise HTTPException(status_code=409, detail="Save the video before marking it as posted.")
-        if saved.posted_at is not None:
-            raise HTTPException(status_code=409, detail="This video is already marked as posted.")
+        saved, latest = _postable_saved_video(session, saved_id, "marking it as posted", "posted")
         saved.posted_at = datetime.now(timezone.utc)
         saved.posted_by_id = current_user.id
         saved.post_url = url
+        video = session.get(VideoRow, saved.video_id)
+        reviews.notify(
+            session,
+            [u for u in reviews.creators(saved, latest) if u != current_user.id],
+            "post_posted",
+            f"{current_user.name} posted the video \"{video.title}\" on LinkedIn.",
+            reviews.creator_link(saved.id),
+        )
         session.add(
             AuditLog(
                 user_id=current_user.id,
                 action="mark_video_posted",
                 entity_type="video",
                 entity_id=str(saved.video_id),
-                details={"post_url": url, "caption": caption},
+                details={"post_url": url, "caption": latest.caption, "review_id": latest.id,
+                         "scheduled_for_utc": _iso(saved.scheduled_for)},
             )
         )
         session.flush()
-        return _items(session, [session.get(VideoRow, saved.video_id)])[0]
+        return _items(session, [video])[0]
+
+
+@router.get("/approved")
+def list_approved_videos(industry: str | None = None, _user: CurrentUser = Depends(get_current_user)) -> list[dict]:
+    """The Approved page's videos: saved videos whose caption the Director approved (ready to post, scheduled or
+    posted), newest approval first. Each is the video as the lists show it (with `saved`), plus the approved caption,
+    who sent it for approval and when the Director approved it, and by whom."""
+    with get_session() as session:
+        query, latest = _with_latest_review(session.query(VideoRow).join(SavedVideo, SavedVideo.video_id == VideoRow.id))
+        query = query.add_entity(latest).filter(
+            SavedVideo.status == READY, latest.status == reviews.APPROVED, latest.stage == STAGE_DIRECTOR
+        )
+        if industry:
+            query = query.join(Industry, VideoRow.industry_id == Industry.id).filter(Industry.name == industry)
+        rows = query.order_by(latest.reviewed_at.desc(), latest.id.desc()).all()
+        listed = {item["id"]: item for item in _items(session, [video for video, _review in rows])}
+        user_ids = {u for _video, r in rows for u in (r.requested_by_id, r.reviewed_by_id) if u}
+        names = dict(session.query(User.id, User.name).filter(User.id.in_(user_ids)).all()) if user_ids else {}
+        return [
+            {
+                **listed[video.id],
+                "approval": {
+                    "review_id": review.id,
+                    "caption": review.caption,  # exactly as approved, hashtags included
+                    "sent_by": names.get(review.requested_by_id),
+                    "approved_by": names.get(review.reviewed_by_id),
+                    "approved_at": _iso(review.reviewed_at),
+                },
+            }
+            for video, review in rows
+        ]

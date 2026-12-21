@@ -27,6 +27,7 @@ import {
   IconShieldLock,
   IconSparkles,
   IconSun,
+  IconVideo,
   type Icon,
 } from "@tabler/icons-react";
 import { useAuth } from "../auth/AuthContext";
@@ -56,6 +57,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     title: "Review",
     items: [
       { to: "/approvals", label: "Approvals", icon: IconClipboardCheck, roles: ["marketing_head", "director", "admin"] },
+      { to: "/video-approvals", label: "Video approvals", icon: IconVideo, roles: ["marketing_head", "director", "admin"] },
       { to: "/approved", label: "Approved", icon: IconCircleCheck },
     ],
   },

@@ -78,6 +78,10 @@
   background: var(--surface-media);
   place-items: center;
 }
+/* With the LinkedIn caption under it, the stage is lower so the video and the caption fit together. */
+.ui-video-stage[data-compact] {
+  height: min(46vh, 430px);
+}
 .ui-video-stage-sk {
   width: 100%;
   height: 100%;

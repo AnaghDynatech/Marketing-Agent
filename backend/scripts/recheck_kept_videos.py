@@ -4,10 +4,9 @@ Since 18 Dec 2026 (Marketing team) the Video Agent keeps only videos in which Mi
 service or an update of it, never a customer's, partner's or person's story (scope_judge/scope.py VIDEO_KINDS). Videos
 kept before that may be customer stories; this script finds them.
 
-- Default (dry run): reads the industry's kept videos, reads what is said in each one (as a Video Agent run does:
-  the stored transcript, else YouTube's subtitles, else its sound turned into text; what is read is stored) and asks
-  the scope judge once for all of them (one model call). Prints what would be kept and what would be removed, and
-  whether each video was downloaded. Changes no video.
+- Default (dry run): reads the industry's kept videos and asks the scope judge once for all of them (one model call),
+  from each video's title and YouTube description, as a Video Agent run does. Prints what would be kept and what
+  would be removed, and whether each video was downloaded. Changes no video.
 - --remove ID,ID,...: removes exactly those kept videos (the ids the dry run prints), after a JSON backup of their rows
   in backend/_backups/. A downloaded video (Saved videos page) is never removed: deleting its row would delete the
   saved copy's record too. Each removal is written to audit_log ("video_removed"); the video's earlier
@@ -18,7 +17,6 @@ Run with: python -m scripts.recheck_kept_videos [--industry IT] [--remove 25,26]
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import datetime as dt
 import json
 
@@ -27,7 +25,7 @@ from app.db.session import BACKEND_DIR, get_session
 from research_agent.config import load_config
 from research_agent.llm_client import ResearchLLM
 from scope_judge import judge as scope_judge
-from video_agent import agent, transcripts
+from video_agent import agent
 from video_agent.youtube import ChannelVideo
 
 REMOVED_ACTION = "video_removed"
@@ -67,20 +65,18 @@ def _row(v: Video) -> dict:
 def dry_run(industry: str, industry_id: int) -> None:
     with get_session() as session:
         rows, downloaded = _kept(session, industry_id)
-        videos = [(v.id, ChannelVideo(v.video_id, v.url, v.title, v.description or "", v.published_at, v.channel),
-                   v.duration_seconds) for v in rows]
+        videos = [(v.id, ChannelVideo(v.video_id, v.url, v.title, v.description or "", v.published_at, v.channel))
+                  for v in rows]
     if not videos:
         print(f"No kept videos for industry {industry}.")
         return
-    print(f"Reading what is said in {len(videos)} kept videos, then one scope judge call ...")
-    gate = transcripts.SubtitleGate()  # YouTube's subtitles one at a time, none after a refusal
-    with concurrent.futures.ThreadPoolExecutor(max_workers=agent.PARALLEL) as pool:
-        items = list(pool.map(lambda row: agent.judge_item(row[1], None, gate, row[2]), videos))
+    print(f"One scope judge call for {len(videos)} kept videos (title and YouTube description) ...")
+    items = [agent.judge_item(v) for _row_id, v in videos]
     verdicts = scope_judge.judge(ResearchLLM(load_config().azure), items, kind="video")
 
     remove = []
     print()
-    for (row_id, v, _seconds), verdict in zip(videos, verdicts):
+    for (row_id, v), verdict in zip(videos, verdicts):
         keep = verdict.in_scope
         saved = row_id in downloaded
         if not keep and not saved:

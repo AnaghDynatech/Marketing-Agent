@@ -114,8 +114,11 @@ def resolve_layout(layout: str | None) -> str:
         return "auto"
     return DEFAULT_LAYOUT
 
+# Where readers reach DynaTech's sales team: the last line of a saved video's LinkedIn caption (video_agent/caption.py)
+# and part of CONTACT_LINE.
+CONTACT_EMAIL = "sales@dynatechconsultancy.com"
 # Added to the graphic in code (never written by the model). Set to "" to switch it off.
-CONTACT_LINE = "sales@dynatechconsultancy.com | www.dynatechconsultancy.com"
+CONTACT_LINE = f"{CONTACT_EMAIL} | www.dynatechconsultancy.com"
 
 SOURCE_FETCH_MODES = ("auto", "always", "never")  # auto / always: read every source's page; never: titles only
 

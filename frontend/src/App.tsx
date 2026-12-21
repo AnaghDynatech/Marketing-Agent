@@ -10,6 +10,7 @@ import Approved from "./pages/Approved";
 import Assets from "./pages/Assets";
 import Sources from "./pages/Sources";
 import Approvals from "./pages/Approvals";
+import VideoApprovals from "./pages/VideoApprovals";
 import Admin from "./pages/Admin";
 import CanvasEditPage from "./pages/CanvasEditPage";
 import ProtectedRoute from "./auth/ProtectedRoute";
@@ -48,6 +49,14 @@ function App() {
           element={
             <ProtectedRoute roles={["marketing_head", "director", "admin"]}>
               <Approvals />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/video-approvals"
+          element={
+            <ProtectedRoute roles={["marketing_head", "director", "admin"]}>
+              <VideoApprovals />
             </ProtectedRoute>
           }
         />

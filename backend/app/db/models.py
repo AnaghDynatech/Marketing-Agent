@@ -131,8 +131,8 @@ class Video(Base):
     (Marketing team: YouTube is used only for video posts, never for topics). Keeps what the Video Agent page
     shows (title, YouTube's own description, duration, channel name as YouTube shows it) plus the link, YouTube id and
     upload date.
-    The subtitles the scope judge read are not kept. Who ran the agent and why each video was kept or left out is in
-    audit_log (action "video_checked"). See video_agent/agent.py."""
+    The scope judge reads only the title and the YouTube description. Who ran the agent and why each video was kept or
+    left out is in audit_log (action "video_checked"). See video_agent/agent.py."""
 
     __tablename__ = "videos"
 
@@ -154,8 +154,9 @@ class Video(Base):
 class SavedVideo(Base):
     """A kept video downloaded from YouTube in its highest resolution (Save on the Video Agent page, app/video_saves.py)
     so it can be previewed in the app and posted on LinkedIn. The MP4 is in the app's file storage (app/storage.py
-    SAVED_VIDEO_ROOT); this row says where, who saved it and, once someone posted it on LinkedIn and confirmed it here,
-    who posted it and the link. The app doesn't post to LinkedIn itself."""
+    SAVED_VIDEO_ROOT); this row says where, who saved it, when it is scheduled to be posted (once the Director approved
+    its caption: VideoReview) and, once someone posted it on LinkedIn and confirmed it here, who posted it and the
+    link. The app doesn't post to LinkedIn itself."""
 
     __tablename__ = "saved_videos"
 
@@ -174,6 +175,35 @@ class SavedVideo(Base):
     posted_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     posted_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     post_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    # Once the Director approved its caption, anyone can schedule it (stored in UTC, shown in IST), as for an approved
+    # post: when the time arrives, whoever scheduled and saved it get a reminder (app/scheduler.py), sent once
+    # (due_notified_at). A person posts it on LinkedIn and confirms it here. Added by
+    # scripts/add_video_schedule_columns.py.
+    scheduled_for: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    scheduled_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    due_notified_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class VideoReview(Base):
+    """One review step for a saved video's LinkedIn caption, like ApprovalRequest for a post version (app/workflow.py):
+    sending the video for approval files a `marketing` row; when a Marketing reviewer (Marketing Head or Admin)
+    approves it, a `director` row follows with the same caption; when the Director (Director or Admin) approves that,
+    the video is ready to post. A rejection keeps the reviewer's comment in `review_note` and sends the video back to
+    the person who saved or sent it; sending it again starts at Marketing. Rows are kept after review as the history.
+    `caption` is the post text exactly as sent, hashtags included. See app/video_reviews.py."""
+
+    __tablename__ = "video_reviews"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    saved_video_id: Mapped[int] = mapped_column(ForeignKey("saved_videos.id", ondelete="CASCADE"), index=True)
+    stage: Mapped[str] = mapped_column(String(20), default="marketing")  # marketing | director
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending | approved | rejected
+    caption: Mapped[str] = mapped_column(Text)
+    requested_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    requested_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    reviewed_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    reviewed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    review_note: Mapped[str | None] = mapped_column(Text, nullable=True)  # the reviewer's comment when sent back
 
 
 class ResearchRun(Base):

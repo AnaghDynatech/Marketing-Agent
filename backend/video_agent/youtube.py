@@ -13,7 +13,7 @@ video is live or still upcoming, for up to 50 videos in one call.
 Each call costs 1 unit of the key's daily quota (10,000 units by default), so a run uses about 25 units.
 
 Subtitles don't come from here: the Data API downloads captions only for videos you own (OAuth sign-in), so they are
-read with youtube-transcript-api (subtitles.py).
+read with yt-dlp (subtitles.py), only when someone saves a video; a Video Agent run reads none.
 
 The key travels in the request URL, so no error message made here contains a URL or the text of a `requests`
 exception (both can carry the key), and those exceptions are not chained.

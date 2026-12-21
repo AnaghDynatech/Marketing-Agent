@@ -33,12 +33,12 @@ SAID = ("Supplier engagement in Dynamics 365 Supply Chain Management lets buyers
         "and see their confirmations in one workspace. Late confirmations are flagged so buyers can act early.")
 
 GOOD_CAPTION = (
-    "Late supplier confirmations stall purchasing long before anyone notices.\n\n"
+    "Late confirmations, scattered emails, buyers chasing suppliers. Which orders are at risk?\n\n"
     "Supplier engagement in Dynamics 365 Supply Chain Management puts purchase orders and supplier confirmations "
-    "in one workspace, and flags the late ones so buyers can act early.\n\n"
-    "At DynaTech Systems we help teams get more from Dynamics 365, and this short demo from Microsoft shows the "
-    "workflow end to end.\n\n"
-    "Watch the demo above to see how late confirmations are flagged."
+    "in one workspace, so buyers see what is late before it stalls purchasing.\n\n"
+    "Send purchase orders to suppliers, track their confirmations in one place, and act early on the late ones.\n\n"
+    "\N{MOVIE CAMERA} Watch the video to see it in action, and book a technical demo:\n"
+    "sales@dynatechconsultancy.com"
 )
 GOOD_TAGS = ["Dynamics365", "SupplyChain", "Procurement"]
 
@@ -208,22 +208,23 @@ def test_saving_a_video_stores_its_transcript_and_a_transcript_problem_never_fai
 def test_the_caption_is_written_from_the_transcript_with_the_house_rules():
     fake = FakeLLM((GOOD_CAPTION, GOOD_TAGS))
     written = writer.write_caption(fake, title="Supplier Engagement", channel="Microsoft Dynamics 365",
-                                   duration_seconds=74, description="Track confirmations.", transcript=SAID,
+                                   description="Track confirmations.", transcript=SAID,
                                    tone_rules={"tone": "professional"})
     assert len(fake.calls) == 1 and written.problems == []
     assert written.hashtags == ["#Dynamics365", "#SupplyChain", "#Procurement"]
     assert written.text == GOOD_CAPTION + "\n\n#Dynamics365 #SupplyChain #Procurement"
     sent = fake.calls[0]
-    assert SAID in sent["input"] and "length: 1:14" in sent["input"]
+    assert SAID in sent["input"] and "length" not in sent["input"]  # the caption never states the video's length
     assert "Microsoft Dynamics 365" in sent["instructions"]
     assert "Never say or suggest that DynaTech made the video" in sent["instructions"]
+    assert "book a technical demo" in sent["instructions"] and "sales@dynatechconsultancy.com" in sent["instructions"]
     assert "transcript" in sent["instructions"] and '"professional"' in sent["instructions"]
     assert sent["tool_choice"] == {"type": "function", "name": writer.TOOL_NAME}
 
 
 def test_without_a_transcript_the_caption_is_written_from_the_title_and_description_only():
     fake = FakeLLM((GOOD_CAPTION, GOOD_TAGS))
-    writer.write_caption(fake, title="T", channel="C", duration_seconds=None, description="D", transcript=None)
+    writer.write_caption(fake, title="T", channel="C", description="D", transcript=None)
     assert "There is no transcript" in fake.calls[0]["instructions"]
     assert "transcript (what is said" not in fake.calls[0]["input"]
 
@@ -231,7 +232,7 @@ def test_without_a_transcript_the_caption_is_written_from_the_title_and_descript
 def test_a_caption_that_breaks_the_house_rules_is_sent_back_once():
     bad = ("Too short, with an emoji 🚀 and a link https://example.com", ["OnlyOne"])
     fake = FakeLLM(bad, (GOOD_CAPTION, GOOD_TAGS))
-    written = writer.write_caption(fake, title="T", channel="C", duration_seconds=60, description="D", transcript=SAID)
+    written = writer.write_caption(fake, title="T", channel="C", description="D", transcript=SAID)
     assert len(fake.calls) == 2
     assert "Your previous answer broke these rules" in fake.calls[1]["input"]
     assert "emoji" in fake.calls[1]["input"] and "hashtags" in fake.calls[1]["input"]
@@ -240,9 +241,41 @@ def test_a_caption_that_breaks_the_house_rules_is_sent_back_once():
 
 def test_a_very_long_transcript_is_cut_and_says_so():
     fake = FakeLLM((GOOD_CAPTION, GOOD_TAGS))
-    writer.write_caption(fake, title="T", channel="C", duration_seconds=60, description="D",
-                         transcript="word " * 5000)
+    writer.write_caption(fake, title="T", channel="C", description="D", transcript="word " * 5000)
     assert "[... the rest is cut]" in fake.calls[0]["input"]
+
+
+def test_the_caption_follows_marketings_pattern_and_never_states_length_sharing_or_the_company():
+    def problems(caption, tags=GOOD_TAGS, company_video=False):
+        return writer.check(caption, tags, company_video)
+
+    assert problems(GOOD_CAPTION) == []
+    old_style = ("Visibility gaps make storage decisions risky as your Azure estate grows.\n\n"
+                 "We're sharing Microsoft's Azure video on Azure Storage Discovery, from DynaTech Systems.\n\n"
+                 "Watch the 2-minute demo above to see how to deploy a workspace. Which area would you check first?")
+    found = " | ".join(problems(old_style))
+    for rule in ("paragraphs", "the last line must be only", "call to action", "video's length", "names DynaTech",
+                 "we're sharing"):
+        assert rule in found
+    assert any("only one emoji" in p for p in problems(GOOD_CAPTION.replace("Late", "\N{ROCKET} Late")))
+    assert any("no URL" in p for p in problems(GOOD_CAPTION.replace("one place", "https://example.com")))
+    # A DynaTech video may name DynaTech's product, as the material does.
+    dynatech = GOOD_CAPTION.replace("Supplier engagement in", "DynaTech's Supplier Accelerator, built on")
+    assert problems(dynatech, company_video=True) == [] and problems(dynatech) != []
+
+
+def test_a_dynatech_video_is_recognised_from_its_material_and_the_email_is_added_when_missing():
+    assert writer.names_company("DynaTech's Manufacturing Accelerator", "DynaTech Systems", None, None)
+    assert not writer.names_company("Supplier Engagement", "Microsoft Dynamics 365", "Track confirmations.", SAID)
+    no_email = GOOD_CAPTION.replace("\nsales@dynatechconsultancy.com", "")
+    fake = FakeLLM((no_email, GOOD_TAGS))
+    written = writer.write_caption(fake, title="T", channel="Microsoft Dynamics 365", description="D", transcript=SAID)
+    assert written.caption == GOOD_CAPTION and written.problems == [] and len(fake.calls) == 1
+    assert "The video is not DynaTech's" in fake.calls[0]["instructions"]
+    fake = FakeLLM((GOOD_CAPTION, GOOD_TAGS))
+    writer.write_caption(fake, title="Manufacturing Accelerator", channel="DynaTech Systems", description="D",
+                         transcript=SAID)
+    assert "The material names DynaTech" in fake.calls[0]["instructions"]
 
 
 # --------------------------------------------------------------------------------- written once, then kept
@@ -311,14 +344,10 @@ def test_the_api_says_plainly_when_the_caption_cant_be_written(client, youtube, 
     assert answer.json()["detail"].startswith("The AI model couldn't write a caption")
 
 
-def test_marking_a_video_posted_keeps_the_caption_it_was_posted_with(client, db):
+def test_a_video_is_marked_posted_only_once_the_director_approved_its_caption(client, db):
+    """The caption it is posted with is the approved one (tests/test_video_reviews.py goes through the approval)."""
     answer = client.post("/videos/saved/30/mark-posted", json={"post_url": None, "caption": "  My edited caption  "})
-    assert answer.status_code == 200
+    assert answer.status_code == 409
+    assert "once the Director approves its caption" in answer.json()["detail"]
     with db() as s:
-        details = s.query(AuditLog).filter_by(action="mark_video_posted").one().details
-    assert details == {"post_url": None, "caption": "My edited caption"}
-
-
-def test_a_caption_over_linkedins_limit_is_refused(client):
-    answer = client.post("/videos/saved/30/mark-posted", json={"caption": "x" * 3001})
-    assert answer.status_code == 400
+        assert s.query(AuditLog).filter_by(action="mark_video_posted").count() == 0

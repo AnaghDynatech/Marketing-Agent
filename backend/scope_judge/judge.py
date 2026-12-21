@@ -38,13 +38,13 @@ from .scope import (
 logger = logging.getLogger(__name__)
 
 NONE = "none"
-MAX_FIELD_CHARS = 4000  # each text field of an item (a short video's subtitles fit), so one can't crowd out the rest
+MAX_FIELD_CHARS = 4000  # each text field of an item, so one can't crowd out the rest
 
 
 @dataclass
 class JudgeItem:
     title: str
-    fields: list[tuple[str, str]] = field(default_factory=list)  # labelled text: ("subtitles", "..."), ...
+    fields: list[tuple[str, str]] = field(default_factory=list)  # labelled text: ("YouTube description", "..."), ...
 
 
 @dataclass
@@ -106,8 +106,7 @@ _KIND_NOTE = {
     "topic": "Each topic comes with its caption, its brief and the articles it was built from (blog articles, or "
              "pages found by a web search). The title, caption and brief were written by another model and may name "
              "a product the articles do not: decide from the source articles.",
-    "video": "Each video comes with what is said in it (its subtitles, or its sound turned into text, when they could "
-             "be read) and its YouTube description. Judge by what the video is mainly about.",
+    "video": "Each video comes with its title and its YouTube description. Judge by what the video is mainly about.",
 }
 
 TOOL_SCHEMA = {  # topics; a video's schema adds video_kind (_tool_schema)

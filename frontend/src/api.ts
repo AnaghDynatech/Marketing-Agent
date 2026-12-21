@@ -594,7 +594,25 @@ export interface SavedVideo {
   posted_at: string | null;
   posted_by: string | null;
   post_url: string | null;
+  /** While it is scheduled (stage scheduled): when to post it, and who set that. A reminder; a person posts it. */
+  scheduled_for: string | null;
+  scheduled_by: string | null;
+  /** Where its LinkedIn caption's review is (Marketing, then the Director); it can be scheduled or posted once
+   * ready_to_post (or scheduled). */
+  review_stage: VideoReviewStage;
+  /** Back in draft because a reviewer asked for changes (their comment is in getVideoReview). */
+  changes_requested: boolean;
 }
+
+/** draft: never sent for approval, or sent back; ready_to_post: the Director approved the caption; scheduled: approved,
+ * with a time to post it. */
+export type VideoReviewStage =
+  | "draft"
+  | "marketing_review"
+  | "director_review"
+  | "ready_to_post"
+  | "scheduled"
+  | "posted";
 
 /** How far a background save has got. */
 export interface SaveProgress {
@@ -669,9 +687,13 @@ export function saveVideo(token: string, videoId: number): Promise<VideoItem> {
   return request<VideoItem>(`/videos/${videoId}/save`, { method: "POST" }, token);
 }
 
-/** These kept videos as the list shows them: asked once a save stops running, to show how it ended. */
-export function lookupVideos(token: string, videoIds: number[]): Promise<VideoListResponse> {
-  const params = new URLSearchParams(videoIds.map((id) => ["ids", String(id)]));
+/** These kept videos (or saved videos, by saved video id) as the list shows them: asked once a save stops running,
+ * to show how it ended, and to open a saved video named in a notification's link. */
+export function lookupVideos(token: string, videoIds: number[], savedIds: number[] = []): Promise<VideoListResponse> {
+  const params = new URLSearchParams([
+    ...videoIds.map((id) => ["ids", String(id)]),
+    ...savedIds.map((id) => ["saved_ids", String(id)]),
+  ]);
   return request<VideoListResponse>(`/videos/lookup?${params}`, {}, token);
 }
 
@@ -707,8 +729,9 @@ export function apiUrl(path: string): string {
   return `${API_BASE_URL}${path}`;
 }
 
-/** ready: saved, not posted on LinkedIn yet; posted: saved and posted. */
-export type SavedVideoState = "ready" | "posted" | "saving" | "failed";
+/** A saved video on the Saved videos page: its file saving or failed, else where its caption's review is (in_review:
+ * with Marketing or the Director). */
+export type SavedVideoState = "draft" | "in_review" | "ready_to_post" | "scheduled" | "posted" | "saving" | "failed";
 
 /** The Saved videos page: kept videos that were saved (each with `saved`), newest save first. */
 export interface SavedVideoListResponse extends VideoListResponse {
@@ -746,16 +769,45 @@ export function saveVideoAgain(token: string, savedId: number): Promise<VideoIte
   return request<VideoItem>(`/videos/saved/${savedId}/save-again`, { method: "POST" }, token);
 }
 
-/** Someone posted the saved video on LinkedIn and confirms it here, optionally with the link to the post. */
-export function markVideoPosted(
-  token: string,
-  savedId: number,
-  postUrl?: string,
-  caption?: string,
-): Promise<VideoItem> {
+/** Sets or changes the time to post the saved video (typed in IST, "2026-12-10 09:30"), once the Director approved
+ * its caption. Whoever scheduled and saved it get a reminder then; a person posts it. */
+export function scheduleVideo(token: string, savedId: number, scheduledAtIst: string): Promise<VideoItem> {
+  return request<VideoItem>(
+    `/videos/saved/${savedId}/schedule`,
+    { method: "POST", body: JSON.stringify({ scheduled_at_ist: scheduledAtIst }) },
+    token,
+  );
+}
+
+/** Removes the time to post: the video stays approved and is ready to post again. */
+export function unscheduleVideo(token: string, savedId: number): Promise<VideoItem> {
+  return request<VideoItem>(`/videos/saved/${savedId}/unschedule`, { method: "POST" }, token);
+}
+
+/** A video on the Approved page: the video as the lists show it, with what the Director approved. */
+export interface ApprovedVideo extends VideoItem {
+  saved: SavedVideo;
+  approval: {
+    review_id: number;
+    /** The caption exactly as approved, hashtags included. */
+    caption: string;
+    sent_by: string | null;
+    approved_by: string | null;
+    approved_at: string | null;
+  };
+}
+
+/** Saved videos the Director approved (ready to post, scheduled or posted), newest approval first. */
+export function listApprovedVideos(token: string, industry: string): Promise<ApprovedVideo[]> {
+  return request<ApprovedVideo[]>(`/videos/approved?industry=${encodeURIComponent(industry)}`, {}, token);
+}
+
+/** Someone posted the saved video on LinkedIn, with its approved caption, and confirms it here, optionally with the
+ * link to the post. Only once the Director approved it (scheduled or not). */
+export function markVideoPosted(token: string, savedId: number, postUrl?: string): Promise<VideoItem> {
   return request<VideoItem>(
     `/videos/saved/${savedId}/mark-posted`,
-    { method: "POST", body: JSON.stringify({ post_url: postUrl ?? null, caption: caption ?? null }) },
+    { method: "POST", body: JSON.stringify({ post_url: postUrl ?? null }) },
     token,
   );
 }
@@ -769,12 +821,112 @@ export type VideoCaption = {
   note: string; // where the caption came from, as one sentence
   written_at: string | null;
   written_by: string | null;
-  fresh: boolean; // written just now (the dialog types it out), not one kept from before
+  fresh: boolean; // written just now (the Preview types it out), not one kept from before
 };
 
-/** The caption written before, or (none yet, or rewrite) a new one; a new one takes the model's time (seconds). */
+/** The caption written before, or (none yet, or rewrite) a new one; a new one takes the model's time (seconds).
+ * Refused (409) while the caption is in review, approved or posted. */
 export function getVideoCaption(token: string, savedId: number, rewrite = false): Promise<VideoCaption> {
   return request<VideoCaption>(`/videos/saved/${savedId}/caption${rewrite ? "?rewrite=true" : ""}`, { method: "POST" }, token);
+}
+
+// ---- Saved videos' review: the LinkedIn caption goes to Marketing, then the Director, before the video is posted ----
+
+export type ReviewStage = "marketing" | "director";
+
+/** One review step of a saved video, as kept in its history. */
+export interface VideoReviewStep {
+  id: number;
+  stage: ReviewStage;
+  status: "pending" | "approved" | "rejected";
+  requested_by: string | null;
+  requested_at: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+}
+
+/** A saved video's review, as its Preview shows it. */
+export interface VideoReview {
+  saved_video_id: number;
+  stage: VideoReviewStage;
+  changes_requested: boolean;
+  /** The reviewer's comment while the video is back in draft with changes requested. */
+  comment: { note: string; stage: ReviewStage; by: string | null; at: string | null } | null;
+  /** The caption to show: the one sent for approval (sent), or one AI wrote (ai) that wasn't sent yet. Null: none yet. */
+  caption: {
+    text: string;
+    source: "ai" | "sent";
+    from: VideoCaption["from"] | null;
+    /** Where AI wrote it from, as one sentence (source ai). */
+    note: string | null;
+    written_at: string | null;
+    written_by: string | null;
+  } | null;
+  /** Why the caption can't be written again now (in review, approved or posted), or null. */
+  caption_locked: string | null;
+  /** The video's file is saved (it can be sent for approval). */
+  file_ready: boolean;
+  /** While it is scheduled: when to post it (a reminder), and who set that. */
+  scheduled_for: string | null;
+  scheduled_by: string | null;
+  /** Newest first. */
+  history: VideoReviewStep[];
+}
+
+export function getVideoReview(token: string, savedId: number): Promise<VideoReview> {
+  return request<VideoReview>(`/videos/saved/${savedId}/review`, {}, token);
+}
+
+/** Sends the caption (hashtags included, at most 3,000 characters) to Marketing for approval. */
+export function submitVideoForReview(token: string, savedId: number, caption: string): Promise<VideoReview> {
+  return request<VideoReview>(
+    `/videos/saved/${savedId}/submit-for-review`,
+    { method: "POST", body: JSON.stringify({ caption }) },
+    token,
+  );
+}
+
+/** A review step on the Video approvals page. */
+export interface VideoReviewItem extends VideoReviewStep {
+  saved_video_id: number;
+  /** The kept video's id. */
+  video_id: number;
+  title: string;
+  channel: string;
+  /** The video on YouTube. */
+  url: string;
+  duration_seconds: number;
+  /** A still from the saved video; pass it through apiUrl(). Null while it isn't saved. */
+  poster_url: string | null;
+  file_ready: boolean;
+  /** The caption as sent, hashtags included. */
+  caption: string;
+  saved_by: string | null;
+  /** Why the current user can't review it (their own video), or null. */
+  review_blocked: string | null;
+}
+
+/** Review steps (pending ones by default) of the stages the user reviews, newest first. */
+export function listVideoReviews(
+  token: string,
+  status: "pending" | "approved" | "rejected" = "pending",
+): Promise<VideoReviewItem[]> {
+  return request<VideoReviewItem[]>(`/videos/reviews?status=${status}`, {}, token);
+}
+
+/** Marketing's approval sends the video on to the Director; the Director's makes it ready to post. */
+export function approveVideoReview(token: string, reviewId: number): Promise<VideoReview> {
+  return request<VideoReview>(`/videos/reviews/${reviewId}/approve`, { method: "POST" }, token);
+}
+
+/** Sends the video back with a comment (needed, at most 500 characters) saying what to change. */
+export function rejectVideoReview(token: string, reviewId: number, note: string): Promise<VideoReview> {
+  return request<VideoReview>(
+    `/videos/reviews/${reviewId}/reject`,
+    { method: "POST", body: JSON.stringify({ note }) },
+    token,
+  );
 }
 
 export function submitOwnTopic(

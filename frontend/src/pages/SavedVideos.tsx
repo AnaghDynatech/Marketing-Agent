@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Button, Checkbox, Menu } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import {
   IconAlertTriangle,
   IconBrandLinkedin,
   IconBrandYoutube,
+  IconCalendarEvent,
+  IconCalendarOff,
   IconDots,
   IconDownload,
   IconFilterOff,
@@ -17,9 +19,20 @@ import {
 import * as api from "../api";
 import { ApiError } from "../api";
 import { useAuth } from "../auth/AuthContext";
-import { formatDate, formatDuration, formatFileSize } from "../lib/format";
+import { formatDate, formatDateTime, formatDuration, formatFileSize } from "../lib/format";
 import { notify } from "../lib/notify";
-import { STARTING, WAITING, isLowQuality, plural, qualityLabel, savedDetails, withVideos } from "../lib/savedVideos";
+import { videoStatusValue } from "../lib/status";
+import {
+  STARTING,
+  WAITING,
+  isDueVideo,
+  isLowQuality,
+  isPostableVideo,
+  plural,
+  qualityLabel,
+  savedDetails,
+  withVideos,
+} from "../lib/savedVideos";
 import { useSaveProgress } from "../lib/useSaveProgress";
 import { PageBody, PageHeader } from "../components/ui/PageHeader";
 import { SectionCard } from "../components/ui/SectionCard";
@@ -34,26 +47,31 @@ import { SelectionBar } from "../components/ui/SelectionBar";
 import { PaginationBar } from "../components/ui/PaginationBar";
 import { SavingProgress } from "../components/SavingProgress";
 import { useSavedVideoDialogs } from "../components/useSavedVideoDialogs";
+import { VideoPoster } from "../components/VideoPoster";
 
 const PAGE_SIZE = 12;
 
 type Show = "all" | api.SavedVideoState;
 const SHOW_LABELS: Record<Show, string> = {
   all: "All",
-  ready: "Ready to post",
+  draft: "Draft",
+  in_review: "In review",
+  ready_to_post: "Ready to post",
+  scheduled: "Scheduled",
   posted: "Posted on LinkedIn",
   saving: "Saving",
   failed: "Couldn't save",
 };
 // Saving and Couldn't save are offered only while there are some (or one is chosen).
-const ALWAYS_SHOWN: Show[] = ["all", "ready", "posted"];
+const ALWAYS_SHOWN: Show[] = ["all", "draft", "in_review", "ready_to_post", "scheduled", "posted"];
 
 type Summary = api.SavedVideoListResponse["summary"];
 
-// What a saved video is now, for the summary's counts (as the API counts them).
+// What a saved video is now, for the summary's counts (as the API counts them): its file, then its caption's review.
 function stateOf(saved: api.SavedVideo): api.SavedVideoState {
-  if (saved.status === "ready") return saved.posted_at ? "posted" : "ready";
-  return saved.status;
+  if (saved.status !== "ready") return saved.status;
+  if (saved.review_stage === "marketing_review" || saved.review_stage === "director_review") return "in_review";
+  return saved.review_stage;
 }
 
 // The summary once one saved video moved from one state to another (Save again), until the list is read again.
@@ -66,6 +84,7 @@ type Deleting = { videos: api.VideoItem[] };
 
 export default function SavedVideos() {
   const { token } = useAuth();
+  const [params, setParams] = useSearchParams();
   const [show, setShow] = useState<Show>("all");
   const [search, setSearch] = useState("");
   const [debouncedSearch] = useDebouncedValue(search, 350);
@@ -84,7 +103,42 @@ export default function SavedVideos() {
   const [startingIds, setStartingIds] = useState<ReadonlySet<number>>(new Set()); // Save again requests on their way
 
   const showFresh = useCallback((fresh: api.VideoItem[]) => setData((d) => withVideos(d, fresh)), []);
-  const { openPreview, openPost, download, dialogs } = useSavedVideoDialogs(token, showFresh);
+  const { openPreview, openPost, openSchedule, openUnschedule, download, dialogs } = useSavedVideoDialogs(token, showFresh);
+
+  // A notification's link (?open=<saved video id>) opens that video's Preview, wherever it is in the list.
+  const openId = Number(params.get("open")) || null;
+  useEffect(() => {
+    if (!token || openId === null) return;
+    let cancelled = false;
+    // The link is taken out of the address once handled, so a reload doesn't open the video again.
+    const handled = () =>
+      setParams(
+        (p) => {
+          p.delete("open");
+          return p;
+        },
+        { replace: true },
+      );
+    api
+      .lookupVideos(token, [], [openId])
+      .then(({ items: found }) => {
+        if (cancelled) return;
+        handled();
+        const video = found.find((v) => v.saved?.id === openId);
+        if (video) openPreview(video);
+        else notify.warning({ title: "Video not found", message: "This saved video doesn't exist any more." });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        handled();
+        notify.error({ title: "Could not open the video", message: err instanceof ApiError ? err.message : "Please try again." });
+      });
+    return () => {
+      cancelled = true;
+    };
+    // openPreview is the hook's own function (a new one every render); the link is handled once per id.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, openId]);
 
   const queryKey = [show, debouncedSearch, page, reloadKey].join("|");
   const loading = answered?.key !== queryKey;
@@ -284,7 +338,7 @@ export default function SavedVideos() {
       <EmptyPanel
         icon={IconMovie}
         title="No saved videos yet."
-        description="Save a video on the Video Agent page: it downloads in its highest resolution and shows here, ready to preview, download and post on LinkedIn."
+        description="Save a video on the Video Agent page: it downloads in its highest resolution and shows here, ready to preview, have AI write its LinkedIn caption and send it for approval."
         action={
           <Button component={Link} to="/videos" variant="default" leftSection={<IconBrandYoutube size={18} stroke={1.75} aria-hidden="true" />}>
             Open the Video Agent
@@ -317,6 +371,8 @@ export default function SavedVideos() {
             onSelect={(on) => v.saved && toggle(v.saved.id, on)}
             onPreview={() => openPreview(v)}
             onPost={() => openPost(v)}
+            onSchedule={() => openSchedule(v)}
+            onUnschedule={() => openUnschedule(v)}
             onDownload={() => void download(v)}
             onSaveAgain={() => setSavingAgain(v)}
             onTryAgain={() => void saveAgain(v)}
@@ -357,7 +413,7 @@ export default function SavedVideos() {
         icon={IconMovie}
         eyebrow="Library"
         title="Saved videos"
-        description="Every video saved from the Video Agent, in its highest resolution. Preview it, download the MP4, post it on LinkedIn, save it again, or delete what you no longer need."
+        description="Every video saved from the Video Agent, in its highest resolution. In its Preview, AI writes the LinkedIn caption; send it for approval (Marketing, then the Director), and post it on LinkedIn once it is approved."
         refresh={{ label: "Refresh saved videos", onClick: refresh, loading: refreshing }}
       />
       <PageBody>
@@ -472,6 +528,8 @@ function SavedVideoCard({
   onSelect,
   onPreview,
   onPost,
+  onSchedule,
+  onUnschedule,
   onDownload,
   onSaveAgain,
   onTryAgain,
@@ -484,6 +542,9 @@ function SavedVideoCard({
   onSelect: (on: boolean) => void;
   onPreview: () => void;
   onPost: () => void;
+  /** Schedule, or change the time (approved, not posted). */
+  onSchedule: () => void;
+  onUnschedule: () => void;
   onDownload: () => void;
   /** Asks to confirm first: it replaces the saved copy. */
   onSaveAgain: () => void;
@@ -516,11 +577,14 @@ function SavedVideoCard({
   } else {
     state = (
       <div className="ui-saved-state">
-        <StatusChip kind="post" value={saved.posted_at ? "Posted" : "Ready to post"} />
+        <StatusChip kind="video" value={videoStatusValue(saved)} />
+        {isDueVideo(saved) && <StatusChip tone="danger" label="Due now" withIcon={false} />}
         <span className="ui-saved-meta">
           {saved.posted_at
             ? `Posted ${formatDate(saved.posted_at)}${saved.posted_by ? ` by ${saved.posted_by}` : ""}`
-            : `Saved ${saved.saved_at ? formatDate(saved.saved_at) : ""}${saved.saved_by ? ` by ${saved.saved_by}` : ""}`}
+            : saved.review_stage === "scheduled" && saved.scheduled_for
+              ? `Scheduled for ${formatDateTime(saved.scheduled_for)}`
+              : `Saved ${saved.saved_at ? formatDate(saved.saved_at) : ""}${saved.saved_by ? ` by ${saved.saved_by}` : ""}`}
         </span>
       </div>
     );
@@ -531,7 +595,7 @@ function SavedVideoCard({
       <div className="ui-saved-media">
         {ready ? (
           <button type="button" className="ui-saved-poster" onClick={onPreview} aria-label={`Preview “${video.title}”`}>
-            <Poster url={saved.poster_url} />
+            <VideoPoster url={saved.poster_url} />
             <span className="ui-saved-play" aria-hidden="true">
               <IconPlayerPlayFilled size={22} />
             </span>
@@ -595,7 +659,7 @@ function SavedVideoCard({
             </Button>
           )}
           {ready &&
-            (saved.posted_at ? (
+            (saved.review_stage === "posted" ? (
               saved.post_url && (
                 <Button
                   component="a"
@@ -611,15 +675,17 @@ function SavedVideoCard({
                 </Button>
               )
             ) : (
-              <Button
-                variant="default"
-                size="sm"
-                leftSection={<IconBrandLinkedin size={16} stroke={1.75} aria-hidden="true" />}
-                onClick={onPost}
-                aria-label={`Post “${video.title}” on LinkedIn`}
-              >
-                Post
-              </Button>
+              isPostableVideo(saved) && (
+                <Button
+                  variant="default"
+                  size="sm"
+                  leftSection={<IconBrandLinkedin size={16} stroke={1.75} aria-hidden="true" />}
+                  onClick={onPost}
+                  aria-label={`Post “${video.title}” on LinkedIn`}
+                >
+                  Post
+                </Button>
+              )
             ))}
           {saved.status === "failed" && !starting && (
             <Button
@@ -643,6 +709,17 @@ function SavedVideoCard({
             {ready && (
               <Menu.Item leftSection={<IconDownload size={16} stroke={1.75} aria-hidden="true" />} onClick={onDownload}>
                 Download MP4
+              </Menu.Item>
+            )}
+            {ready && isPostableVideo(saved) && (
+              <Menu.Item leftSection={<IconCalendarEvent size={16} stroke={1.75} aria-hidden="true" />} onClick={onSchedule}>
+                {saved.review_stage === "scheduled" ? "Change time" : "Schedule"}
+                <span className="ui-menu-hint">A reminder at the IST time you pick</span>
+              </Menu.Item>
+            )}
+            {ready && saved.review_stage === "scheduled" && (
+              <Menu.Item leftSection={<IconCalendarOff size={16} stroke={1.75} aria-hidden="true" />} onClick={onUnschedule}>
+                Cancel schedule
               </Menu.Item>
             )}
             {ready && (
@@ -673,17 +750,4 @@ function SavedVideoCard({
       </div>
     </article>
   );
-}
-
-// The still from the video; a plain tile when there is none (or it can't load).
-function Poster({ url }: { url: string | null }) {
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  if (!url || failedUrl === url) {
-    return (
-      <span className="ui-saved-poster-empty">
-        <IconMovie size={26} stroke={1.5} />
-      </span>
-    );
-  }
-  return <img src={api.apiUrl(url)} alt="" loading="lazy" decoding="async" onError={() => setFailedUrl(url)} />;
 }

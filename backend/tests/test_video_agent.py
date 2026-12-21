@@ -1,5 +1,5 @@
-"""The Video Agent (video_agent/agent.py), the YouTube Data API reader (video_agent/youtube.py) and the subtitles
-reader (video_agent/subtitles.py).
+"""The Video Agent (video_agent/agent.py) and the YouTube Data API reader (video_agent/youtube.py). The subtitles reader
+(video_agent/subtitles.py) is tested in test_video_subtitles.py: a run reads no subtitles.
 
 Mocks only: YouTube, the model and every database function are replaced in memory. No database is created or used,
 and no YouTube Data API key or quota is used.
@@ -19,13 +19,11 @@ import httpx
 import openai
 import pytest
 import requests
-from youtube_transcript_api._errors import IpBlocked, TranscriptsDisabled
 
 from research_agent.config import AzureOpenAIConfig, ResearchConfig
 from research_agent.fetchers._http import FetchError
 from research_agent.models import Source
 from video_agent import agent, subtitles, transcripts, youtube
-from video_agent.subtitles import Subtitles, SubtitlesBlocked
 from video_agent.youtube import ChannelVideo, VideoDetails, YouTubeAccessError
 
 NOW = datetime(2026, 12, 8, 6, 0, tzinfo=timezone.utc)
@@ -40,12 +38,17 @@ OWN_ID = "UCownownownownownownown"
 KEY = "test-key-not-real-123"
 
 
+def _no_transcript(*args, **kwargs):
+    raise AssertionError("a Video Agent run read a transcript or YouTube's subtitles")
+
+
 @pytest.fixture(autouse=True)
-def _no_transcript_store():
-    """No stored transcripts, nothing stored, no pause between subtitle requests (the database is never touched)."""
-    with patch.object(transcripts, "stored_transcript", lambda url: None), \
-            patch.object(transcripts, "_store", lambda url, seconds, transcript: None), \
-            patch.object(transcripts, "SUBTITLE_PAUSE_SECONDS", 0):
+def _no_transcripts_in_a_run():
+    """A run decides from each video's title and YouTube description only: any transcript or subtitle read fails the
+    test (and the database is never touched)."""
+    with patch.object(transcripts, "keep_transcript", _no_transcript), \
+            patch.object(transcripts, "fetch_subtitles", _no_transcript), \
+            patch.object(subtitles, "fetch_subtitles", _no_transcript):
         yield
 
 
@@ -249,68 +252,22 @@ def test_the_key_comes_from_the_environment_or_from_backend_env(monkeypatch):
     assert youtube.api_key() == "from-env"
 
 
-def test_subtitles_are_joined_into_one_text():
-    raw = [{"text": " Hello and welcome. ", "start": 0.0, "duration": 2.5}, {"text": "\n", "start": 2.5, "duration": 0.5},
-           {"text": "Today: Fabric billing.", "start": 3.0, "duration": 3.25}]
-    with patch.object(subtitles, "YouTubeTranscriptApi") as api:
-        api.return_value.fetch.return_value = SimpleNamespace(to_raw_data=lambda: raw, language_code="en")
-        result = subtitles.fetch_subtitles("https://www.youtube.com/shorts/BBBBBBBBBBB")
-    api.return_value.fetch.assert_called_once_with("BBBBBBBBBBB")
-    assert result == Subtitles(True, "Hello and welcome. Today: Fabric billing.", "en")
-
-
-def test_no_captions_is_a_fact_and_a_blocked_request_is_an_error():
-    with patch.object(subtitles, "YouTubeTranscriptApi") as api:
-        api.return_value.fetch.side_effect = TranscriptsDisabled("AAAAAAAAAAA")
-        assert subtitles.fetch_subtitles("https://www.youtube.com/watch?v=AAAAAAAAAAA").available is False
-        api.return_value.fetch.side_effect = ConnectionError("connection reset\n\nLong advice from the library...")
-        with pytest.raises(FetchError, match=r"^subtitles could not be read: connection reset$"):
-            subtitles.fetch_subtitles("https://www.youtube.com/watch?v=AAAAAAAAAAA")
-        api.return_value.fetch.side_effect = IpBlocked("AAAAAAAAAAA")
-        with pytest.raises(SubtitlesBlocked, match="YouTube is blocking subtitle requests from this computer"):
-            subtitles.fetch_subtitles("https://www.youtube.com/watch?v=AAAAAAAAAAA")
-
-
 # ========================================================================== what the judge reads about a video
 
-def _judge_item(v, subs):
-    def fetch(url):
-        if isinstance(subs, Exception):
-            raise subs
-        return subs
-
-    with patch.object(transcripts, "fetch_subtitles", fetch):
-        return agent.judge_item(v)
-
-
-def test_the_judge_reads_the_subtitles_and_the_youtube_description_but_not_the_channel_name():
-    item = _judge_item(video("AAAAAAAAAAA", "Fabric tips", description="Fabric in 2 minutes."),
-                       Subtitles(True, "Spoken words about Fabric.", "en"))
+def test_the_judge_reads_the_title_and_the_youtube_description_only():
+    item = agent.judge_item(video("AAAAAAAAAAA", "Fabric tips", description="Fabric in 2 minutes."))
     assert item.title == "Fabric tips"
-    assert item.fields == [("subtitles", "Spoken words about Fabric."), ("YouTube description", "Fabric in 2 minutes.")]
+    assert item.fields == [("YouTube description", "Fabric in 2 minutes.")]  # not the channel name, no subtitles
 
 
-@pytest.mark.parametrize("subs, said", [
-    (Subtitles(False), "(YouTube has no subtitles for this video)"),
-    (FetchError("blocked"), "(the subtitles couldn't be read)"),
-])
-def test_without_subtitles_the_judge_is_told_so_and_reads_the_description(subs, said):
-    item = _judge_item(video("AAAAAAAAAAA", "Fabric tips", description=""), subs)
-    assert item.fields == [("subtitles", said), ("YouTube description", "(no description)")]
+def test_without_a_description_the_judge_is_told_so():
+    item = agent.judge_item(video("AAAAAAAAAAA", "Fabric tips", description="  "))
+    assert item.fields == [("YouTube description", "(no description)")]
 
 
-def test_when_youtube_has_no_subtitles_the_judge_reads_the_sound_turned_into_text():
-    with patch.object(agent.transcripts.speech, "enabled", lambda: True), \
-            patch.object(agent.transcripts.speech, "transcribe", lambda url: "Heard about Fabric."):
-        item = _judge_item(video("AAAAAAAAAAA", "Fabric tips", description="d"), Subtitles(False))
-    assert item.fields == [("what is said (its sound, turned into text)", "Heard about Fabric."),
-                           ("YouTube description", "d")]
-
-
-def test_very_long_subtitles_and_descriptions_are_cut_and_say_so():
-    item = _judge_item(video("AAAAAAAAAAA", description="d" * 5000), Subtitles(True, "word " * 2000, "en"))
-    subs, desc = item.fields[0][1], item.fields[1][1]
-    assert subs.endswith("[... the rest was cut]") and len(subs) < agent.SUBTITLE_CHARS_FOR_JUDGE + 30
+def test_a_very_long_description_is_cut_and_says_so():
+    assert agent.DESCRIPTION_CHARS_FOR_JUDGE == 3000
+    desc = agent.judge_item(video("AAAAAAAAAAA", description="d" * 5000)).fields[0][1]
     assert desc.endswith("[... the rest was cut]") and len(desc) < agent.DESCRIPTION_CHARS_FOR_JUDGE + 30
 
 
@@ -348,8 +305,7 @@ class FakeYouTube:
 
 
 def _run(count=3, sources=(AZURE_CHANNEL, FABRIC_BLOG), feed=(), checked=(), durations=None, lock=True,
-         judge_down=False, write_fails=False, industry_id=1, key="fake-key", channel_error=None, details_error=None,
-         subs=None):
+         judge_down=False, write_fails=False, industry_id=1, key="fake-key", channel_error=None, details_error=None):
     yt = FakeYouTube(feed, durations or {}, channel_error, details_error)
     calls = SimpleNamespace(read=yt.read, lengths=yt.lengths, saved=[], records=[], writes=0, judged=[],
                             judged_input=[], model_calls=0, youtube=yt)
@@ -387,53 +343,11 @@ def _run(count=3, sources=(AZURE_CHANNEL, FABRIC_BLOG), feed=(), checked=(), dur
         st.enter_context(patch.object(agent, "youtube_api_key", lambda: key))
         st.enter_context(patch.object(agent, "YouTubeClient", lambda k, timeout: yt))
         st.enter_context(patch.object(agent, "_already_checked", lambda iid, ids: {i for i in ids if i in checked}))
-        said = subs or (lambda url: Subtitles(True, "Spoken words.", "en"))
-        st.enter_context(patch.object(transcripts, "fetch_subtitles", said))
         st.enter_context(patch.object(agent, "_write", write))
         client = st.enter_context(patch("research_agent.llm_client.OpenAI"))
         client.return_value.responses.create.side_effect = create
         result = agent.run_video_agent(CONFIG, "IT", count=count, user_id=7)
     return result, calls
-
-
-class RefusingYouTube:
-    """YouTube's subtitles: refused from the first request on. Counts the requests."""
-
-    def __init__(self):
-        self.calls = 0
-
-    def __call__(self, url):
-        self.calls += 1
-        raise SubtitlesBlocked("YouTube is blocking subtitle requests from this computer for now")
-
-
-def test_after_youtube_refuses_subtitles_a_run_asks_no_more_and_says_so(_log_dir):
-    youtube = RefusingYouTube()
-    feed = [video(f"IN00000000{i}", f"Fabric tips {i}", hours=i) for i in range(1, 5)]
-    result, calls = _run(count=1, feed=feed, subs=youtube)
-    assert youtube.calls == 1  # 4 videos, one request: none after the refusal
-    assert any("YouTube refused subtitle requests during this run" in w and "title and YouTube description only" in w
-               for w in result.warnings)
-    assert "subtitles: (the subtitles couldn't be read)" in calls.judged_input[0]
-    text = (_log_dir.parent / result.log_file).read_text(encoding="utf-8")
-    assert "Speech-to-text is off (AZURE_OPENAI_TRANSCRIBE_DEPLOYMENT is not set in backend/.env)" in text
-    assert "not asked, as YouTube refused subtitles earlier in this run" in text
-    assert "YouTube subtitle requests in this run: 1 (YouTube refused one:" in text
-
-
-def test_with_speech_to_text_on_a_refused_video_is_judged_from_its_sound(_log_dir):
-    youtube = RefusingYouTube()
-    feed = [video("IN000000001", "Fabric tips", hours=1), video("IN000000002", "Power Apps short", hours=2)]
-    with patch.object(agent.speech, "config", lambda: agent.speech.SpeechConfig("e", "k", "gpt-4o-mini-transcribe")), \
-            patch.object(agent.transcripts.speech, "transcribe", lambda url: "Heard: " + url[-11:]):
-        result, calls = _run(count=1, feed=feed, subs=youtube)
-    assert youtube.calls == 1
-    assert "what is said (its sound, turned into text): Heard: IN000000001" in calls.judged_input[0]
-    assert "what is said (its sound, turned into text): Heard: IN000000002" in calls.judged_input[0]
-    assert any("judged from their sound, turned into text" in w for w in result.warnings)
-    text = (_log_dir.parent / result.log_file).read_text(encoding="utf-8")
-    assert "its sound is turned into text (speech-to-text deployment 'gpt-4o-mini-transcribe')" in text
-    assert "its sound was turned into text instead (18 characters" in text
 
 
 FEED_VIDEOS = [
@@ -621,18 +535,19 @@ def test_every_run_writes_its_own_process_log(_log_dir):
         "STEP 3  Length, from the YouTube Data API (videos.list",
         "OUT   Power BI deep dive: 10:00, too long",
         "Written to the database in one go: 0 kept videos, 2 decisions",
-        "'Fabric tips': subtitles found (en, 13 characters",
-        "no summary step",
+        "STEP 4  Scope judge: one model call for the 4 short videos of this batch. It reads each video's title and "
+        "YouTube description (up to 3,000 characters); a run reads no subtitles.",
         "Judge instructions (the same for every judge call; shown once)",
         "Dynatech does not sell Office or Microsoft 365 services",
-        "[id: 0]\n      title: Fabric tips\n      subtitles: Spoken words.\n"
-        "      YouTube description: Full description of IN000000001.",
+        "Each video comes with its title and its YouTube description.",
+        "[id: 0]\n      title: Fabric tips\n      YouTube description: Full description of IN000000001.\n",
         "Its raw answer (the submit_verdicts call)",
         "of one of these kinds: product update, product or service (Microsoft's own "
         "product videos, never customer stories)",
         "  - customer story: a customer's, partner's or other organisation's story",
         "#0 IN SCOPE   Fabric tips | pillar: Data & BI | products: Fabric | kind: product update | About Fabric.",
         "#1 OUT        Xbox news OUT | kind: product update | Not a Dynatech product.",
+        "STEP 5  Decisions",
         "KEEP       Fabric tips (1:00, Microsoft Azure)",
         "NOT NEEDED Power Apps short",
         "Written to the database in one go: 2 kept videos, 3 decisions",
@@ -641,6 +556,7 @@ def test_every_run_writes_its_own_process_log(_log_dir):
         "YouTube Data API: 3 calls this run = 3 quota units of the 10,000 a day.",
     ]:
         assert expected in text, expected
+    assert "subtitle requests" not in text and "Speech-to-text" not in text and "transcript" not in text
     # The next runs each write their own file, even within the same second, and say why they stopped.
     second, _ = _run(count=1, feed=[video("IN000000009", "Fabric tips")])
     third, _ = _run(count=1, feed=[video("IN000000009", "Fabric tips")], key=None)

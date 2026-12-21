@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button, Modal, TextInput } from "@mantine/core";
-import { DateTimePicker } from "@mantine/dates";
 import {
   IconBrandLinkedin,
   IconCalendarEvent,
@@ -10,17 +9,22 @@ import {
   IconExternalLink,
   IconFilterOff,
   IconMoodEmpty,
+  IconPlayerPlayFilled,
   IconRefresh,
   IconSend,
   IconWorld,
   type Icon,
 } from "@tabler/icons-react";
 import { notify } from "../lib/notify";
-import { formatDate, formatDateTime, formatTime } from "../lib/format";
+import { formatDate, formatDateTime, formatDuration, formatTime } from "../lib/format";
+import { isDueVideo } from "../lib/savedVideos";
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
 import { ApiError } from "../api";
 import ImageLightbox from "../components/ImageLightbox";
+import { ScheduleDialog } from "../components/ScheduleDialog";
+import { VideoPoster } from "../components/VideoPoster";
+import { useSavedVideoDialogs } from "../components/useSavedVideoDialogs";
 import { PageBody, PageHeader } from "../components/ui/PageHeader";
 import { SectionCard } from "../components/ui/SectionCard";
 import { SearchField } from "../components/ui/SearchField";
@@ -45,18 +49,34 @@ const FILTERS = [
   { value: "Posted", label: "Posted" },
 ];
 
-type LoadResult = { items: api.SelectedContentItem[] | null; error: string | null };
+// A saved video's stage as the post statuses this page filters by.
+const VIDEO_STATUS: Record<string, string> = { ready_to_post: "Ready to post", scheduled: "Scheduled", posted: "Posted" };
 
-async function fetchApproved(): Promise<LoadResult> {
+type LoadResult = {
+  items: api.SelectedContentItem[] | null;
+  videos: api.ApprovedVideo[] | null;
+  error: string | null;
+};
+
+// Approved posts and approved saved videos, read together.
+async function fetchApproved(token: string | null): Promise<LoadResult> {
   try {
-    return { items: await api.listSelectedContent("IT"), error: null };
+    const [items, videos] = await Promise.all([
+      api.listSelectedContent("IT"),
+      token ? api.listApprovedVideos(token, "IT") : Promise.resolve([]),
+    ]);
+    return { items, videos, error: null };
   } catch (err) {
-    return { items: null, error: err instanceof ApiError ? err.message : "Failed to load approved posts." };
+    return { items: null, videos: null, error: err instanceof ApiError ? err.message : "Failed to load approved posts." };
   }
 }
 
-// The current IST wall-clock time as "YYYY-MM-DD HH:mm:ss": what the picker takes as its earliest choice.
-const nowInIst = () => new Date().toLocaleString("sv-SE", { timeZone: "Asia/Kolkata" });
+// One card on the page: an approved post (image and caption) or an approved saved video, newest approval first.
+type Entry =
+  | { kind: "post"; key: string; status: string; at: number; post: api.SelectedContentItem }
+  | { kind: "video"; key: string; status: string; at: number; video: api.ApprovedVideo };
+
+const timeOf = (iso: string | null | undefined) => (iso ? new Date(iso).getTime() : 0);
 
 const fullText = (item: api.SelectedContentItem) =>
   [item.caption, item.hashtags.join(" ")].filter(Boolean).join("\n\n");
@@ -64,6 +84,7 @@ const fullText = (item: api.SelectedContentItem) =>
 export default function Approved() {
   const { token } = useAuth();
   const [items, setItems] = useState<api.SelectedContentItem[] | null>(null);
+  const [videos, setVideos] = useState<api.ApprovedVideo[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
@@ -76,7 +97,6 @@ export default function Approved() {
   const [postNow, setPostNow] = useState<api.SelectedContentItem | null>(null);
   const [postUrl, setPostUrl] = useState("");
   const [scheduling, setScheduling] = useState<api.SelectedContentItem | null>(null);
-  const [when, setWhen] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState<api.SelectedContentItem | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -86,6 +106,7 @@ export default function Approved() {
       setLoadError(result.error);
     } else {
       setItems(result.items);
+      setVideos(result.videos);
       setLoadError(null);
       setUpdatedAt(new Date());
     }
@@ -95,7 +116,7 @@ export default function Approved() {
   useEffect(() => {
     let cancelled = false;
     const run = (silent: boolean) =>
-      fetchApproved().then((result) => {
+      fetchApproved(token).then((result) => {
         if (!cancelled) {
           applyLoaded(result, silent);
           setNow(Date.now());
@@ -107,26 +128,58 @@ export default function Approved() {
       cancelled = true;
       clearInterval(interval);
     };
-  }, [applyLoaded]);
+  }, [applyLoaded, token]);
+
+  // A video scheduled, its schedule removed or posted from the dialogs: shown in place until the next read.
+  const showFreshVideos = useCallback((fresh: api.VideoItem[]) => {
+    setVideos((list) =>
+      list
+        ? list.map((v) => {
+            const f = fresh.find((x) => x.id === v.id);
+            return f?.saved ? { ...v, ...f, saved: f.saved } : v;
+          })
+        : list,
+    );
+  }, []);
+  const videoDialogs = useSavedVideoDialogs(token, showFreshVideos);
 
   function reload() {
     setLoading(true);
-    fetchApproved().then((result) => {
+    fetchApproved(token).then((result) => {
       applyLoaded(result, false);
       setNow(Date.now());
     });
   }
 
-  const all = useMemo(() => items ?? [], [items]);
+  const all = useMemo<Entry[]>(
+    () =>
+      [
+        ...(items ?? []).map(
+          (post): Entry => ({ kind: "post", key: `post-${post.id}`, status: post.status, at: timeOf(post.chosen_at), post }),
+        ),
+        ...(videos ?? []).map(
+          (video): Entry => ({
+            kind: "video",
+            key: `video-${video.saved.id}`,
+            status: VIDEO_STATUS[video.saved.review_stage] ?? "Ready to post",
+            at: timeOf(video.approval.approved_at),
+            video,
+          }),
+        ),
+      ].sort((a, b) => b.at - a.at),
+    [items, videos],
+  );
   const counts = useMemo(() => {
     const c: Record<string, number> = { [ALL]: all.length };
     for (const i of all) c[i.status] = (c[i.status] ?? 0) + 1;
     return c;
   }, [all]);
   const q = query.trim().toLowerCase();
-  const visible = all.filter(
-    (i) => (filter === ALL || i.status === filter) && (!q || `${i.topic_name ?? ""} ${i.caption}`.toLowerCase().includes(q)),
-  );
+  const visible = all.filter((e) => {
+    if (filter !== ALL && e.status !== filter) return false;
+    const text = e.kind === "post" ? `${e.post.topic_name ?? ""} ${e.post.caption}` : `${e.video.title} ${e.video.approval.caption}`;
+    return !q || text.toLowerCase().includes(q);
+  });
   const showSkeleton = loading && items === null;
 
   function openPostNow(item: api.SelectedContentItem) {
@@ -136,7 +189,6 @@ export default function Approved() {
 
   function openSchedule(item: api.SelectedContentItem) {
     setScheduling(item);
-    setWhen(null);
   }
 
   async function handleMarkPosted() {
@@ -157,14 +209,14 @@ export default function Approved() {
     }
   }
 
-  async function handleSchedule() {
-    if (!token || !scheduling || !when) return;
+  async function handleSchedule(whenIst: string) {
+    if (!token || !scheduling) return;
     setBusy(true);
     try {
-      await api.schedulePost(token, scheduling.post_id, scheduling.platform ?? "LinkedIn", when.slice(0, 16));
+      await api.schedulePost(token, scheduling.post_id, scheduling.platform ?? "LinkedIn", whenIst);
       notify.success({
         title: "Scheduled",
-        message: `You'll get a reminder at ${when.slice(0, 16).replace(" ", ", ")} IST.`,
+        message: `You'll get a reminder at ${whenIst.replace(" ", ", ")} IST.`,
       });
       setScheduling(null);
       reload();
@@ -235,7 +287,7 @@ export default function Approved() {
         compact
         icon={IconMoodEmpty}
         title="Nothing is approved yet."
-        description="Posts show up here once the Director approves them. Then anyone can post them or schedule them."
+        description="Posts and saved videos show up here once the Director approves them. Then anyone can post them or schedule them."
       />
     );
   } else if (visible.length === 0) {
@@ -261,11 +313,27 @@ export default function Approved() {
   } else {
     content = (
       <div className="ui-approved-grid">
-        {visible.map((item) => {
+        {visible.map((entry) => {
+          if (entry.kind === "video") {
+            const video = entry.video;
+            return (
+              <ApprovedVideoCard
+                key={entry.key}
+                video={video}
+                status={entry.status}
+                now={now}
+                onPreview={() => videoDialogs.openPreview(video)}
+                onSchedule={() => videoDialogs.openSchedule(video)}
+                onUnschedule={() => videoDialogs.openUnschedule(video)}
+                onPost={() => videoDialogs.openPost(video)}
+              />
+            );
+          }
+          const item = entry.post;
           const PlatformIcon = PLATFORM_ICON[item.platform ?? ""] ?? IconWorld;
           const due = item.status === "Scheduled" && item.scheduled_for !== null && new Date(item.scheduled_for).getTime() <= now;
           return (
-            <article key={item.id} className="ui-approved-card" aria-label={`${item.topic_name ?? "Post"}, ${item.status}`}>
+            <article key={entry.key} className="ui-approved-card" aria-label={`${item.topic_name ?? "Post"}, ${item.status}`}>
               <ImageFrame
                 src={item.image_url ? api.imageUrl(item.image_url) : null}
                 alt={item.topic_name ?? "Post image"}
@@ -348,7 +416,7 @@ export default function Approved() {
         icon={IconCircleCheck}
         eyebrow="Review"
         title="Approved"
-        description="Posts the Director approved. Anyone can post them now or schedule them."
+        description="Posts and videos the Director approved. Anyone can post them now or schedule them."
         meta={
           <FreshnessIndicator state={updatedAt ? "fresh" : "none"} loading={showSkeleton}>
             {updatedAt ? `Updated ${formatTime(updatedAt, { seconds: true })}` : "Not loaded yet"}
@@ -358,11 +426,11 @@ export default function Approved() {
       />
       <PageBody>
         <SectionCard
-          title="Approved posts"
+          title="Approved posts and videos"
           count={showSkeleton ? undefined : all.length}
           caption="A schedule sets a reminder for the IST time you pick. The app doesn't post to LinkedIn itself yet: you post it there and confirm here."
           busy={loading}
-          actions={<SearchField value={query} onChange={setQuery} placeholder="Search posts" />}
+          actions={<SearchField value={query} onChange={setQuery} placeholder="Search posts and videos" />}
         >
           {!showSkeleton && all.length > 0 && (
             <div className="ui-assets-filters">
@@ -392,6 +460,7 @@ export default function Approved() {
       </PageBody>
 
       <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />
+      {videoDialogs.dialogs}
 
       <Modal opened={postNow !== null} onClose={() => !busy && setPostNow(null)} title="Post now" size={560} centered>
         {postNow && (
@@ -454,36 +523,18 @@ export default function Approved() {
         )}
       </Modal>
 
-      <Modal opened={scheduling !== null} onClose={() => !busy && setScheduling(null)} title="Schedule" size={480} centered>
-        <p className="ui-source-dialog-note">
-          Pick the time you plan to post "{scheduling?.topic_name ?? "this post"}". Times are in IST. You and the post's
-          owner get a reminder then.
-        </p>
-        <DateTimePicker
-          label="Post at (IST)"
-          placeholder="Pick a date and time"
-          valueFormat="D MMM YYYY, HH:mm"
-          value={when}
-          onChange={setWhen}
-          minDate={nowInIst()}
-          withSeconds={false}
-          required
-          data-autofocus
-        />
-        <div className="ui-dialog-footer">
-          <Button variant="default" onClick={() => setScheduling(null)} disabled={busy}>
-            Cancel
-          </Button>
-          <Button
-            loading={busy}
-            disabled={!when}
-            leftSection={<IconCalendarEvent size={18} stroke={1.75} aria-hidden="true" />}
-            onClick={handleSchedule}
-          >
-            Schedule
-          </Button>
-        </div>
-      </Modal>
+      <ScheduleDialog
+        opened={scheduling !== null}
+        busy={busy}
+        onClose={() => setScheduling(null)}
+        onSchedule={(whenIst) => void handleSchedule(whenIst)}
+        note={
+          <>
+            Pick the time you plan to post "{scheduling?.topic_name ?? "this post"}". Times are in IST. You and the post's
+            owner get a reminder then.
+          </>
+        }
+      />
 
       <ConfirmDialog
         opened={cancelling !== null}
@@ -496,5 +547,104 @@ export default function Approved() {
         "{cancelling?.topic_name ?? "This post"}" stays approved and goes back to Ready to post. Nothing is deleted.
       </ConfirmDialog>
     </>
+  );
+}
+
+// An approved saved video, as an approved post's card: its still (plays in the Preview), the approved caption, and
+// Schedule / Post now until it is posted.
+function ApprovedVideoCard({
+  video,
+  status,
+  now,
+  onPreview,
+  onSchedule,
+  onUnschedule,
+  onPost,
+}: {
+  video: api.ApprovedVideo;
+  /** Ready to post | Scheduled | Posted */
+  status: string;
+  now: number;
+  onPreview: () => void;
+  onSchedule: () => void;
+  onUnschedule: () => void;
+  onPost: () => void;
+}) {
+  const { saved, approval } = video;
+  const scheduled = saved.review_stage === "scheduled";
+  return (
+    <article className="ui-approved-card" aria-label={`${video.title}, video, ${status}`}>
+      <div className="ui-saved-media">
+        <button type="button" className="ui-saved-poster" onClick={onPreview} aria-label={`Preview “${video.title}”`}>
+          <VideoPoster url={saved.poster_url} />
+          <span className="ui-saved-play" aria-hidden="true">
+            <IconPlayerPlayFilled size={22} />
+          </span>
+        </button>
+        <span className="ui-saved-badge ui-saved-badge-length">{formatDuration(video.duration_seconds)}</span>
+      </div>
+      <div className="ui-approved-body">
+        <div className="ui-approved-top">
+          <StatusChip kind="post" value={status} />
+          {isDueVideo(saved, now) && <StatusChip tone="danger" label="Due now" withIcon={false} />}
+          <span className="ui-platform">
+            <IconBrandLinkedin size={16} stroke={1.75} aria-hidden="true" />
+            LinkedIn
+          </span>
+          <Chip>Video</Chip>
+        </div>
+        <h3 className="ui-approved-title">{video.title}</h3>
+        <p className="ui-approved-caption">{approval.caption}</p>
+        <p className="ui-approved-meta">
+          {scheduled && saved.scheduled_for
+            ? `Scheduled for ${formatDateTime(saved.scheduled_for)}`
+            : saved.posted_at
+              ? `Posted ${formatDateTime(saved.posted_at)}`
+              : `Approved ${formatDate(approval.approved_at)}`}
+          {saved.saved_by ? ` · saved by ${saved.saved_by}` : ""}
+        </p>
+      </div>
+      <div className="ui-approved-foot">
+        <div className="ui-approved-tools">
+          <CopyCaptionButton value={approval.caption} label="Copy the approved caption" />
+          {scheduled && (
+            <IconButton label="Cancel schedule" onClick={onUnschedule}>
+              <IconCalendarOff size={18} stroke={1.75} aria-hidden="true" />
+            </IconButton>
+          )}
+        </div>
+        <div className="ui-approved-actions">
+          {saved.review_stage === "posted" ? (
+            saved.post_url && (
+              <Button
+                component="a"
+                href={saved.post_url}
+                target="_blank"
+                rel="noreferrer"
+                variant="default"
+                size="sm"
+                leftSection={<IconExternalLink size={18} stroke={1.75} aria-hidden="true" />}
+              >
+                View post
+              </Button>
+            )
+          ) : (
+            <>
+              <Button
+                variant="default"
+                size="sm"
+                leftSection={<IconCalendarEvent size={18} stroke={1.75} aria-hidden="true" />}
+                onClick={onSchedule}
+              >
+                {scheduled ? "Change time" : "Schedule"}
+              </Button>
+              <Button size="sm" leftSection={<IconSend size={18} stroke={1.75} aria-hidden="true" />} onClick={onPost}>
+                Post now
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+    </article>
   );
 }

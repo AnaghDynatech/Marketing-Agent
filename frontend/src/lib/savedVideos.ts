@@ -22,6 +22,18 @@ export function savedDetails(saved: api.SavedVideo): string {
 }
 
 // A saved copy in a low resolution (such as one saved before ffmpeg was found), which Save again can replace.
+// Approved by the Director and not posted yet: it can be scheduled (a reminder), or posted now.
+export function isPostableStage(stage: api.VideoReviewStage | null | undefined): boolean {
+  return stage === "ready_to_post" || stage === "scheduled";
+}
+export const isPostableVideo = (saved: { review_stage: api.VideoReviewStage } | null | undefined) =>
+  isPostableStage(saved?.review_stage);
+
+// Scheduled, and its time has passed: it should be posted now.
+export function isDueVideo(saved: { review_stage: api.VideoReviewStage; scheduled_for: string | null }, now = Date.now()) {
+  return saved.review_stage === "scheduled" && saved.scheduled_for !== null && new Date(saved.scheduled_for).getTime() <= now;
+}
+
 export function isLowQuality(saved: api.SavedVideo): boolean {
   return saved.status === "ready" && saved.resolution !== null && saved.resolution < LOW_QUALITY_BELOW;
 }

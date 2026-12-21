@@ -186,12 +186,13 @@ be added later by inserting rows into the `sources`/`industries` tables.
      read; newest first; videos already kept or turned
      down are skipped) -> title word check -> length and full description
      for the batch in one call (`videos.list`; live and upcoming videos
-     wait) -> subtitles (via `youtube-transcript-api`: the Data API gives
-     captions only to a video's owner) -> the scope judge, one call per
-     batch. Each Data API call costs 1 unit of the 10,000-unit daily quota;
-     a run uses about 25. The judge reads the title, the subtitles (a
-     3-minute video's subtitles are short, so there is no summary step) and
-     the YouTube description; it is not given the source's category label.
+     wait) -> the scope judge, one call per batch. Each Data API call costs
+     1 unit of the 10,000-unit daily quota; a run uses about 25. The judge
+     reads the title and the YouTube description (up to 3,000 characters);
+     it is not given the source's category label. A run reads no subtitles
+     (Marketing team, 18 Dec 2026): the judge decided the same from title
+     and description alone, and YouTube blocks a computer's subtitle
+     requests for a while after many of them.
      A run looks at most 40 videos. The channel name is YouTube's own. The
      `videos` table keeps only title, YouTube's description, duration,
      channel name, link, YouTube id and upload date; subtitles are not kept.
@@ -210,18 +211,45 @@ be added later by inserting rows into the `sources`/`industries` tables.
      file. The folder is git-ignored; old logs are kept until deleted by
      hand.
      **Caption for posting a saved video** (`app/video_captions.py`,
-     `video_agent/transcripts.py`, `video_agent/caption.py`): when a video
-     is saved, its transcript (YouTube subtitles) is stored once in
-     `video_transcripts`; a transcript YouTube couldn't give at that moment
-     is read when the caption is first written. The Post on LinkedIn dialog
-     asks `POST /videos/saved/{id}/caption`: the Content Agent's model
-     writes a caption from the stored transcript (title and YouTube
-     description when there is none), with the Content Agent's house caption
-     rules checked in code and one retry. The caption is kept in `audit_log`
-     (action `video_caption_written`, entity = the kept video), so opening
-     the dialog again costs nothing; `?rewrite=true` (Write again) writes a
-     new one. The person can edit it, copies it into LinkedIn, and
-     `mark-posted` keeps the caption it was posted with.
+     `video_agent/transcripts.py`, `video_agent/subtitles.py`,
+     `video_agent/caption.py`): when a video is saved, its transcript is
+     read once with yt-dlp (the uploader's English subtitles, else YouTube's
+     automatic English captions; `curl_cffi` lets yt-dlp ask as a browser
+     would) and stored in `video_transcripts`; a transcript YouTube couldn't
+     give at that moment is read when the caption is first written. In the
+     saved video's Preview, Generate caption asks
+     `POST /videos/saved/{id}/caption`: the Content Agent's model writes a
+     caption from the stored transcript (title and YouTube description when
+     there is none) in the Marketing team's pattern for product videos: a
+     hook of short fragments and a question; what the product is, what it is
+     built on and the outcome; what you can do with it; how it runs; then
+     "🎥 Watch the video …, and book a technical demo:" and the sales email
+     (`CONTACT_EMAIL`) on its own line. Never the video's length, never who
+     shares it, never DynaTech's name unless the video is DynaTech's. The
+     rules are checked in code with one retry. The caption is kept in `audit_log` (action
+     `video_caption_written`, entity = the kept video), so asking again
+     costs nothing; `?rewrite=true` (Write again) writes a new one.
+     **Approval before posting** (`app/video_reviews.py`,
+     `app/routers/video_reviews.py`, table `video_reviews`, created with
+     `python -m scripts.create_video_reviews_table`): the person edits the
+     caption and sends it for approval
+     (`POST /videos/saved/{id}/submit-for-review`); Marketing (Marketing
+     Head or Admin) reviews it on the Video approvals page, then the
+     Director (Director or Admin), as for posts. Request changes needs a
+     comment and sends the video back to draft; sending it again starts at
+     Marketing. Nobody reviews a video they saved or sent. The caption is
+     locked while it is reviewed and once approved. Only then does Post on
+     LinkedIn appear: it shows the approved caption to copy, and
+     `mark-posted` (refused before the Director's approval) keeps it.
+     **Schedule and Post now, as for approved posts**: an approved video is
+     also listed on the Approved page (`GET /videos/approved`), and anyone
+     can schedule it (`POST /videos/saved/{id}/schedule` with an IST time,
+     `.../unschedule`; columns `saved_videos.scheduled_for`,
+     `scheduled_by_id`, `due_notified_at`, added with
+     `python -m scripts.add_video_schedule_columns`). The app still doesn't
+     post by itself: when the time arrives, `app/scheduler.py` reminds
+     whoever scheduled and saved it (once), and a person posts it and
+     confirms with `mark-posted`, which tells whoever saved or sent it.
 - **Scope judge (LLM as a judge)**: `scope_judge/scope.py` holds Dynatech's
   scope from the Marketing team (5 product pillars and their products, 4
   excluded areas: hardware, pure Microsoft 365 / Office consumer apps,

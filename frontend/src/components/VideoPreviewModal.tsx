@@ -6,7 +6,7 @@ import { VideoPlayer } from "./ui/VideoPlayer";
 
 // Plays a saved video inside the app, with YouTube-style controls (VideoPlayer). The stage keeps one size (landscape
 // videos fill its width, vertical Shorts its height) while the link loads, while the video plays and when it can't, so
-// nothing jumps.
+// nothing jumps. An optional panel under it (the LinkedIn caption) makes the stage a little lower, so both fit.
 export default function VideoPreviewModal({
   opened,
   title,
@@ -14,6 +14,7 @@ export default function VideoPreviewModal({
   quality,
   loadError,
   details,
+  panel,
   actions,
   onRetry,
   onClose,
@@ -28,6 +29,8 @@ export default function VideoPreviewModal({
   loadError: string | null;
   /** One line under the video: quality, size, length, channel. */
   details: ReactNode;
+  /** Shown under the details, above the footer (the saved video's LinkedIn caption). */
+  panel?: ReactNode;
   /** The footer's buttons. */
   actions: ReactNode;
   onRetry: () => void;
@@ -57,10 +60,15 @@ export default function VideoPreviewModal({
 
   return (
     <Modal opened={opened} onClose={onClose} title={title} size={920} centered>
-      <div className="ui-video-stage" aria-busy={(src === null && !loadError) || undefined}>
+      <div
+        className="ui-video-stage"
+        data-compact={panel ? true : undefined}
+        aria-busy={(src === null && !loadError) || undefined}
+      >
         {stage}
       </div>
       <p className="ui-video-preview-details">{details}</p>
+      {panel}
       <div className="ui-dialog-footer">{actions}</div>
     </Modal>
   );

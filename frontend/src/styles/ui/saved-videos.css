@@ -289,7 +289,98 @@ button.ui-saved-poster .ui-saved-poster-empty {
   }
 }
 
-/* Post on LinkedIn dialog: the caption AI writes from the video's transcript, editable before it is copied. */
+/* A saved video's LinkedIn caption in its Preview (VideoCaptionPanel): written by AI, edited, sent for approval,
+   then read-only while it is reviewed and once approved. */
+.ui-video-review {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 14px 0 0;
+  padding: 14px 0 0;
+  border-top: 1px solid var(--border-default);
+}
+.ui-video-review-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 24px;
+}
+.ui-video-review-title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+/* Holds the caption's place while the review loads. */
+.ui-video-review-sk {
+  height: 168px;
+  border-radius: var(--ui-radius);
+}
+/* No caption yet: what Generate caption does, and the button. */
+.ui-video-generate {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 96px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background-color: var(--surface-subtle);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+}
+.ui-video-generate p {
+  max-width: 520px;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 20px;
+}
+.ui-video-generate .mantine-Button-root {
+  flex: none;
+}
+@media (max-width: 640px) {
+  .ui-video-generate {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+/* The caption as sent or approved: read-only, kept as written (line breaks, hashtags). */
+.ui-video-caption-text {
+  position: relative;
+  max-height: 260px;
+  overflow: auto;
+  padding: 12px 14px;
+  border-radius: var(--ui-radius);
+  background-color: var(--surface-subtle);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+}
+.ui-video-caption-text[data-copyable] {
+  padding-right: 52px;
+}
+.ui-video-caption-text p {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 21px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ui-video-caption-text .ui-copy-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+}
+.ui-video-caption-note,
+.ui-video-caption-none {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The caption box of a draft: AI's caption, editable before it is sent for approval. */
 .ui-video-caption {
   display: flex;
   flex-direction: column;
