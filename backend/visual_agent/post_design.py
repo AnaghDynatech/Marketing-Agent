@@ -178,11 +178,12 @@ def _point(text: str) -> str:
 
 
 def key_points(graphic: dict | None, limit: int = 3) -> list[str]:
-    """Up to `limit` short key points from a version's graphic: the one-pager's bullets, else box or slide titles,
-    else its details."""
+    """Up to `limit` short key points from a version's graphic: the one-pager's items, its last section first (Section
+    2, how the product helps; Section 1 is often the challenges it solves), else box or slide titles, else its
+    details."""
     g = graphic or {}
     candidates: list[str] = []
-    for section in g.get("sections") or []:
+    for section in reversed(g.get("sections") or []):
         if isinstance(section, dict):
             candidates += [str(b) for b in section.get("bullets") or []]
     for key in ("boxes", "slides"):
@@ -584,12 +585,13 @@ def _inside(layers: list[dict], bottom: float, skipped: list[str]) -> list[dict]
 
 
 def _to_fractions(layers: list[dict], size: tuple[int, int]) -> list[dict]:
-    """Pixel boxes as fractions of the image. +0.5 px on text, logo and asset boxes so render_layers' int() gives
-    back these exact pixels (text then wraps as it was measured); a text's size is a fraction of the image height."""
+    """Pixel boxes as fractions of the image. +0.5 px on text, logo and asset boxes (not shapes, panels or icons) so
+    render_layers' int() gives back these exact pixels (text then wraps as it was measured); a text's size is a
+    fraction of the image height."""
     w, h = size
     out = []
     for layer in layers:
-        pad = 0.0 if layer["type"] in ("shape", "panel") else 0.5
+        pad = 0.0 if layer["type"] in ("shape", "panel", "icon") else 0.5
         frac = {**layer, "x": (layer["x"] + pad) / w, "y": (layer["y"] + pad) / h,
                 "width": (layer["width"] + pad) / w, "height": (layer["height"] + pad) / h}
         if layer["type"] == "text":

@@ -110,14 +110,16 @@ def sources_block(sources: list[Source]) -> str:
 
 
 _GRAPHIC_LINES = (
-    "the headline, the subheadline, each box title and detail, the bottom_line, each slide title and each sentence "
-    "of its body, each sentence of a section body and each bullet, each line of details, and the cta_line; a "
-    "section title is a plain label (\"Overview\", \"Key Capabilities\") and needs no entry"
+    "the headline, the subheadline, each sentence of the intro, each box title and detail, the bottom_line, each "
+    "slide title and each sentence of its body, each sentence of a section body and each item in its bullets, each "
+    "line of details, and the cta_line; a section title is a plain heading (\"The Challenges We Solve\", \"Key "
+    "Benefits\") and needs no entry"
 )
 
 
 def _is_label(label: str) -> bool:
-    """A one-pager section title ("Overview", "Why It Matters"): a label, not a claim, so it needs no citation."""
+    """A one-pager section heading ("The Challenges We Solve", "Key Benefits"): a label, not a claim, so it needs no
+    citation."""
     return label.startswith("Section ") and label.endswith(" title")
 
 
@@ -191,6 +193,7 @@ def graphic_lines(graphic: dict | None) -> list[tuple[str, str, str]]:
 
     add("Headline", g.get("headline"))
     add("Subheadline", g.get("subheadline"))
+    add("Introduction", g.get("intro"), split=True)
     for n, box in enumerate(_items(g.get("boxes")), start=1):
         add(f"Box {n}", box.get("title"))
         add(f"Box {n} detail", box.get("detail"), split=True)
@@ -201,8 +204,9 @@ def graphic_lines(graphic: dict | None) -> list[tuple[str, str, str]]:
     for n, section in enumerate(_items(g.get("sections")), start=1):
         add(f"Section {n} title", section.get("title"))
         add(f"Section {n}", section.get("body"), split=True)
-        for bullet in section.get("bullets") if isinstance(section.get("bullets"), list) else []:
-            add(f"Section {n} bullet", bullet)
+        items = section.get("bullets") if isinstance(section.get("bullets"), list) else []
+        for m, item in enumerate(items, start=1):
+            add(f"Section {n} item {m}", item)
     for detail in g.get("details") if isinstance(g.get("details"), list) else []:
         add("Detail", detail)
     add("Call to action", g.get("cta_line"))

@@ -11,6 +11,7 @@ import {
   IconArrowDown,
   IconArrowUp,
   IconHandStop,
+  IconIcons,
   IconPhoto,
   IconPointer,
   IconRestore,
@@ -33,6 +34,7 @@ import {
   ToolRail,
   type RailTool,
 } from "./canvas/CanvasChrome";
+import { CanvasText } from "./canvas/CanvasText";
 import { aspectName, isTyping, useStageZoom } from "./canvas/canvasUtils";
 
 interface Props {
@@ -94,6 +96,7 @@ const CORNERS: Corner[] = ["nw", "ne", "sw", "se"];
 function layerLabel(layer: ImageLayer): string {
   if (layer.type === "text") return layer.text?.split("\n")[0] || "Headline text";
   if (layer.type === "logo") return "Logo";
+  if (layer.type === "icon") return layer.icon ? `Icon: ${layer.icon}` : "Icon";
   if (layer.name && (layer.type === "panel" || layer.type === "shape")) return layer.name;
   if (layer.type === "panel") return "Glass panel";
   if (layer.type === "shape") {
@@ -108,6 +111,7 @@ function LayerIcon({ layer, size }: { layer: ImageLayer; size: number }) {
   if (layer.type === "text") return <IconTypography size={size} stroke={1.75} aria-hidden="true" />;
   if (layer.type === "panel") return <IconSquareRounded size={size} stroke={1.75} aria-hidden="true" />;
   if (layer.type === "shape") return <IconSquare size={size} stroke={1.75} aria-hidden="true" />;
+  if (layer.type === "icon") return <IconIcons size={size} stroke={1.75} aria-hidden="true" />;
   return <IconPhoto size={size} stroke={1.75} aria-hidden="true" />;
 }
 
@@ -128,22 +132,20 @@ function panelRadii(layer: ImageLayer, dims: Dims): Record<string, string> {
   return cornerRadii(layer, dims, layer.radius ?? PANEL_RADIUS, layer.corners ?? PANEL_DEFAULT_CORNERS);
 }
 
+// A pointed side's depth (server: styled_text.POINT_DEPTH): 35% of the shape's height, at most half its width.
+const POINT_DEPTH = 0.35;
+
 function shapeStyle(layer: ImageLayer, dims: Dims): CSSProperties {
-  // The colour is the layer's own data from the server, passed as a custom property.
+  // The colours are the layer's own data from the server, passed as custom properties; the point's depth is
+  // geometry, like the layer's position.
+  const aspect = dims ? (layer.height * dims.height) / (layer.width * dims.width) : layer.height / layer.width;
   return {
     ...cornerRadii(layer, dims, layer.radius ?? SHAPE_RADIUS, layer.corners ?? []),
     ...(layer.color ? { "--layer-color": layer.color } : {}),
+    ...(layer.color_to ? { "--layer-color-to": layer.color_to } : {}),
+    ...(layer.outline ? { "--layer-outline": layer.outline } : {}),
+    ...(layer.point === "right" ? { "--layer-point": `${Math.min(aspect * POINT_DEPTH, 0.5) * 100}%` } : {}),
   } as CSSProperties;
-}
-
-// A styled text layer: its colour and its size (a share of the image height) - runtime data, like the
-// layer's position.
-function textStyle(layer: ImageLayer, dims: Dims): CSSProperties | undefined {
-  if (!layer.style) return undefined;
-  const style: Record<string, string> = {};
-  if (layer.color) style["--layer-color"] = layer.color;
-  if (layer.size && dims) style.fontSize = `${(layer.size * dims.height * 100) / dims.width}cqw`;
-  return style as CSSProperties;
 }
 
 function cornerRadii(layer: ImageLayer, dims: Dims, share: number, corners: string[]): Record<string, string> {
@@ -531,17 +533,28 @@ export default function LayerEditor({
                           onClick={(e) => e.stopPropagation()}
                         >
                           {layer.type === "text" ? (
-                            <div
-                              className="ui-cv-layer-text"
-                              data-style={layer.style ?? undefined}
-                              style={textStyle(layer, dims)}
-                            >
-                              {layer.text}
-                            </div>
+                            <CanvasText layer={layer} dims={dims} zoom={zoom} />
                           ) : layer.type === "panel" ? (
                             <div className="ui-cv-layer-panel" style={panelRadii(layer, dims)} />
                           ) : layer.type === "shape" ? (
-                            <div className="ui-cv-layer-shape" style={shapeStyle(layer, dims)} />
+                            <div
+                              className="ui-cv-layer-shape"
+                              data-gradient={layer.color_to ? true : undefined}
+                              data-outline={layer.outline ? true : undefined}
+                              data-point={layer.point ?? undefined}
+                              style={shapeStyle(layer, dims)}
+                            />
+                          ) : layer.type === "icon" ? (
+                            <svg
+                              className="ui-cv-layer-icon"
+                              viewBox="0 0 24 24"
+                              aria-hidden="true"
+                              style={layer.color ? ({ "--layer-color": layer.color } as CSSProperties) : undefined}
+                            >
+                              {(layer.paths ?? []).map((d, i) => (
+                                <path key={i} d={d} />
+                              ))}
+                            </svg>
                           ) : (
                             layer.asset_link && (
                               <img

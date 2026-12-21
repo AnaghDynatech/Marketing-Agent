@@ -1008,44 +1008,239 @@ button.ui-cv-history-row:hover:not(:disabled) {
   white-space: pre-wrap;
   pointer-events: none;
 }
-/* Styled text layers (server: visual_agent/styled_text.py): its own colour and size come from the
-   layer (--layer-color, font-size); the weight and alignment from its style. */
+/* The server's render font (backend/assets/fonts/Inter-Variable.ttf, SIL Open Font License, a copy in
+   public/fonts/), so a styled text wraps on the same words as the saved image. Loaded only when a canvas
+   window shows a styled text. */
+@font-face {
+  font-family: 'Inter Canvas';
+  src: url('/fonts/Inter-Variable.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
+}
+/* Styled text layers (server: visual_agent/styled_text.py), laid out as the server lays them out:
+   its colours and size come from the layer (--layer-color, --layer-accent, font-size, --layer-opsz;
+   --layer-unit is one of the image's pixels on screen; CanvasText.tsx sets --layer-fit-px and
+   --layer-fit-opsz when it draws the text smaller to fit its box, as the server does), the rest from
+   its style:
+     --cv-weight        the text's weight
+     --cv-first-weight  the first paragraph's weight
+     --cv-lh            baseline to baseline, a multiple of the line's size
+     --cv-gap           extra space before each later paragraph, a multiple of the size
+     --cv-rest          the later paragraphs' size, a share of the size
+   The server's box runs from the first line's capitals to the last line's descenders. A CSS line box
+   also holds half the leading above and below, so the first paragraph moves up by that much, and the
+   gap before the second paragraph allows for its different size (--cv-cap: Inter's capital height,
+   which in Inter equals its ascent minus its descent). Nothing is clipped. */
 .ui-cv-layer-text[data-style] {
+  --cv-weight: 400;
+  --cv-first-weight: var(--cv-weight);
+  --cv-lh: 1.4;
+  --cv-gap: 0;
+  --cv-rest: 1;
+  --cv-cap: 0.7275;
+  overflow: visible;
   color: var(--layer-color, var(--canvas-layer-text));
-  font-weight: 400;
-  line-height: 1.4;
+  font-family: 'Inter Canvas', Inter, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-weight: var(--cv-weight);
+  line-height: var(--cv-lh);
+  font-optical-sizing: none;
+  font-variation-settings: 'opsz' var(--layer-fit-opsz, var(--layer-opsz, 14));
+  /* The server draws one glyph per letter: no ligatures. */
+  font-variant-ligatures: none;
+  white-space: normal;
 }
-.ui-cv-layer-text[data-style='title'],
-.ui-cv-layer-text[data-style='heading'],
-.ui-cv-layer-text[data-style='label'] {
-  font-weight: 700;
-  line-height: 1.15;
+.ui-cv-para {
+  display: block;
 }
-.ui-cv-layer-text[data-style='label'] {
-  letter-spacing: 0.08em;
+.ui-cv-para:first-child {
+  margin-top: calc((var(--cv-cap) - var(--cv-lh)) / 2 * 1em);
+  font-weight: var(--cv-first-weight);
+}
+.ui-cv-para + .ui-cv-para {
+  margin-top: calc(var(--cv-gap) / var(--cv-rest) * 1em);
+  font-size: calc(var(--cv-rest) * 1em);
+}
+.ui-cv-para:first-child + .ui-cv-para {
+  margin-top: calc(
+    (var(--cv-gap) - (1 - var(--cv-rest)) * (var(--cv-lh) - var(--cv-cap)) / 2) / var(--cv-rest) * 1em
+  );
+}
+/* The server draws the later paragraphs at a whole pixel size too. */
+@supports (font-size: round(1.5px, 1px)) {
+  .ui-cv-para + .ui-cv-para {
+    font-size: round(calc(var(--cv-rest) * 1em), var(--layer-unit, 1px));
+  }
+}
+.ui-cv-layer-text[data-style='title'] {
+  --cv-weight: 600;
+  --cv-first-weight: 700;
+  --cv-rest: 0.8;
+  --cv-lh: 1.12;
+  --cv-gap: 0.08;
+}
+.ui-cv-layer-text[data-style='sub'] {
+  --cv-lh: 1.36;
+  --cv-gap: 0.4;
 }
 .ui-cv-layer-text[data-style='points'] {
-  font-weight: 600;
-  line-height: 1.3;
+  --cv-weight: 600;
+  --cv-lh: 1.28;
+  --cv-gap: 0.5;
+}
+.ui-cv-layer-text[data-style='button'] {
+  --cv-weight: 600;
+  --cv-lh: 1.25;
+  --cv-gap: 0.15;
 }
 .ui-cv-layer-text[data-style='note'] {
-  font-weight: 500;
+  --cv-weight: 500;
 }
-.ui-cv-layer-text[data-style='cta'],
-.ui-cv-layer-text[data-style='button'] {
-  font-weight: 700;
-  line-height: 1.3;
+.ui-cv-layer-text[data-style='label'] {
+  --cv-weight: 700;
+  --cv-lh: 1.2;
+  letter-spacing: 0.08em;
+}
+/* The one-pager page's styles (21 Dec 2026). */
+.ui-cv-layer-text[data-style='lead_in'] {
+  --cv-lh: 1.45;
+  --cv-gap: 0.4;
+}
+.ui-cv-layer-text[data-style='pill'],
+.ui-cv-layer-text[data-style='section'] {
+  --cv-weight: 700;
+  --cv-lh: 1.2;
+}
+/* An item: its short title (the first paragraph) bold in the accent colour, then its line a little smaller. */
+.ui-cv-layer-text[data-style='item'] {
+  --cv-first-weight: 700;
+  --cv-rest: 0.9;
+  --cv-lh: 1.32;
+  --cv-gap: 0.3;
+}
+.ui-cv-layer-text[data-style='benefit'] {
+  --cv-lh: 1.34;
+  --cv-gap: 0.3;
+}
+.ui-cv-layer-text[data-style='step'] {
+  --cv-weight: 700;
+  --cv-lh: 1.15;
+}
+.ui-cv-layer-text[data-style='footer'] {
+  --cv-weight: 600;
+  --cv-lh: 1.32;
+}
+.ui-cv-layer-text[data-style='website'] {
+  --cv-weight: 600;
+  --cv-lh: 1.3;
+}
+/* The full-page one-pager of 18 Dec 2026, so a version made then still previews right. */
+.ui-cv-layer-text[data-style='intro'] {
+  --cv-first-weight: 600;
+  --cv-lh: 1.42;
+  --cv-gap: 0.45;
+}
+.ui-cv-layer-text[data-style='heading'] {
+  --cv-weight: 700;
+  --cv-lh: 1.2;
+}
+.ui-cv-layer-text[data-style='bullets'] {
+  --cv-lh: 1.36;
+  --cv-gap: 0.5;
+}
+.ui-cv-layer-text[data-style='body'] {
+  --cv-lh: 1.42;
+  --cv-gap: 0.45;
+}
+.ui-cv-layer-text[data-style='cta'] {
+  --cv-first-weight: 700;
+  --cv-rest: 0.82;
+  --cv-lh: 1.32;
+  --cv-gap: 0.35;
+}
+.ui-cv-layer-text[data-style='button'],
+.ui-cv-layer-text[data-style='pill'],
+.ui-cv-layer-text[data-style='step'],
+.ui-cv-layer-text[data-style='cta'] {
   text-align: center;
 }
-.ui-cv-layer-text[data-style='button'] {
-  font-weight: 600;
-  line-height: 1.25;
+/* Spread over the lines it needs, with no word left alone on the last. */
+.ui-cv-layer-text[data-style='title'],
+.ui-cv-layer-text[data-style='button'],
+.ui-cv-layer-text[data-style='label'],
+.ui-cv-layer-text[data-style='pill'],
+.ui-cv-layer-text[data-style='section'],
+.ui-cv-layer-text[data-style='step'] {
+  text-wrap: balance;
+}
+/* A two-part title's first part and an item's title, in the accent colour. */
+.ui-cv-layer-text[data-style='title'] .ui-cv-para:first-child:not(:only-child),
+.ui-cv-layer-text[data-style='item'] .ui-cv-para:first-child:not(:only-child) {
+  color: var(--layer-accent, var(--layer-color, var(--canvas-layer-text)));
+}
+/* A bullet's or a Section 2 item's "Label:" words. */
+.ui-cv-lead {
+  font-weight: 700;
+  color: var(--layer-accent, var(--layer-color, var(--canvas-layer-text)));
+}
+/* Bullets: every line indented, a small rounded square before each bullet's first line, centred on the
+   letters' middle (x-height about 0.55, the square 0.42 of the size). */
+.ui-cv-layer-text[data-style='points'] .ui-cv-para,
+.ui-cv-layer-text[data-style='bullets'] .ui-cv-para {
+  position: relative;
+  padding-left: 1.15em;
+}
+.ui-cv-layer-text[data-style='points'] .ui-cv-para::before,
+.ui-cv-layer-text[data-style='bullets'] .ui-cv-para::before {
+  position: absolute;
+  top: calc((var(--cv-lh) + var(--cv-cap)) / 2 * 1em - 0.485em);
+  left: 0;
+  width: 0.42em;
+  height: 0.42em;
+  border-radius: 0.105em;
+  background: var(--layer-accent, var(--layer-color, var(--canvas-layer-text)));
+  content: '';
+}
+/* The phrases a text highlights (the product a one-pager's Title names), kept on one line. */
+.ui-cv-layer-accent {
+  color: var(--layer-accent, var(--layer-color));
+  white-space: nowrap;
 }
 /* A post design's panels, buttons and accent bars, in the layer's own colour. */
 .ui-cv-layer-shape {
   width: 100%;
   height: 100%;
   background-color: var(--layer-color, var(--canvas-layer-text));
+  pointer-events: none;
+}
+/* A shape that fades diagonally from its colour to its second colour. */
+.ui-cv-layer-shape[data-gradient] {
+  background-image: linear-gradient(to bottom right, var(--layer-color), var(--layer-color-to));
+}
+/* A white card's thin outline along its inside edge. */
+.ui-cv-layer-shape[data-outline] {
+  box-shadow: inset 0 0 0 2px var(--layer-outline);
+}
+/* The "Next Step" block: its right side comes to a point (--layer-point: the point's depth). */
+.ui-cv-layer-shape[data-point='right'] {
+  clip-path: polygon(
+    0 0,
+    calc(100% - var(--layer-point)) 0,
+    100% 50%,
+    calc(100% - var(--layer-point)) 100%,
+    0 100%
+  );
+}
+/* An icon (Tabler's outline set): 2-unit lines with round ends on a 24 x 24 grid, in the layer's colour. */
+.ui-cv-layer-icon {
+  display: block;
+  width: 100%;
+  height: 100%;
+  color: var(--layer-color, var(--canvas-layer-text));
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
   pointer-events: none;
 }
 /* Preview of the frosted glass panel the server draws behind the text and logo. */

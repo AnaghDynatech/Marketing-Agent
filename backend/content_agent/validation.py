@@ -74,6 +74,11 @@ def normalize_hashtags(raw: list) -> list[str]:
     return out[:MAX_HASHTAGS_CEILING]
 
 
+def camel_words(tag: str) -> list[str]:
+    """The words a hashtag is made of, split on CamelCase ("#CopilotStudio" -> ["Copilot", "Studio"])."""
+    return _CAMEL_WORD_RE.findall(tag.lstrip("#"))
+
+
 def is_hashtag_relevant(tag: str, topic_text: str) -> bool:
     """A hashtag is "closely related" to the topic when every word that
     makes it up (split on CamelCase, e.g. "CopilotManagedRuntime" ->
@@ -84,7 +89,7 @@ def is_hashtag_relevant(tag: str, topic_text: str) -> bool:
     really there, which is what a human means by "closely related" in
     practice. Single short, meaningless fragments (len < 3) are ignored so
     they don't block an otherwise-relevant tag."""
-    raw_words = _CAMEL_WORD_RE.findall(tag.lstrip("#"))
+    raw_words = camel_words(tag)
     if not raw_words:
         return False
     # A name the topic uses as one word (BigQuery, OneLake, SharePoint) is relevant as it stands; splitting it into

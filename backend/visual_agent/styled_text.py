@@ -4,10 +4,14 @@
 A text layer with a `style` (one of STYLES) is drawn by render_styled_text: kerned (HarfBuzz, see compositor.py),
 the first letter's visible edge on the box's left edge and the capitals' tops on its top edge, at the layer's `size`
 or smaller when the box is too small for it. Its `color` replaces the style's text colour, and its `accent` the
-style's second colour (the headline's first part, a bullet's lead words and its marker).
+style's second colour (the headline's first part, a bullet's lead words and its marker). A layer's `highlight`
+(phrases, such as a product name) draws those words in the accent colour wherever they appear.
 
-A "shape" layer (a panel, a band, a button, a bar) is one colour, with only the corners named in `corners` rounded;
-a side that touches the image's edge runs past it, so no rounded corner shows there (render_shape).
+A "shape" layer (a panel, a band, a button, a bar) is one colour, or with `color_to` a diagonal fade from `color`
+(top left) to `color_to` (bottom right), with only the corners named in `corners` rounded, and with `outline` a thin
+line of that colour along its inside edge; with `point: "right"` its right side comes to a point (an arrow, such as
+the one-pager's "Next Step" block). A side that touches the image's edge runs past it, so no rounded corner shows
+there (render_shape).
 """
 from __future__ import annotations
 
@@ -18,7 +22,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
 
-from PIL import Image, ImageColor, ImageDraw
+from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter, ImageOps
 
 from . import compositor as cp
 
@@ -34,6 +38,8 @@ TINT = "#EAF5FB"  # Curious Blue at about 9% on white
 DIVIDER = "#C9CEDB"  # the thin line between the logo and a partner badge
 
 SHAPE_RADIUS = 0.03  # a shape's rounded-corner radius when it has none, fraction of the image's shorter side
+POINT_DEPTH = 0.35  # a pointed side's depth, share of the shape's height (at most half its width)
+OUTLINE_WIDTH = 0.0016  # a shape's outline, fraction of the image's shorter side (2 px on a 1080 px page)
 
 
 @dataclass(frozen=True)
@@ -43,6 +49,7 @@ class _Style:
     first_weight: int | None = None  # the first paragraph's weight (title, intro, cta)
     rest_scale: float = 1.0  # size of the paragraphs after the first, as a share of the size (title, cta)
     first_color: str | None = None  # title: the colour of its first part, when it has two (a layer's `accent`)
+    lead: bool = False  # the "Lead:" words in lead_weight without a marker (benefit; bullets always have them)
     lead_weight: int = 700  # bullets: the "Lead:" words
     lead_color: str | None = None  # (a layer's `accent`)
     marker: str | None = None  # bullets: the colour of the small square before each one (a layer's `accent`)
@@ -62,6 +69,18 @@ _STYLES: dict[str, _Style] = {
     "button": _Style(color=WHITE, weight=600, leading=1.25, paragraph_gap=0.15, align="center", balance=True),
     "note": _Style(color=INK, weight=500, leading=1.4),
     "label": _Style(color=INDIGO, weight=700, leading=1.2, tracking=0.08, balance=True),
+    # The one-pager page (one_pager.py).
+    "lead_in": _Style(color=WHITE, weight=400, leading=1.45, paragraph_gap=0.4),
+    "pill": _Style(color=WHITE, weight=700, leading=1.2, align="center", balance=True),
+    # An item: its short title (bold, the layer's `accent`), then its line, a little smaller.
+    "item": _Style(color=INK, weight=400, first_weight=700, first_color=INDIGO, rest_scale=0.9, leading=1.32,
+                   paragraph_gap=0.3),
+    "section": _Style(color=WHITE, weight=700, leading=1.2, balance=True),
+    # A Section 2 item: its "Label:" bold, then its line, on one paragraph.
+    "benefit": _Style(color=WHITE, weight=400, lead=True, leading=1.34, paragraph_gap=0.3),
+    "step": _Style(color=WHITE, weight=700, leading=1.15, align="center", balance=True),  # "Next Step"
+    "footer": _Style(color=INK, weight=600, leading=1.32),  # the call to action
+    "website": _Style(color=BLUE, weight=600, leading=1.3),
     # The full-page one-pager of 18 Dec 2026: kept so the layers of a version made then still draw.
     "intro": _Style(color=WHITE, weight=400, first_weight=600, leading=1.42, paragraph_gap=0.45),
     "heading": _Style(color=INDIGO, weight=700, leading=1.2),
@@ -134,14 +153,47 @@ def _colour(value) -> str | None:
         return None
 
 
-def _paragraphs(text: str, style: _Style, size: int, font: str, color: str, accent: str | None
-                ) -> list[list[_Word]]:
+def _bare(word: str) -> str:
+    return re.sub(r"^\W+|\W+$", "", word).lower()
+
+
+def _highlighted(words: list[_Word], phrases: tuple[str, ...], color: str,
+                 available: float | None = None) -> list[_Word]:
+    """The words with every run that spells one of `phrases` (case and punctuation at the ends ignored) in `color`.
+    With `available` (the line's width), each such run that fits on one line is kept on one line (one word to the
+    wrap), so a product name is never split between two lines."""
+    bare = [_bare(w.text) for w in words]
+    out = list(words)
+    spans: set[tuple[int, int]] = set()
+    for phrase in phrases:
+        target = [_bare(w) for w in phrase.split() if _bare(w)]
+        for start in range(len(words) - len(target) + 1) if target else ():
+            if bare[start:start + len(target)] == target:
+                for i in range(start, start + len(target)):
+                    out[i] = _Word(out[i].text, out[i].face, color, out[i].tracking)
+                spans.add((start, start + len(target)))
+    if available is None:
+        return out
+    limit = len(out)
+    for start, end in sorted(spans, reverse=True):  # from the end, so the earlier positions still hold
+        run = out[start:end]
+        if end > limit or end - start < 2 or len({w.face for w in run}) > 1:
+            continue
+        joined = _Word(" ".join(w.text for w in run), run[0].face, color, run[0].tracking)
+        if _word_width(joined) - joined.tracking <= available:
+            out[start:end] = [joined]
+            limit = start
+    return out
+
+
+def _paragraphs(text: str, style: _Style, size: int, font: str, color: str, accent: str | None,
+                highlight: tuple[str, ...] = (), available: float | None = None) -> list[list[_Word]]:
     paragraphs = [p.strip() for p in text.split("\n") if p.strip()]
     tracking = style.tracking * size
     out: list[list[_Word]] = []
     for i, para in enumerate(paragraphs):
         runs: list[tuple[str, cp._Face, str]]
-        if style.marker is not None:
+        if style.marker is not None or style.lead:
             lead = _LEAD_RE.match(para)
             body_face = _face(font, size, style.weight)
             if lead:
@@ -155,7 +207,9 @@ def _paragraphs(text: str, style: _Style, size: int, font: str, color: str, acce
             runs = [(para, _face(font, size, style.first_weight or style.weight), first_color)]
         else:
             runs = [(para, _face(font, max(_MIN_SIZE, round(size * style.rest_scale)), style.weight), color)]
-        out.append([_Word(word, face, c, tracking) for chunk, face, c in runs for word in chunk.split()])
+        words = [_Word(word, face, c, tracking) for chunk, face, c in runs for word in chunk.split()]
+        out.append(_highlighted(words, highlight, accent or style.first_color or BLUE, available) if highlight
+                   else words)
     return out
 
 
@@ -199,7 +253,7 @@ def _balanced(words: list[_Word], available: float) -> list[tuple[tuple[float, _
 
 
 def _layout(text: str, style_name: str, width: int, size: int, font: str, color: str | None = None,
-            accent: str | None = None) -> tuple[list[_Line], float]:
+            accent: str | None = None, highlight: tuple[str, ...] = ()) -> tuple[list[_Line], float]:
     """The lines of a styled text block at `size` px in a box `width` px wide, and the block's height (from the
     capitals' tops on the first line to the descenders on the last)."""
     style = _STYLES[style_name]
@@ -207,7 +261,7 @@ def _layout(text: str, style_name: str, width: int, size: int, font: str, color:
     lines: list[_Line] = []
     baseline: float | None = None
     last_faces: list[cp._Face] = []
-    for para in _paragraphs(text, style, size, font, color or style.color, accent):
+    for para in _paragraphs(text, style, size, font, color or style.color, accent, highlight, width - indent):
         wrapped = _balanced(para, width - indent) if style.balance else _wrap(para, width - indent)
         for index, words in enumerate(wrapped):
             faces = [w.face for _, w in words]
@@ -225,15 +279,19 @@ def _layout(text: str, style_name: str, width: int, size: int, font: str, color:
     return lines, baseline + max(cp._descent(f) for f in last_faces)
 
 
-def measure(text: str, style_name: str, width: int, size: int, font_path: Path | None = None) -> TextExtent:
-    """How large a styled text block is in a box `width` px wide at `size` px - what render_styled_text draws."""
+def measure(text: str, style_name: str, width: int, size: int, font_path: Path | None = None,
+            highlight: tuple[str, ...] = ()) -> TextExtent:
+    """How large a styled text block is in a box `width` px wide at `size` px - what render_styled_text draws (with
+    the layer's `highlight`: a highlighted phrase is kept on one line)."""
     with FONT_LOCK:
-        return _measure(text, style_name, int(width), int(size), str(font_path or cp.DEFAULT_FONT_PATH))
+        return _measure(text, style_name, int(width), int(size), str(font_path or cp.DEFAULT_FONT_PATH),
+                        tuple(highlight))
 
 
 @lru_cache(maxsize=4096)
-def _measure(text: str, style_name: str, width: int, size: int, font: str) -> TextExtent:
-    lines, height = _layout(text, style_name, width, size, font)
+def _measure(text: str, style_name: str, width: int, size: int, font: str,
+             highlight: tuple[str, ...] = ()) -> TextExtent:
+    lines, height = _layout(text, style_name, width, size, font, highlight=highlight)
     return TextExtent(height, len(lines), max((line.indent + line.width for line in lines), default=0.0))
 
 
@@ -243,6 +301,13 @@ def descent(style_name: str, size: int, font_path: Path | None = None) -> int:
     style = _STYLES[style_name]
     with FONT_LOCK:
         return cp._descent(_face(str(font_path or cp.DEFAULT_FONT_PATH), size, style.weight))
+
+
+def cap_height(style_name: str, size: int, font_path: Path | None = None) -> int:
+    """How tall a style's capitals are at `size` px: an icon beside a text's first line is centred on them."""
+    style = _STYLES[style_name]
+    with FONT_LOCK:
+        return cp._cap_height(_face(str(font_path or cp.DEFAULT_FONT_PATH), size, style.weight))
 
 
 def render_styled_text(image: Image.Image, layer: dict, font_path: Path | None = None) -> None:
@@ -267,11 +332,13 @@ def _render_styled_text(image: Image.Image, layer: dict, font_path: Path | None)
     box_h = max(1, int(layer["height"] * image.height))
     color = _colour(layer.get("color")) or style.color
     accent = _colour(layer.get("accent"))
+    highlight = layer.get("highlight")
+    highlight = tuple(str(h) for h in highlight if str(h).strip()) if isinstance(highlight, (list, tuple)) else ()
 
     size = round(float(layer.get("size") or 0) * image.height) or min(96, box_h)
     size = max(_MIN_SIZE, min(size, 200))
     while True:
-        lines, height = _layout(text, style_name, box_w, size, font, color, accent)
+        lines, height = _layout(text, style_name, box_w, size, font, color, accent, highlight)
         too_wide = any(line.indent + line.width > box_w + 1 for line in lines)
         if (height <= box_h + 1 and not too_wide) or size <= _MIN_SIZE:
             break
@@ -309,6 +376,19 @@ def _draw_word(draw: ImageDraw.ImageDraw, pen_x: float, baseline: float, word: _
 
 # --- Shapes ----------------------------------------------------------------------------------------------------------
 
+def gradient(size: tuple[int, int], start, end) -> Image.Image:
+    """An RGB image fading diagonally from `start` (top-left) to `end` (bottom-right); one colour when they match."""
+    width, height = max(1, size[0]), max(1, size[1])
+    a, b = _rgb(start, WHITE), _rgb(end, WHITE)
+    if a == b:
+        return Image.new("RGB", (width, height), a)
+    ramp = Image.linear_gradient("L")  # 256 x 256, black at the top to white at the bottom
+    down = ramp.resize((width, height), Image.BILINEAR)
+    across = ramp.rotate(90, expand=True).resize((width, height), Image.BILINEAR)  # black on the left
+    mask = Image.blend(down, across, 0.5)
+    return Image.composite(Image.new("RGB", (width, height), b), Image.new("RGB", (width, height), a), mask)
+
+
 def shape_mask(image_size: tuple[int, int], layer: dict) -> tuple[Image.Image, tuple[int, int]] | None:
     """The shape's mask, only as large as the part of the image it covers, and where that part starts. A side that
     touches the image's edge runs past it, so no rounded corner shows there."""
@@ -332,6 +412,8 @@ def shape_mask(image_size: tuple[int, int], layer: dict) -> tuple[Image.Image, t
     if right <= left or bottom <= top:
         return None
     w, h = right - left, bottom - top
+    if layer.get("point") == "right":
+        return _pointed_mask(x0 - left, y0 - top, x1 - left, y1 - top, (w, h), radius, corners), (left, top)
     if radius < 1 or not corners:
         mask = Image.new("L", (w, h), 0)
         ImageDraw.Draw(mask).rectangle([x0 - left, y0 - top, x1 - left - 1, y1 - top - 1], fill=255)
@@ -347,12 +429,44 @@ def shape_mask(image_size: tuple[int, int], layer: dict) -> tuple[Image.Image, t
     return mask.resize((w, h), Image.LANCZOS), (left, top)
 
 
+def _pointed_mask(x0: float, y0: float, x1: float, y1: float, size: tuple[int, int], radius: float,
+                  corners: set[str]) -> Image.Image:
+    """A shape whose right side comes to a point halfway down (only its left corners can be rounded)."""
+    ss = cp._SUPERSAMPLE
+    depth = min((y1 - y0) * POINT_DEPTH, (x1 - x0) / 2)
+    mask = Image.new("L", (size[0] * ss, size[1] * ss), 0)
+    draw = ImageDraw.Draw(mask)
+    body = [x0 * ss, y0 * ss, (x1 - depth) * ss, y1 * ss]
+    left = tuple(key in corners and key in ("tl", "bl") for key in cp._CORNER_KEYS)
+    if radius >= 1 and any(left):
+        draw.rounded_rectangle(body, radius=radius * ss, fill=255, corners=left)
+    else:
+        draw.rectangle(body, fill=255)
+    draw.polygon([((x1 - depth) * ss - 1, y0 * ss), (x1 * ss, (y0 + y1) / 2 * ss), ((x1 - depth) * ss - 1, y1 * ss)],
+                 fill=255)
+    return mask.resize(size, Image.LANCZOS)
+
+
 def render_shape(image: Image.Image, layer: dict) -> None:
-    """Draws a "shape" layer (a panel, band, button or bar in one colour) in place."""
+    """Draws a "shape" layer (a panel, band, button or bar in one colour, or in a fade to `color_to`) in place."""
     if layer.get("width", 0) <= 0 or layer.get("height", 0) <= 0:
         return
     got = shape_mask(image.size, layer)
     if got is None:
         return
     mask, xy = got
-    image.paste(Image.new("RGBA", mask.size, (*_rgb(layer.get("color"), INDIGO), 255)), xy, mask)
+    color_to = _colour(layer.get("color_to"))
+    if color_to:
+        fill = gradient(mask.size, _colour(layer.get("color")) or INDIGO, color_to).convert("RGBA")
+    else:
+        fill = Image.new("RGBA", mask.size, (*_rgb(layer.get("color"), INDIGO), 255))
+    image.paste(fill, xy, mask)
+    outline = _colour(layer.get("outline"))
+    if outline:
+        width = max(1, round(OUTLINE_WIDTH * min(image.size)))
+        # Padded first: the mask is cropped to the shape, and the filter sees no outside at a cropped edge.
+        padded = ImageOps.expand(mask, border=width + 1, fill=0)
+        inner = padded.filter(ImageFilter.MinFilter(2 * width + 1)).crop(
+            (width + 1, width + 1, width + 1 + mask.width, width + 1 + mask.height))
+        ring = ImageChops.subtract(mask, inner)
+        image.paste(Image.new("RGBA", mask.size, (*_rgb(outline, DIVIDER), 255)), xy, ring)

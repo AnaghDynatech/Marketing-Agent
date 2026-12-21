@@ -25,7 +25,7 @@ from research_agent.config import AzureOpenAIConfig
 
 from . import citations as cites
 from . import validation
-from .llm_client import SourcePage, read_post_sources
+from .llm_client import HOOK_MAX_WORDS, SourcePage, names_other_platform, read_post_sources, wording_problems
 
 logger = logging.getLogger(__name__)
 
@@ -53,13 +53,21 @@ name that is not in the source material above, do not invent it - apply everythi
 for and simply leave out that specific unsupported detail.
 - Add no fact, statistic, date, product name or feature that is not already in the source material.
 - `citations` names where each sentence of your new caption is taken from (see CITATIONS below).
-- Write as a direct social post, not a description of a document. No emojis.
-- Write 3 to 4 short paragraphs, separated by a blank line, each at most {max_paragraph_sentences} \
-sentences (1 to 2 is best), unless the change request explicitly asks for a different structure.
+- Write as a direct social post, not a description of a document. No emojis. US English (optimize, \
+prioritize), plain and simple, for business and IT leaders. Words we avoid: "game-changing", "revolutionize", \
+"unlock unprecedented potential", "the future is here", "cutting-edge", "redefine what's possible", \
+"transformative journey".
+- Never name another company's customer (or their results or figures), a person or a competitor.
+- Unless the change request explicitly asks for a different structure: the first line is a short, catchy hook of \
+at most {hook_words} words; then 2 to 3 short paragraphs on what is new and why it matters for the reader's \
+business; then a close with a simple question or a soft call to action (such as "Talk to our experts." or \
+"Connect with us to get started."). Short paragraphs separated by a blank line, each at most {max_paragraph_sentences} sentences (1 to 2 is best). No bullet points.
 - The opening sentence should end within the first {fold_chars} characters where possible.
-- Do not include hashtags or a URL inside the caption text - return hashtags separately.
+- Do not include hashtags, the source blog link or any other URL or email address inside the caption text - return \
+hashtags separately.
 - hashtags: keep the current hashtags unless the change request specifically asks to change them - \
-every word in any hashtag must come from the topic's own name, caption or short_brief.
+every word in any hashtag must come from the topic's own name, caption or short_brief, and no hashtag names \
+another platform or a competitor.
 - image_text: at most {max_image_text_words} words, a bold headline plus a short supporting line - \
 keep it unless the change request asks to change it.
 - post_description: one internal sentence (not shown to the audience) summarizing what changed.
@@ -150,10 +158,9 @@ class EditLLM:
     ) -> dict:
         """`sources`: the topic's sources, as for ContentLLM.generate_versions. The result has the new caption's
         `citations` and the numbered `citation_sources` they point to (both None when the topic has no source)."""
-        # The current caption may already have the source link appended as
-        # its own trailing line (Content Agent always does this). Strip it
-        # before the model ever sees it - the link is code-appended, never
-        # written or re-handled by the model, same rule as Content Agent.
+        # A caption written before 21 Dec 2026 may end with the source link the Content Agent used to append. Strip it
+        # before the model sees it; the new caption carries no link (Marketing's guidelines: it can go in the first
+        # comment).
         link = source_link.strip() if source_link else ""
         link_suffix = f"\n\n{link}"
         if link and current_caption.endswith(link_suffix):
@@ -171,6 +178,7 @@ class EditLLM:
             current_image_text=current_image_text,
             change_request=change_request.strip(),
             max_paragraph_sentences=validation.MAX_PARAGRAPH_SENTENCES,
+            hook_words=HOOK_MAX_WORDS,
             fold_chars=validation.FOLD_DESKTOP_CHARS,
             max_image_text_words=validation.MAX_IMAGE_TEXT_WORDS,
         )
@@ -209,20 +217,18 @@ class EditLLM:
         ):
             raise EditLLMError("model returned an incomplete edited version")
 
-        normalized_hashtags = validation.normalize_hashtags(hashtags_raw)
+        normalized_hashtags = [t for t in validation.normalize_hashtags(hashtags_raw) if not names_other_platform(t)]
         topic_text_for_hashtags = f"{topic_name} {caption} {short_brief}"
         relevant_hashtags, _dropped = validation.filter_relevant_hashtags(
             normalized_hashtags, topic_text_for_hashtags
         )
 
-        validation_warnings = validation.check_single_caption(new_caption)
-        max_body_chars = validation.MAX_CAPTION_CHARS - (len(link) + 2 if link else 0)
-        body = validation.trim_chars(new_caption, max_body_chars)
-        final_caption = f"{body}\n\n{link}" if link else body
+        validation_warnings = validation.check_single_caption(new_caption) + wording_problems(new_caption, "caption")
+        body = validation.trim_chars(new_caption, validation.MAX_CAPTION_CHARS)
         checked = cites.check(raw_citations, cites.caption_lines(new_caption), numbered, "the edited version")
 
         return {
-            "caption": final_caption,
+            "caption": body,
             "hashtags": relevant_hashtags or current_hashtags,
             "image_text": validation.trim_words(image_text, validation.MAX_IMAGE_TEXT_WORDS),
             "post_description": post_description,

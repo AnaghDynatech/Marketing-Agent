@@ -20,21 +20,39 @@ const LAYOUT_LABELS: Record<string, string> = {
   event_or_webinar: "Event / webinar",
 };
 
-function graphicText(g: api.Graphic): string[] {
-  const lines: string[] = [];
-  if (g.headline) lines.push(g.headline);
-  if (g.subheadline) lines.push(g.subheadline);
-  for (const b of g.boxes ?? []) lines.push(b.detail ? `${b.title}: ${b.detail}` : b.title);
-  if (g.bottom_line) lines.push(g.bottom_line);
-  (g.slides ?? []).forEach((s, i) => lines.push(`${i + 1}. ${s.title} - ${s.body}`));
-  for (const sec of g.sections ?? []) {
-    lines.push(sec.title);
-    if (sec.body) lines.push(sec.body);
-    for (const bullet of sec.bullets ?? []) lines.push(`- ${bullet}`);
-  }
-  for (const d of g.details ?? []) lines.push(d);
-  if (g.cta_line) lines.push(g.cta_line);
-  if (g.contact) lines.push(g.contact);
+type GraphicLine = { label: string; text: string };
+
+// Every line of the text on the image with where it goes (Marketing's guidelines: "label every line, so the designer
+// doesn't have to guess"). A one-pager uses the guidelines' names: Title, Subtitle, Introduction, Section 1 items
+// (each with an icon), Section 2 items (each with a bold label) and Footer.
+function graphicLines(g: api.Graphic, layout: string | null): GraphicLine[] {
+  const onePager = layout === "one_pager";
+  const lines: GraphicLine[] = [];
+  const add = (label: string, text: string | undefined) => {
+    if (text && text.trim()) lines.push({ label, text: text.trim() });
+  };
+  add(onePager ? "Title" : "Headline", g.headline);
+  add(onePager ? "Subtitle" : "Subheadline", g.subheadline);
+  add("Introduction", g.intro);
+  (g.boxes ?? []).forEach((b, i) => add(`Box ${i + 1}`, b.detail ? `${b.title}: ${b.detail}` : b.title));
+  add("Bottom line", g.bottom_line);
+  (g.slides ?? []).forEach((s, i) => {
+    add(`Slide ${i + 1} title`, s.title);
+    add(`Slide ${i + 1} body`, s.body);
+  });
+  const shownAs = onePager && g.intro ? [" (icon)", " (bold label)"] : [];
+  (g.sections ?? []).forEach((sec, i) => {
+    add(`Section ${i + 1} heading`, sec.title);
+    add(`Section ${i + 1} text`, sec.body);
+    (sec.bullets ?? []).forEach((item, j) => {
+      // Section 1's icon: the Content agent's pick, when it made one (the image picks one from the words otherwise).
+      const icon = i === 0 && shownAs.length ? sec.icons?.[j] : undefined;
+      add(`Section ${i + 1}, item ${j + 1}${icon ? ` (icon: ${icon})` : (shownAs[i] ?? "")}`, item);
+    });
+  });
+  (g.details ?? []).forEach((d, i) => add(`Detail ${i + 1}`, d));
+  add(onePager ? "Footer" : "Call to action", g.cta_line);
+  add(onePager ? "Footer website" : "Contact line", g.contact);
   return lines;
 }
 
@@ -49,7 +67,7 @@ function ImageContent({
   graphic: api.Graphic;
   visualDirection: api.VisualDirection;
 }) {
-  const lines = graphicText(graphic);
+  const lines = graphicLines(graphic, layout);
   const hasVisualDirection =
     visualDirection && (visualDirection.primary_visual || visualDirection.eye_catcher_needed || visualDirection.avoid?.length);
   if (!layout && lines.length === 0 && !hasVisualDirection) return null;
@@ -61,7 +79,9 @@ function ImageContent({
           <h4>Text on the image</h4>
           <ul>
             {lines.map((line, i) => (
-              <li key={i}>{line}</li>
+              <li key={i}>
+                <strong>{line.label}:</strong> {line.text}
+              </li>
             ))}
           </ul>
         </div>

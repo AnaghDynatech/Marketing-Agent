@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Button, Modal, TagsInput, Textarea, Tooltip } from "@mantine/core";
 import { IconBrush, IconDeviceFloppy, IconExternalLink, IconPlus } from "@tabler/icons-react";
 import * as api from "../api";
+import { storeCanvasLayers } from "../lib/canvasLayers";
 
 interface Props {
   opened: boolean;
@@ -16,7 +17,8 @@ interface Props {
   onSaveInPlace: (hashtags: string[]) => void;
 }
 
-// The caption without its trailing source-link line: the backend re-appends the link.
+// The caption without the trailing source-link line that captions written before 21 Dec 2026 have. New captions carry
+// no link (Marketing's guidelines: it can go in the post's first comment), so an edit drops it.
 function captionBody(caption: string): string {
   const lines = caption.split("\n");
   const last = [...lines].reverse().find((l) => l.trim() !== "");
@@ -88,7 +90,9 @@ export default function EditVersionModal({
 
     if (version.background_image_link && version.image_layers && version.image_layers.length > 0) {
       params.set("backgroundImageLink", version.background_image_link);
-      params.set("layers", JSON.stringify(version.image_layers));
+      const key = storeCanvasLayers(postId, version.version_number, version.image_layers);
+      if (key) params.set("layersKey", key);
+      else params.set("layers", JSON.stringify(version.image_layers));
     }
 
     const win = window.open(

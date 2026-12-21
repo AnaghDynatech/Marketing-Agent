@@ -32,10 +32,10 @@ TOPIC = dict(
     industry="IT", platform="LinkedIn", topic_name="Phishing detection agent for Power Pages",
     caption="Power Pages adds a security agent that scans public sites for phishing.",
     short_brief="A built-in security agent finds phishing pages on public Power Pages sites and acts on them.",
-    source_link=URL1, tone_rules=None, voice_guide=None, version_count=1, layout="headline_boxes",
+    tone_rules=None, voice_guide=None, version_count=1, layout="headline_boxes",
 )
 
-S1 = "What if your public site could spot a fake login page before your customers do?"
+S1 = "What if your site spotted fake login pages before customers did?"
 S2 = "Power Pages now scans public sites around the clock for pages that imitate a login."
 S3 = "When it finds one, it acts at once instead of waiting for an outside report."
 S4 = "Admins see every detection in one admin center and can restore a site with a single click."
@@ -119,20 +119,22 @@ def test_caption_lines_split_paragraphs_and_sentences_and_drop_the_link():
 
 
 def test_graphic_lines_cover_every_line_in_reading_order_without_the_contact_line():
-    g = {"headline": "Cover title here", "subheadline": "A cover line.",
+    g = {"headline": "Cover title here", "subheadline": "A cover line.", "intro": "It starts here. Then it helps.",
          "slides": [{"title": "First point", "body": "It does one thing. It does another."}],
          "sections": [{"title": "Who it is for", "body": "Admins.", "bullets": ["Makers", "Owners"]}],
          "details": ["Date: TBC"], "cta_line": "Let's talk about your portal.", "contact": "sales@example.com"}
     assert cites.graphic_lines(g) == [
         ("graphic", "Headline", "Cover title here"),
         ("graphic", "Subheadline", "A cover line."),
+        ("graphic", "Introduction", "It starts here."),
+        ("graphic", "Introduction", "Then it helps."),
         ("graphic", "Slide 1 title", "First point"),
         ("graphic", "Slide 1", "It does one thing."),
         ("graphic", "Slide 1", "It does another."),
         ("graphic", "Section 1 title", "Who it is for"),
         ("graphic", "Section 1", "Admins."),
-        ("graphic", "Section 1 bullet", "Makers"),
-        ("graphic", "Section 1 bullet", "Owners"),
+        ("graphic", "Section 1 item 1", "Makers"),
+        ("graphic", "Section 1 item 2", "Owners"),
         ("graphic", "Detail", "Date: TBC"),
         ("graphic", "Call to action", "Let's talk about your portal."),
     ]
@@ -231,7 +233,7 @@ def test_generate_versions_returns_citations_and_the_numbered_sources_in_one_cal
     assert by_text["One-click restore"] == {"part": "graphic", "label": "Box 3", "text": "One-click restore",
                                             "status": "sourced",
                                             "support": [{"source": 2, "quote": "restore a site with one click"}]}
-    assert v["caption"].endswith(f"\n\n{URL1}")
+    assert v["caption"] == CAPTION  # no source link in the caption (Marketing's guidelines, 21 Dec 2026)
     assert "triggers immediate protective actions" in v["facts_used"]
     assert (v["grounding_warning"], v["unsupported_snippets"], v["source_status"]) == (False, [], "used")
 
@@ -323,6 +325,6 @@ def test_the_edit_agent_cites_the_caption_it_writes():
                          sources=SOURCES, source_fetcher=_pages)
     assert "[2] Tech Community" in fake.calls[0]["instructions"]
     assert [(c["text"], c["status"]) for c in out["citations"]] == [(S2, "sourced"), (S4, "sourced"), (S5, "own_words")]
-    assert out["caption"] == f"{edited}\n\n{URL1}"
+    assert out["caption"] == edited  # the old caption's link is taken off and not put back
     assert out["facts_used"] == ["continuously scans public Power Pages sites", "restore a site with one click"]
     assert out["grounding_warning"] is False and len(out["citation_sources"]) == 2

@@ -220,13 +220,16 @@ be added later by inserting rows into the `sources`/`industries` tables.
      saved video's Preview, Generate caption asks
      `POST /videos/saved/{id}/caption`: the Content Agent's model writes a
      caption from the stored transcript (title and YouTube description when
-     there is none) in the Marketing team's pattern for product videos: a
-     hook of short fragments and a question; what the product is, what it is
-     built on and the outcome; what you can do with it; how it runs; then
-     "🎥 Watch the video …, and book a technical demo:" and the sales email
-     (`CONTACT_EMAIL`) on its own line. Never the video's length, never who
-     shares it, never DynaTech's name unless the video is DynaTech's. The
-     rules are checked in code with one retry. The caption is kept in `audit_log` (action
+     there is none) as Marketing's guidelines describe the Saturday video
+     caption (`Guidelines/DynaTech LinkedIn Content Guidelines.docx`, 21 Dec
+     2026): a short hook line of at most 12 words; one or two sentences on
+     what the video shows and why it matters; then exactly "🎥 Watch the video
+     to see it in action." and 3 or 4 broad hashtags. Simple words ("AI",
+     "Copilot" rather than technical terms). Never the names of people in the
+     video, their company or customers, the video's length, phrases about who
+     shares it ("watch the clip above"), or DynaTech's name unless the video
+     is DynaTech's; no email or link. The rules are checked in code with one
+     retry; the last line is put right in code. The caption is kept in `audit_log` (action
      `video_caption_written`, entity = the kept video), so asking again
      costs nothing; `?rewrite=true` (Write again) writes a new one.
      **Approval before posting** (`app/video_reviews.py`,
@@ -409,6 +412,63 @@ python -m uvicorn app.main:app --reload --port 8000
   `post_versions` row set, and returns the versions. Best-effort per topic -
   one failing topic_id doesn't stop the others; each result item has its own
   `ok`/`error`.
+  - **Marketing's guidelines (since 21 Dec 2026, `Guidelines/DynaTech LinkedIn
+    Content Guidelines.docx`)**: a one-pager is a Title, a Subtitle, an
+    Introduction (`graphic.intro`, 2 to 3 sentences), Section 1 (5 or 6 items
+    shown with an icon) and Section 2 (5 or 6 items shown with a bold label),
+    each item "Title: one line", and a Footer (`cta_line`, plus
+    `dynatechconsultancy.com` added in code). The caption: a hook of about
+    12 words at most, 2 to 3 short paragraphs (what is new, why it matters),
+    a close with a simple question or a soft call to action, no bullets, no
+    source link (it can go in the post's first comment), 3 to 5 broad
+    hashtags (a tag naming another platform or a competitor is dropped).
+    General rules checked in code: the words we avoid and US English
+    spelling; the prompt also keeps customer and people's names out and asks
+    for the preview or release status when the main source gives one. The
+    post page labels every line of the image text with where it goes.
+  - **Marketing's review of the improved one-pagers (21 Dec 2026)**, each
+    point also checked in code and sent back once like the other rules:
+    Section 1 is either today's challenges (never a benefit or advice; a
+    challenges heading with an item like "No warehouse rebuilds" or "Keep
+    ... in Git" is sent back) or the key capabilities, and Section 2 holds
+    outcomes only (never a preview status, a limit, future plans or a step); 5 or 6
+    items a section, 4 only when `missing_info` says "Source gives only N
+    distinct points."; plain words for business readers (a short list of
+    developer terms such as CLI, azd, notebooks, Spark, Delta tables or
+    credential vending is sent back unless the product's or topic's name
+    uses it); no other company's platform (`scope_judge.scope.OTHER_PLATFORMS`:
+    AWS, Google, BigQuery, Salesforce, SAP, Snowflake, ... - "Azure
+    Databricks" is Microsoft's) in the caption, the image text, the picture
+    brief, `product_name`, edited captions or video captions, and the
+    Research agent leaves out a topic whose main subject is another
+    platform; the hook follows an angle and never reads like a label (no
+    brackets or release status, not the Title again); and each version gets
+    its own hook angle, caption close and footer style, turning with the
+    topic's id (one research run's topics have consecutive ids, so their posts
+    spread evenly), so "Let's talk" is one close in five and never in both the
+    caption and the footer, or in two versions of a post. Also sent back: a
+    Section 2 item whose title is a step ("Test and approve") rather than an
+    outcome ("No blind rollouts"), a line copied from the prompt's examples
+    or a hook that keeps an example's sentence with a few words swapped ("The
+    most costly outage is the one you didn't predict."), advice or "pain
+    point" talk under a challenges heading, and a close or footer that is only
+    "Connect with us to get started." or another fixed ending.
+  - **The one-pager image (since 21 Dec 2026, `visual_agent/one_pager.py`)**:
+    a version in this structure gets a full 1080 x 1350 page instead of the
+    post design: the logo lockup, the Title (the product it names in Curious
+    Blue) and the Subtitle beside the hero picture, the Introduction on a
+    gradient card, Section 1 as a grid of icon items, Section 2 as two columns
+    of check-marked items, and a "Next Step" footer with the call to action and
+    the website. The Content agent picks each Section 1 item's icon from a
+    fixed list (`graphic.sections[0].icons`, Tabler's outline icons in
+    `assets/icons/`, copied by `python -m scripts.update_icons`); an item with
+    no pick gets one from its words. Each image gets a colour theme (blue,
+    violet or indigo) the post's other images don't use. The text is as large
+    as the page allows (120% down to 72%, body text never under 14 px), the
+    spare room is spread evenly, and items are left out (never below 3 a
+    section, logged) only when nothing else fits. Every part is a layer the
+    canvas window can move, resize or delete. One-pagers made before 21 Dec
+    (four sections, no introduction) keep the post design.
   - **Citations (since 15 Dec 2026, `content_agent/citations.py`)**: the agent
     reads every article the topic is built from (up to 5, main one first, all
     at once), numbered as on the Topics page (a video's transcript is its

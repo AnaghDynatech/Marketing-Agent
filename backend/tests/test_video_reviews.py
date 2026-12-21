@@ -43,13 +43,10 @@ from video_agent import transcripts
 
 URL = "https://www.youtube.com/watch?v=AAAAAAAAAAA"
 CAPTION = "Supplier confirmations in one workspace.\n\n#Dynamics365 #SupplyChain #Procurement"
-WRITTEN = ("Late confirmations, scattered emails, buyers chasing suppliers. Which orders are at risk?\n\n"
-           "Supplier engagement in Dynamics 365 Supply Chain Management puts purchase orders and supplier "
-           "confirmations in one workspace, so buyers see what is late before it stalls purchasing.\n\n"
-           "Send purchase orders to suppliers, track their confirmations in one place, and act early on the late "
-           "ones.\n\n"
-           "\N{MOVIE CAMERA} Watch the video to see it in action, and book a technical demo:\n"
-           "sales@dynatechconsultancy.com")
+WRITTEN = ("Late supplier confirmations should never decide which orders ship on time.\n\n"
+           "See how supplier engagement in Dynamics 365 Supply Chain Management puts purchase orders and "
+           "confirmations in one workspace, so buyers spot late ones early and act.\n\n"
+           "\N{MOVIE CAMERA} Watch the video to see it in action.")
 
 JOY, MIRA, DEV, ADA, SAM = 7, 8, 9, 10, 11  # user (saved the video), marketing_head, director, admin, user
 ROLES = {JOY: "user", MIRA: "marketing_head", DEV: "director", ADA: "admin", SAM: "user"}
@@ -370,7 +367,7 @@ def test_generate_caption_then_send_it_and_it_is_locked_while_in_review(api, db,
     assert written.status_code == 200 and written.json()["fresh"] is True
     shown = api(JOY).get("/videos/saved/30/review").json()
     assert shown["caption"]["source"] == "ai" and shown["caption"]["from"] == "transcript"
-    assert shown["caption"]["text"].startswith("Late confirmations, scattered emails")
+    assert shown["caption"]["text"].startswith("Late supplier confirmations should never")
     assert "send it for approval" in shown["caption"]["note"]
 
     _send(api, caption="My edited caption #Dynamics365")

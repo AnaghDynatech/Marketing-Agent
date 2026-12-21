@@ -264,12 +264,19 @@ export interface GraphicSlide {
 export interface GraphicSection {
   title: string;
   body: string;
+  /** A one-pager's items, each "Title: one line". */
   bullets: string[];
+  /** Section 1 of a one-pager: each item's icon (a Tabler icon name, "" for none), in item order. */
+  icons?: string[];
 }
 
 export interface Graphic {
+  /** A one-pager's Title. */
   headline?: string;
+  /** A one-pager's Subtitle. */
   subheadline?: string;
+  /** A one-pager's Introduction (Marketing's guidelines, 21 Dec 2026); older versions have none. */
+  intro?: string;
   boxes?: GraphicBox[];
   bottom_line?: string;
   slides?: GraphicSlide[];
@@ -366,7 +373,7 @@ export interface VersionSentBack {
 
 export interface ImageLayer {
   id: string;
-  type: "text" | "logo" | "asset" | "panel" | "shape";
+  type: "text" | "logo" | "asset" | "panel" | "shape" | "icon";
   x: number;
   y: number;
   width: number;
@@ -375,8 +382,9 @@ export interface ImageLayer {
   asset_link?: string | null;
   /** "panel" and "shape": which corners are rounded ("tl", "tr", "br", "bl"). */
   corners?: string[] | null;
-  /** A styled text layer's style (server: visual_agent/styled_text.py). "intro", "heading", "bullets", "body" and
-   * "cta" are only on images made on 18 Dec 2026 with the full one-pager page. */
+  /** A styled text layer's style (server: visual_agent/styled_text.py). "lead_in" to "website" are the one-pager
+   * page's (21 Dec 2026); "intro", "heading", "bullets", "body" and "cta" are only on images made on 18 Dec 2026
+   * with the full one-pager page. */
   style?:
     | "title"
     | "sub"
@@ -384,6 +392,14 @@ export interface ImageLayer {
     | "button"
     | "note"
     | "label"
+    | "lead_in"
+    | "pill"
+    | "item"
+    | "section"
+    | "benefit"
+    | "step"
+    | "footer"
+    | "website"
     | "intro"
     | "heading"
     | "bullets"
@@ -404,6 +420,18 @@ export interface ImageLayer {
   design?: string | null;
   /** On a glass panel: false draws it without its drop shadow (the text panel beside a post's picture). */
   shadow?: boolean | null;
+  /** A text's phrases drawn in its accent colour (the product a one-pager's Title names) - set by the server. */
+  highlight?: string[] | null;
+  /** A shape's second colour: it fades diagonally from `color` (top left) to this (bottom right). */
+  color_to?: string | null;
+  /** A shape's thin outline along its inside edge, such as "#D1E2F1". */
+  outline?: string | null;
+  /** "right": the shape's right side comes to a point (the one-pager's "Next Step" block). */
+  point?: "right" | null;
+  /** An icon layer's icon (a Tabler icon name, shown in the Layers list). */
+  icon?: string | null;
+  /** An icon layer's SVG paths on a 24 x 24 grid, drawn as 2-unit lines with round ends. */
+  paths?: string[] | null;
 }
 
 export interface ContentConfig {

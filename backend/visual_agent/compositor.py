@@ -770,6 +770,10 @@ def render_layers(background_png_bytes: bytes, layers: list[dict], resolve_asset
             from .styled_text import render_shape
 
             render_shape(image, layer)
+        elif layer_type == "icon":
+            from .icons import render_icon
+
+            render_icon(image, layer)
         elif layer_type in ("logo", "asset"):
             asset_link = layer.get("asset_link")
             if not asset_link:

@@ -9,6 +9,8 @@ version that made one topic per article and is the only version now:
 2. Marketing rules: every topic belongs to one of Dynatech's product pillars; hardware, Microsoft 365 / Office
    consumer apps, Marketplace / procurement / partner programs and corporate news are not topics; borderline
    (mixed-fit) topics are flagged for review. The pillars, products and exclusions live in scope_judge/scope.py.
+   A topic whose main subject is another company's platform (its name names one, such as "Mirroring for Google
+   BigQuery") is not made either: Marketing keeps competitor names out of posts (their review, 21 Dec 2026).
 3. Scores may repeat: nothing is dropped because two topics have the same score; the top N by score are kept.
 4. Scope judge: after the topics are written, an LLM judge (scope_judge/judge.py) checks every topic against the
    scope again and drops the ones outside it. A few spare topics are asked for so the dropped ones can be replaced.
@@ -30,7 +32,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from scope_judge import judge as scope_judge
-from scope_judge.scope import EXCLUSIONS, NOT_SOLD, PILLARS, excluded_area, pillars_text
+from scope_judge.scope import EXCLUSIONS, NOT_SOLD, PILLARS, excluded_area, other_platforms_in, pillars_text
 
 from . import citations as cites
 from . import llm_client as base
@@ -73,6 +75,10 @@ def _marketing_rules_text() -> str:
         "- Do not make topics about products outside these pillars.\n"
         f"- {NOT_SOLD}\n"
         f"- Never make a topic about: {never}.\n"
+        "- Never make a topic whose main subject is another company's platform or product (for example mirroring "
+        "for Google BigQuery or Snowflake, or a connector for Salesforce): Marketing keeps competitor names out of "
+        "posts. A Microsoft announcement that only mentions other platforms in passing is fine; name the topic after "
+        "the Microsoft product.\n"
         "- A mixed-fit topic (for example Copilot together with Microsoft 365) may be included, but set "
         "borderline=true with a short borderline_reason. Otherwise set borderline=false and borderline_reason=null."
     )
@@ -221,7 +227,8 @@ def check_topics(raw: list[Any], candidates: list[Candidate],
                  history_ids: frozenset[str] | set[str] = frozenset()) -> tuple[list[dict], list[str]]:
     """(usable topics, every broken rule). A topic with a structural problem (unknown or reused item,
     main item not in its list, not 1-5 items, unknown pillar, a repeat_of that is not a <history> id
-    (`history_ids`), excluded area in its title or brief, empty text) is not usable. Text that is too long is still
+    (`history_ids`), excluded area in its title or brief, another company's platform in its name, empty text) is
+    not usable. Text that is too long is still
     usable (it is trimmed), but is reported for the retry; so are broken citations (citations.py), listed last."""
     problems: list[str] = []
     citation_problems: list[str] = []
@@ -269,6 +276,10 @@ def check_topics(raw: list[Any], candidates: list[Candidate],
         hit = excluded_area(name, brief)
         if hit:
             errors.append(f"'{label}': '{hit[1]}' is an excluded area ({hit[0]})")
+        others = other_platforms_in(name)
+        if others:
+            errors.append(f"'{label}': its main subject is another company's platform ({', '.join(others)}); "
+                          "Marketing keeps competitor names out of posts, so leave this topic out")
         if not (name and caption and brief):
             errors.append(f"'{label}': topic_name, caption and short_brief must not be empty")
         if errors:

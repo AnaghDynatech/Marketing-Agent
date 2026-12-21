@@ -126,12 +126,23 @@ def test_a_topic_from_several_sources_is_accepted_with_its_main_item_first():
     (topic([], 80), "1 to 5 items"),
     (topic([0], 80, pillar="Gaming"), "pillar must be one of"),
     (topic([0], 80, name="GPU clusters for Fabric"), "'GPU' is an excluded area"),
+    (topic([0], 80, name="Mirroring for Google BigQuery in Fabric"), "another company's platform (Google, BigQuery)"),
     (topic([0], 80, name=" "), "must not be empty"),
 ])
 def test_a_broken_topic_is_rejected_and_the_rest_kept(bad, message):
     kept, problems = improved.check_topics([bad, topic([3], 70, pillar="AI")], CANDS)
     assert any(message in p for p in problems)
     assert [k["item_ids"] for k in kept] == [[3]]
+
+
+def test_a_topic_about_a_microsoft_product_that_mentions_others_in_passing_is_kept():
+    """Marketing's review (21 Dec 2026): competitor names stay out of posts. A topic whose main subject is another
+    platform is left out; one named after the Microsoft product is kept, whatever its items mention."""
+    named = [topic([0], 80, name="Catalog Federation in OneLake"), topic([1], 75, name="Azure Databricks in Fabric")]
+    kept, problems = improved.check_topics(named, CANDS)
+    assert problems == [] and [k["topic_name"] for k in kept] == ["Catalog Federation in OneLake",
+                                                                    "Azure Databricks in Fabric"]
+    assert "main subject is another company's platform or product" in improved._marketing_rules_text()
 
 
 def test_an_item_claimed_by_two_topics_stays_with_the_higher_score():

@@ -96,6 +96,31 @@ def excluded_area(*texts: str | None) -> tuple[str, str] | None:
     return None
 
 
+# Other companies' platforms and products. Marketing's guidelines (21 Dec 2026): "Keep out: ... competitor names and
+# logos". The Content Agent keeps them out of every caption, graphic and picture brief, and the Research Agent makes no
+# topic whose main subject is one (Marketing's review, 21 Dec 2026). Matched as whole words; the names that are also
+# ordinary words only as written (SAP, Infor, Sage, Slack, Snowflake: not "a snowflake schema").
+OTHER_PLATFORMS: tuple[str, ...] = (
+    "AWS", "Amazon", "Google", "BigQuery", "GCP", "Gemini", "Salesforce", "SAP", "Oracle", "Workday", "NetSuite",
+    "ServiceNow", "Snowflake", "Databricks", "Tableau", "Qlik", "Looker", "HubSpot", "Zoho", "Odoo", "Acumatica",
+    "Epicor", "Infor", "Sage", "Slack", "ChatGPT",
+)
+_AS_WRITTEN = frozenset({"SAP", "Infor", "Sage", "Slack", "Snowflake"})
+# Microsoft's own services named after another company's product.
+_MICROSOFT_SERVICES = re.compile(r"\bAzure\s+Databricks\b", re.IGNORECASE)
+_PLATFORM_PATTERNS = [
+    (name, re.compile(rf"(?<!\w){re.escape(name)}(?!\w)", 0 if name in _AS_WRITTEN else re.IGNORECASE))
+    for name in OTHER_PLATFORMS
+]
+
+
+def other_platforms_in(*texts: str | None) -> list[str]:
+    """The other companies' platforms the texts name, each once, in OTHER_PLATFORMS order ("Azure Databricks", a
+    Microsoft service, does not count)."""
+    text = _MICROSOFT_SERVICES.sub(" ", " \n ".join(t or "" for t in texts))
+    return [name for name, pattern in _PLATFORM_PATTERNS if pattern.search(text)]
+
+
 def pillars_text() -> str:
     """The pillars and their products, one line each, for a prompt."""
     lines = []

@@ -6,9 +6,10 @@ const LINK_LINE_RE = /^(https?:\/\/\S+)$/;
 /** Shown as the author of every preview. */
 export const COMPANY_NAME = "Dynatech Consultancy";
 
-/** The backend appends the source link as its own trailing line after the
- * caption body. Splitting it out lets the preview hide it until expanded,
- * matching how LinkedIn itself only shows the link/hashtags past the fold. */
+/** Captions written before 21 Dec 2026 end with the source link on its own
+ * line (new ones carry no link: Marketing's guidelines). Splitting it out lets
+ * the preview hide it until expanded, matching how LinkedIn itself only shows
+ * the link/hashtags past the fold. */
 export function splitCaptionAndLink(caption: string): { body: string; link: string | null } {
   const lines = caption.split("\n");
   const lastNonEmpty = [...lines].reverse().find((l) => l.trim() !== "");

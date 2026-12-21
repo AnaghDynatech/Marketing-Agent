@@ -203,8 +203,7 @@ def test_the_content_agent_writes_from_the_feed_text(downloads):
     from tests.test_content_one_pager import GOOD, TOPIC, _content
 
     llm, fake = _content([GOOD])
-    topic = {**TOPIC, "source_link": ARTICLE}
-    result = llm.generate_versions(**topic, sources=GIVEN, source_fetcher=lambda url: None)
+    result = llm.generate_versions(**TOPIC, sources=GIVEN, source_fetcher=lambda url: None)
     assert result[0]["source_status"] == "used"
     assert "Step 11 explains the setup." in fake.calls[0]["instructions"]
     assert "its page could not be read" not in fake.calls[0]["instructions"]

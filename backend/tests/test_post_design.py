@@ -81,9 +81,9 @@ def test_the_headline_is_split_where_marketings_one_pagers_split_it(headline, ex
     assert pd.split_title(headline) == expected
 
 
-def test_key_points_are_the_bullets_lead_words():
+def test_key_points_are_the_items_lead_words_how_it_helps_first():
     assert pd.key_points(ONE_PAGER) == ["Always-on scanning", "Immediate action", "Clear alerts"]
-    assert pd.key_points(ONE_PAGER, limit=5)[3:] == ["Trusted portals", "Less manual work"]
+    assert pd.key_points(ONE_PAGER, limit=6)[3:] == ["Quick recovery", "Peace of mind", "Fake login pages"]
 
 
 def test_a_short_bullet_is_a_point_as_it_is_and_a_long_one_without_lead_words_is_skipped():
@@ -221,7 +221,7 @@ def test_side_panels_stack_everything_and_keep_it_all():
              if layer["type"] in ("text", "logo")]
     assert order == ["logo", "label", "title", "sub", "points", "button", "note"]
     title, = _texts(plan, "title")
-    assert title["text"] == "Phishing Detection for Power Pages\nSafer Public Sites by Default"
+    assert title["text"].replace("\n", " ") == GRAPHIC["headline"]
     points, = _texts(plan, "points")
     assert points["text"].split("\n") == ["Always-on scanning", "Immediate action", "Clear alerts"]
     button, = _texts(plan, "button")

@@ -11,6 +11,7 @@ import LayerEditor from "../components/LayerEditor";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { EmptyPanel } from "../components/ui/EmptyPanel";
 import { PanelTabs } from "../components/canvas/CanvasChrome";
+import { readCanvasLayers } from "../lib/canvasLayers";
 
 interface PendingResult {
   imageLink: string;
@@ -38,14 +39,7 @@ export default function CanvasEditPage() {
   const platform = params.get("platform") ?? "";
   const versionNumber = params.get("version") ?? "";
   const backgroundImageLink = params.get("backgroundImageLink") ?? "";
-  const layersParam = params.get("layers") ?? "";
-
-  let initialLayers: ImageLayer[] = [];
-  try {
-    initialLayers = layersParam ? JSON.parse(layersParam) : [];
-  } catch {
-    initialLayers = [];
-  }
+  const initialLayers: ImageLayer[] = readCanvasLayers(params);
   const hasLayers = !!backgroundImageLink && initialLayers.length > 0;
 
   // Topic name for the header line (read-only lookup).

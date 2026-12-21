@@ -77,6 +77,14 @@ from content_agent.llm_client import (
 )
 from visual_agent.compositor import RASTER_EXTENSIONS, render_layers
 from visual_agent.config import load_image_prompt_config, load_visual_config
+from visual_agent.one_pager import (
+    ONE_PAGER_SIZE,
+    choose_theme,
+    compose_one_pager_background,
+    is_guidelines_one_pager,
+    one_pager_text,
+    plan_one_pager,
+)
 from visual_agent.post_design import choose_design, compose_background, plan_design, post_text
 from visual_agent.edit_agent import ImageEditAgent, ImageEditAgentError
 from visual_agent.edit_prompt_client import EditPromptError, EditPromptLLM
@@ -432,11 +440,16 @@ def _generate_image_for_post(
     visual_direction: dict | None = None,
     graphic: dict | None = None,
     used_designs: list[str] | None = None,
+    layout: str | None = None,
 ) -> tuple[str, str, list[dict], str]:
-    """One post image (visual_agent/post_design.py, 18 Dec 2026): the picture in its own frame and the text beside
-    it, so nothing ever covers the picture, in a design that changes from image to image - which side the text
-    sits on, what it sits on and the frame's shape (choose_design, which avoids `used_designs`: the post's other
-    images).
+    """One post image. A one-pager in Marketing's guidelines structure (`layout` "one_pager" and an introduction with
+    two sections, visual_agent/one_pager.py, 21 Dec 2026) gets the full 1080 x 1350 one-pager page - logo, Title and
+    Subtitle beside the hero picture, the Introduction, Section 1's icon items, Section 2, the footer - in a colour
+    theme the post's other images do not use (choose_theme), whatever size AZURE_OPENAI_IMAGE_SIZE gives; only the
+    logo is placed on it, no other asset. Every other version gets the post design (visual_agent/post_design.py, 18
+    Dec 2026): the picture in its own frame and the text beside it, so nothing ever covers the picture, in a design
+    that changes from image to image - which side the text sits on, what it sits on and the frame's shape
+    (choose_design, which avoids `used_designs`: the post's other images).
 
     The layout is planned first, so the picture is asked for in the shape of its frame (portrait beside the text,
     landscape above or below it); the image model (Visual Agent) paints only the picture, with no text, logo or
@@ -468,16 +481,28 @@ def _generate_image_for_post(
 
     direction = visual_direction or {}
     label = str(direction.get("eye_catcher_text") or "") if direction.get("eye_catcher_needed") else ""
-    text = post_text(graphic, image_text, label)
     visual_config = load_visual_config()
-    page = _image_size_from_config(visual_config.image_size)
-    design = choose_design(used_designs or (), size=page)
     logo_path = resolve_asset_path(brand_file_link) if brand_file_link else None
-    assets = [(a["file_link"], resolve_asset_path(a["file_link"])) for a in placed_assets]
-    plan = plan_design(text, design, brand_file_link=brand_file_link, logo_path=logo_path, assets=assets,
-                       size=page, font_path=font_path)
+    if layout == "one_pager" and is_guidelines_one_pager(graphic):
+        theme = choose_theme(used_designs or ())
+        plan = plan_one_pager(one_pager_text(graphic, image_text, label), theme, brand_file_link=brand_file_link,
+                              logo_path=logo_path, size=ONE_PAGER_SIZE, font_path=font_path)
+        design_key = theme.design
+
+        def compose(picture: bytes) -> bytes:
+            return compose_one_pager_background(picture, plan)
+    else:
+        page = _image_size_from_config(visual_config.image_size)
+        design = choose_design(used_designs or (), size=page)
+        assets = [(a["file_link"], resolve_asset_path(a["file_link"])) for a in placed_assets]
+        plan = plan_design(post_text(graphic, image_text, label), design, brand_file_link=brand_file_link,
+                           logo_path=logo_path, assets=assets, size=page, font_path=font_path)
+        design_key = design.key
+
+        def compose(picture: bytes) -> bytes:
+            return compose_background(picture, plan)
     if plan.left_out:
-        logger.info("Post image (%s) left out what did not fit: %s", design.key, plan.left_out)
+        logger.info("Post image (%s) left out what did not fit: %s", design_key, plan.left_out)
     wanted = "%dx%d" % plan.picture_size
     try:
         brief = ImagePromptLLM(load_image_prompt_config().azure).write_brief(
@@ -502,7 +527,7 @@ def _generate_image_for_post(
     except (ImagePromptError, VisualAgentError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    background_bytes = compose_background(picture_bytes, plan)
+    background_bytes = compose(picture_bytes)
     layers = plan.layers
     try:
         composite_bytes = render_layers(background_bytes, layers, resolve_asset_path, font_path)
@@ -566,8 +591,6 @@ def _run_content_llm(
             raise _ContentGenerationError(f"platform {platform_name!r} is not enabled yet")
 
         topic_name, topic_caption, topic_brief = topic.topic_name, topic.caption, topic.short_brief
-        topic_source_link = topic.source_link
-        topic_source_type = topic.source_type
         sources = _citable_sources(session, topic)
         industry_id = topic.industry_id
         industry_name = industry.name if industry else "unknown"
@@ -582,7 +605,6 @@ def _run_content_llm(
             topic_name=topic_name,
             caption=topic_caption,
             short_brief=topic_brief,
-            source_link=topic_source_link,
             sources=sources,
             tone_rules=tone_rules,
             # No voice-guide asset upload/reader exists yet - wire this up
@@ -590,8 +612,10 @@ def _run_content_llm(
             voice_guide=None,
             version_count=version_count,
             layout=layout,
-            source_type=topic_source_type,
             existing_versions=existing_versions,
+            # The topic's id turns the hook, close and footer styles: one research run's topics have consecutive ids,
+            # so their posts spread evenly over the styles, and Regenerate continues the same post's order.
+            rotation=topic_id,
         )
     except ContentLLMError as exc:
         raise _ContentGenerationError(f"content generation failed: {exc}") from exc
@@ -1577,7 +1601,7 @@ def delete_version(
 
 class ImageLayerSpec(BaseModel):
     id: str
-    type: str  # "text" | "logo" | "asset" | "panel" | "shape"
+    type: str  # "text" | "logo" | "asset" | "panel" | "shape" | "icon"
     x: float
     y: float
     width: float
@@ -1600,6 +1624,16 @@ class ImageLayerSpec(BaseModel):
     name: str | None = None
     design: str | None = None
     shadow: bool | None = None
+    # The one-pager page (visual_agent/one_pager.py): a text's `highlight` (phrases drawn in its accent colour, the
+    # product a Title names); a shape's `color_to` (a diagonal fade from `color`), `outline` (a thin line along its
+    # inside edge) and `point` ("right": an arrow's pointed side); an "icon" layer's `icon` (its name, for the Layers
+    # list) and `paths` (its SVG paths on a 24 x 24 grid, visual_agent/icons.py).
+    highlight: list[str] | None = None
+    color_to: str | None = None
+    outline: str | None = None
+    point: str | None = None
+    icon: str | None = None
+    paths: list[str] | None = None
 
 
 class EditVersionManualRequest(BaseModel):
@@ -1725,6 +1759,7 @@ def edit_version_manual(
             visual_direction=source_visual_direction,
             graphic=source_graphic,
             used_designs=used_designs,
+            layout=source_layout,
         )
 
     with get_session() as session:
@@ -1936,6 +1971,7 @@ def edit_version_ai(
             visual_direction=source_visual_direction,
             graphic=source_graphic,
             used_designs=used_designs,
+            layout=source_layout,
         )
 
     # The Edit agent cites the caption it wrote; the graphic is unchanged, so its lines keep the sources they had
@@ -2030,6 +2066,7 @@ def generate_image(
         version_caption = version.caption
         version_visual_direction = version.visual_direction or {}
         version_graphic = version.graphic or {}
+        version_layout = version.layout
         # The post's designs, this version's own included: a new image of it looks different.
         used_designs = _designs_in_use(session, post_id)
         version_id = version.id
@@ -2058,6 +2095,7 @@ def generate_image(
             visual_direction=version_visual_direction,
             graphic=version_graphic,
             used_designs=used_designs,
+            layout=version_layout,
         )
     except HTTPException:
         with get_session() as session:
