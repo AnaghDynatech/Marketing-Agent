@@ -23,7 +23,7 @@
 }
 .ui-chip[data-tone='rank'] {
   background-color: color-mix(in srgb, var(--action-primary) 12%, var(--surface-raised));
-  color: var(--action-primary-strong);
+  color: var(--text-accent);
 }
 [data-mantine-color-scheme='dark'] .ui-chip[data-tone='rank'] {
   background-color: color-mix(in srgb, var(--action-primary) 22%, var(--surface-raised));

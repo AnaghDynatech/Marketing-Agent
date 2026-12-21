@@ -19,7 +19,7 @@
   color: var(--text-primary);
 }
 .ui-tab[data-active] {
-  color: var(--action-primary-strong);
+  color: var(--text-accent);
 }
 .ui-tab-section svg {
   width: 18px;

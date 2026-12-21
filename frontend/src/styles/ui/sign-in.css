@@ -1,0 +1,209 @@
+/* Sign-in page: one centred card, a blue story panel beside the form. Tokens only. */
+
+.ui-signin {
+  display: grid;
+  place-items: center;
+  min-height: 100svh;
+  padding: 24px 16px;
+  background-color: var(--surface-page);
+}
+
+.ui-signin-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  overflow: hidden;
+  width: 100%;
+  max-width: 960px;
+  min-height: 540px;
+  border-radius: 24px;
+  background-color: var(--surface-raised);
+  box-shadow: var(--elevation-panel);
+  animation: ui-signin-in 0.28s ease-out;
+}
+@keyframes ui-signin-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* ---- Story panel ---- */
+.ui-signin-story {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  overflow: hidden;
+  padding: 36px 40px 40px;
+  background: linear-gradient(
+    160deg,
+    var(--action-primary) 0%,
+    var(--action-primary-strong) 45%,
+    var(--surface-brand) 100%
+  );
+  color: var(--text-on-accent);
+}
+/* The only decoration: two soft translucent discs behind the text. */
+.ui-signin-disc {
+  position: absolute;
+  z-index: -1;
+  border-radius: 50%;
+  background-color: var(--on-dark-faint);
+}
+.ui-signin-disc[data-disc='a'] {
+  right: -120px;
+  bottom: -140px;
+  width: 340px;
+  height: 340px;
+}
+.ui-signin-disc[data-disc='b'] {
+  top: -70px;
+  right: 60px;
+  width: 160px;
+  height: 160px;
+  background-color: var(--on-dark-subtle);
+  opacity: 0.6;
+}
+
+.ui-signin-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ui-signin-brand-name {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+.ui-signin-glass {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background-color: var(--on-accent-glass);
+  color: var(--text-on-accent);
+  box-shadow: inset 0 0 0 1px var(--on-dark-line);
+}
+.ui-signin-glass[data-size='lg'] {
+  width: 36px;
+  height: 36px;
+}
+
+.ui-signin-story-text {
+  margin-top: auto;
+}
+.ui-signin-eyebrow {
+  margin: 0 0 10px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--on-accent-secondary);
+}
+.ui-signin-headline {
+  margin: 0;
+  max-width: 420px;
+  font-size: clamp(32px, 4.2vw, 44px);
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.04em;
+}
+
+.ui-signin-points {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ui-signin-point {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  max-width: 400px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--on-accent-muted);
+}
+.ui-signin-point > span:last-child {
+  padding-top: 6px;
+}
+.ui-signin-point strong {
+  font-weight: 600;
+  color: var(--text-on-accent);
+}
+
+/* ---- Action panel ---- */
+.ui-signin-action {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  padding: 44px 44px 32px;
+}
+.ui-signin-title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+.ui-signin-lede {
+  margin: 6px 0 24px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text-secondary);
+}
+.ui-signin-form {
+  display: grid;
+  gap: 14px;
+}
+.ui-signin-form .ui-btn {
+  margin-top: 6px;
+}
+.ui-signin-footer {
+  margin: 28px 0 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-default);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+/* ---- One column: story on top (no points), form below ---- */
+@media (max-width: 760px) {
+  .ui-signin {
+    place-items: start center;
+    padding: 16px 12px;
+  }
+  .ui-signin-card {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+    border-radius: 20px;
+  }
+  .ui-signin-story {
+    gap: 20px;
+    padding: 24px 24px 28px;
+  }
+  .ui-signin-points {
+    display: none;
+  }
+  .ui-signin-disc[data-disc='a'] {
+    right: -140px;
+    bottom: -200px;
+  }
+  .ui-signin-action {
+    padding: 28px 24px 24px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-signin-card {
+    animation: none;
+  }
+}

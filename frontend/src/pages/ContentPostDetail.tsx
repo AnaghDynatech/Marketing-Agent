@@ -726,7 +726,7 @@ function VersionCard({
   } else if (canChoose) {
     primary = (
       <Button size="md" className="ui-version-primary" loading={choosing} onClick={onChoose}>
-        Request For Approval
+        Request approval
       </Button>
     );
   } else {
@@ -734,7 +734,7 @@ function VersionCard({
       <Tooltip label={`Version ${approvedVersion} of this post is already approved. For now a post can have one approved version.`} multiline w={260}>
         <span className="ui-version-primary">
           <Button size="md" fullWidth disabled>
-            Request For Approval
+            Request approval
           </Button>
         </span>
       </Tooltip>
@@ -846,7 +846,7 @@ function VersionCardSkeleton() {
         <VersionPreviewSkeleton />
       </div>
       <div className="ui-version-card-footer">
-        <span className="ui-sk ui-sk-button ui-version-primary">Request For Approval</span>
+        <span className="ui-sk ui-sk-button ui-version-primary">Request approval</span>
         <span className="ui-sk ui-sk-button">Edit</span>
       </div>
     </div>

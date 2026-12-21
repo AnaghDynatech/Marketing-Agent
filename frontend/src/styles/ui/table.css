@@ -118,6 +118,71 @@
   text-align: right;
   white-space: nowrap;
 }
+/* ---- Person cell: avatar, name (13/600), email line (11px secondary, ellipsis) ---- */
+.ui-person {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.ui-person-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ui-person-name {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-person-detail {
+  overflow: hidden;
+  max-width: 240px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-person-role {
+  width: 200px;
+}
+/* Loading avatar: a grey shimmer circle, not the navy fill. */
+.ui-avatar.ui-sk {
+  background-color: var(--surface-field);
+}
+/* Same footprint as the role picker while loading. */
+.ui-person-role-sk {
+  display: inline-flex;
+  align-items: center;
+  width: 200px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+}
+/* Fixed columns: the person column takes what is left, so long emails shorten with "…"
+   instead of pushing the role picker off a phone screen. */
+.ui-table-card-body .ui-table.ui-people-table {
+  min-width: 0;
+  table-layout: fixed;
+}
+.ui-people-role-col {
+  width: 228px;
+}
+@media (max-width: 520px) {
+  .ui-people-role-col {
+    width: 184px;
+  }
+  .ui-person-role,
+  .ui-person-role-sk {
+    width: 156px;
+  }
+}
 
 /* ---- ClampedText: long text cut to 3 lines, with Show more when it is cut ---- */
 .ui-clamped {
@@ -422,7 +487,7 @@
   margin: 0;
   font-size: 12px;
   line-height: 16px;
-  color: var(--text-tertiary);
+  color: var(--text-secondary); /* sits on the page background, where the hint grey is too faint */
 }
 .ui-board-card[data-draggable] {
   cursor: grab;

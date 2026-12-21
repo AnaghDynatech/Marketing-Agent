@@ -1,19 +1,35 @@
 import { useEffect, useState } from "react";
-import { Title, Text, Paper, Stack, Table, Select, Skeleton, Group } from "@mantine/core";
+import { Button, Select, Table } from "@mantine/core";
+import { IconRefresh, IconShieldLock, IconUsers } from "@tabler/icons-react";
 import { notify } from "../lib/notify";
-import { IconUsers } from "@tabler/icons-react";
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
 import { ApiError } from "../api";
-import { EmptyState } from "../components/EmptyState";
-import { RefreshButton } from "../components/ui/RefreshButton";
-import { ROLE_OPTIONS } from "../lib/status";
+import { Avatar } from "../components/ui/Avatar";
+import { EmptyPanel } from "../components/ui/EmptyPanel";
+import { Notice } from "../components/ui/Notice";
+import { PageBody, PageHeader } from "../components/ui/PageHeader";
+import { TableCard } from "../components/ui/TableCard";
+import { ROLE_LABELS, ROLE_OPTIONS, roleLabel } from "../lib/status";
+
+// "5 people · 1 Admin · 1 Director · 3 Users": roles in the order of ROLE_LABELS, none at zero.
+function roleSummary(users: api.User[]): string {
+  const counts = new Map<string, number>();
+  for (const u of users) counts.set(u.role, (counts.get(u.role) ?? 0) + 1);
+  const known = Object.keys(ROLE_LABELS).filter((role) => counts.has(role));
+  const unknown = [...counts.keys()].filter((role) => !(role in ROLE_LABELS));
+  const parts = [...known, ...unknown].map((role) => {
+    const n = counts.get(role) ?? 0;
+    return `${n} ${roleLabel(role)}${n === 1 ? "" : "s"}`;
+  });
+  return [`${users.length} ${users.length === 1 ? "person" : "people"}`, ...parts].join(" · ");
+}
 
 export default function Admin() {
   const { token } = useAuth();
-  const [users, setUsers] = useState<api.User[]>([]);
+  const [users, setUsers] = useState<api.User[] | null>(null); // null until the first load succeeds
   const [loading, setLoading] = useState(true);
-  const [loaded, setLoaded] = useState(false); // skeletons only before the first load; Refresh keeps the table
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<number | null>(null);
 
   async function refresh() {
@@ -22,12 +38,12 @@ export default function Admin() {
     try {
       const list = await api.listUsers(token);
       setUsers(list);
-      setLoaded(true);
+      setLoadError(null);
     } catch (err) {
-      notify.error({
-        title: "Could not load users",
-        message: err instanceof ApiError ? err.message : "Please try again.",
-      });
+      const message = err instanceof ApiError ? err.message : "Please try again.";
+      setLoadError(message);
+      // With a table already on screen, keep it and say so in a toast; otherwise the card shows the error.
+      if (users !== null) notify.error({ title: "Could not refresh the list of people", message });
     } finally {
       setLoading(false);
     }
@@ -39,9 +55,9 @@ export default function Admin() {
   }, [token]);
 
   async function handleRoleChange(userId: number, role: string) {
-    if (!token) return;
+    if (!token || users === null) return;
     const previous = users;
-    setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, role } : u)));
+    setUsers(users.map((u) => (u.id === userId ? { ...u, role } : u)));
     setSavingId(userId);
     try {
       await api.updateUserRole(token, userId, role);
@@ -57,66 +73,135 @@ export default function Admin() {
     }
   }
 
-  return (
-    <Stack gap="lg" maw={1200} mx="auto">
-      <Group justify="space-between" align="flex-start" wrap="nowrap">
-        <div>
-          <Title order={2}>Security Roles</Title>
-          <Text c="dimmed" size="sm">
-            Assign who can submit for approval (User), review and approve/reject (Marketing Head), or
-            also manage roles (Admin).
-          </Text>
-        </div>
-        <RefreshButton label="Refresh users" onClick={refresh} loading={loading} />
-      </Group>
+  const showSkeleton = loading && users === null && loadError === null;
 
-      <Paper withBorder radius="md" p="lg">
-        {loading && !loaded ? (
-          <Stack>
-            <Skeleton height={28} />
-            <Skeleton height={28} />
-            <Skeleton height={28} />
-          </Stack>
-        ) : users.length === 0 ? (
-          <EmptyState icon={IconUsers} title="No users found." description="No login users exist yet." />
-        ) : (
-          <Table verticalSpacing="sm" highlightOnHover>
-            <Table.Thead style={{ backgroundColor: "var(--surface-subtle)" }}>
-              <Table.Tr>
-                <Table.Th>Name</Table.Th>
-                <Table.Th>Email</Table.Th>
-                <Table.Th>Role</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {users.map((u) => (
-                <Table.Tr key={u.id}>
-                  <Table.Td>
-                    <Text size="sm" fw={500}>
-                      {u.name}
-                    </Text>
-                  </Table.Td>
-                  <Table.Td>
-                    <Text size="sm" c="dimmed">
+  let body;
+  if (showSkeleton) {
+    body = (
+      <Table className="ui-people-table" aria-busy="true" aria-label="People (loading)">
+        <PeopleHead />
+        <Table.Tbody>
+          {[0, 1, 2, 3].map((i) => (
+            <Table.Tr key={i} aria-hidden="true">
+              <Table.Td>
+                <div className="ui-person">
+                  <span className="ui-avatar ui-sk" />
+                  <span className="ui-person-text">
+                    <span className="ui-person-name ui-sk ui-sk-text">Firstname Lastname</span>
+                    <span className="ui-person-detail ui-sk ui-sk-text">firstname.lastname@dynatech.com</span>
+                  </span>
+                </div>
+              </Table.Td>
+              <Table.Td>
+                <span className="ui-sk ui-person-role-sk">Marketing Head</span>
+              </Table.Td>
+            </Table.Tr>
+          ))}
+        </Table.Tbody>
+      </Table>
+    );
+  } else if (users === null) {
+    body = (
+      <div className="ui-table-card-pad">
+        <Notice
+          tone="error"
+          action={
+            <Button
+              variant="default"
+              leftSection={<IconRefresh size={16} stroke={1.75} aria-hidden="true" />}
+              onClick={refresh}
+              loading={loading}
+            >
+              Retry
+            </Button>
+          }
+        >
+          Couldn't load the list of people. {loadError}
+        </Notice>
+      </div>
+    );
+  } else if (users.length === 0) {
+    body = (
+      <EmptyPanel
+        icon={IconUsers}
+        title="No one can sign in yet"
+        description="People appear here once they have a login. Then you can choose each person's role."
+      />
+    );
+  } else {
+    body = (
+      <Table className="ui-people-table" highlightOnHover aria-label="People and their roles">
+        <PeopleHead />
+        <Table.Tbody>
+          {users.map((u) => (
+            <Table.Tr key={u.id}>
+              <Table.Td>
+                <div className="ui-person">
+                  <Avatar name={u.name} />
+                  <span className="ui-person-text">
+                    <span className="ui-person-name">{u.name}</span>
+                    <span className="ui-person-detail" title={u.email}>
                       {u.email}
-                    </Text>
-                  </Table.Td>
-                  <Table.Td>
-                    <Select
-                      data={ROLE_OPTIONS}
-                      value={u.role}
-                      onChange={(v) => v && handleRoleChange(u.id, v)}
-                      disabled={savingId === u.id}
-                      w={200}
-                      allowDeselect={false}
-                    />
-                  </Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
-        )}
-      </Paper>
-    </Stack>
+                    </span>
+                  </span>
+                </div>
+              </Table.Td>
+              <Table.Td>
+                <Select
+                  className="ui-person-role"
+                  data={ROLE_OPTIONS}
+                  value={u.role}
+                  onChange={(v) => v && handleRoleChange(u.id, v)}
+                  disabled={savingId === u.id}
+                  allowDeselect={false}
+                  aria-label={`Role for ${u.name}`}
+                />
+              </Table.Td>
+            </Table.Tr>
+          ))}
+        </Table.Tbody>
+      </Table>
+    );
+  }
+
+  return (
+    <>
+      <PageHeader
+        icon={IconShieldLock}
+        eyebrow="Admin"
+        title="Security roles"
+        description="Choose what each person can do: Users write posts, a Marketing Head and then a Director approve them, and Admins also manage roles."
+        refresh={{ label: "Refresh the list of people", onClick: refresh, loading }}
+      />
+      <PageBody>
+        <TableCard
+          title="People"
+          count={users === null ? undefined : users.length}
+          busy={loading}
+          summary={
+            users === null
+              ? showSkeleton
+                ? "Loading people…"
+                : undefined
+              : users.length === 0
+                ? undefined
+                : `${roleSummary(users)} · a change applies on their next refresh`
+          }
+        >
+          {body}
+        </TableCard>
+      </PageBody>
+    </>
+  );
+}
+
+function PeopleHead() {
+  return (
+    <Table.Thead>
+      <Table.Tr>
+        <Table.Th>Person</Table.Th>
+        <Table.Th className="ui-people-role-col">Role</Table.Th>
+      </Table.Tr>
+    </Table.Thead>
   );
 }

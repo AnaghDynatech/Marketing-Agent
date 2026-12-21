@@ -1,21 +1,19 @@
 import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import {
-  Paper,
-  TextInput,
-  PasswordInput,
-  Button,
-  Title,
-  Text,
-  Container,
-  Alert,
-  ThemeIcon,
-  Stack,
-} from "@mantine/core";
-import { IconSparkles, IconAlertCircle } from "@tabler/icons-react";
+import { Button, PasswordInput, TextInput } from "@mantine/core";
+import { IconChecks, IconFileText, IconSearch, IconSparkles, type Icon } from "@tabler/icons-react";
 import { useAuth } from "../auth/AuthContext";
 import { ApiError } from "../api";
+import { Notice } from "../components/ui/Notice";
 
+const POINTS: { icon: Icon; title: string; text: string }[] = [
+  { icon: IconSearch, title: "Research", text: "finds the Microsoft updates and videos worth a post." },
+  { icon: IconFileText, title: "Content", text: "drafts one-pagers and captions in Marketing's style." },
+  { icon: IconChecks, title: "Approvals", text: "from a Marketing Head and the Director come before any post goes out." },
+];
+
+// Sign-in: a blue story panel (what the app does) beside the form. One column at <=760px,
+// where the three points are hidden so the form stays near the top.
 export default function Login() {
   const { login } = useAuth();
   const navigate = useNavigate();
@@ -39,32 +37,43 @@ export default function Login() {
   }
 
   return (
-    <Container
-      size={420}
-      style={{
-        minHeight: "100svh",
-        display: "flex",
-        flexDirection: "column",
-        justifyContent: "center",
-      }}
-    >
-      <Stack align="center" gap={4} mb="md">
-        <ThemeIcon size={48} radius="xl" variant="light" color="violet">
-          <IconSparkles size={26} />
-        </ThemeIcon>
-        <Title order={2} ta="center">
-          Marketing Agent
-        </Title>
-        <Text c="dimmed" size="sm" ta="center">
-          Dynatech Consultancy
-        </Text>
-      </Stack>
+    <main className="ui-signin">
+      <div className="ui-signin-card">
+        <section className="ui-signin-story" aria-label="About Marketing Agent">
+          <span className="ui-signin-disc" data-disc="a" aria-hidden="true" />
+          <span className="ui-signin-disc" data-disc="b" aria-hidden="true" />
+          <div className="ui-signin-brand">
+            <span className="ui-signin-glass" data-size="lg" aria-hidden="true">
+              <IconSparkles size={20} stroke={1.75} />
+            </span>
+            <span className="ui-signin-brand-name">Marketing Agent</span>
+          </div>
+          <div className="ui-signin-story-text">
+            <p className="ui-signin-eyebrow">Dynatech Consultancy</p>
+            <p className="ui-signin-headline">From Microsoft news to approved posts.</p>
+          </div>
+          <ul className="ui-signin-points">
+            {POINTS.map(({ icon: PointIcon, title, text }) => (
+              <li key={title} className="ui-signin-point">
+                <span className="ui-signin-glass" aria-hidden="true">
+                  <PointIcon size={18} stroke={1.75} />
+                </span>
+                <span>
+                  <strong>{title}</strong> {text}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
 
-      <Paper withBorder shadow="md" p={30} radius="md">
-        <form onSubmit={handleSubmit}>
-          <Stack>
+        <section className="ui-signin-action">
+          <h1 className="ui-signin-title">Sign in</h1>
+          <p className="ui-signin-lede">Use your Dynatech work email and password.</p>
+          <form className="ui-signin-form" onSubmit={handleSubmit}>
             <TextInput
               label="Email"
+              inputMode="email"
+              autoComplete="username"
               placeholder="you@dynatechconsultancy.com"
               required
               autoFocus
@@ -73,29 +82,24 @@ export default function Login() {
             />
             <PasswordInput
               label="Password"
+              autoComplete="current-password"
               placeholder="Your password"
               required
               value={password}
               onChange={(e) => setPassword(e.currentTarget.value)}
             />
-
             {error && (
-              <Alert
-                color="red"
-                variant="light"
-                icon={<IconAlertCircle size={16} />}
-                title="Sign-in failed"
-              >
+              <Notice tone="error" title="Sign-in failed">
                 {error}
-              </Alert>
+              </Notice>
             )}
-
-            <Button type="submit" loading={submitting} fullWidth mt="xs">
+            <Button type="submit" size="xl" loading={submitting} fullWidth>
               Sign in
             </Button>
-          </Stack>
-        </form>
-      </Paper>
-    </Container>
+          </form>
+          <p className="ui-signin-footer">No account yet, or need a different role? Ask an Admin.</p>
+        </section>
+      </div>
+    </main>
   );
 }

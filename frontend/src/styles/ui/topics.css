@@ -145,7 +145,7 @@
 }
 .ui-choice[data-selected] {
   background-color: color-mix(in srgb, var(--action-primary) 10%, var(--surface-raised));
-  color: var(--action-primary-strong);
+  color: var(--text-accent);
   font-weight: 600;
 }
 [data-mantine-color-scheme='dark'] .ui-choice[data-selected] {

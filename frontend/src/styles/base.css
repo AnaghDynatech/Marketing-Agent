@@ -28,6 +28,13 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* A plain link with no colour of its own uses the link token, not the browser's
+   default blue (light) or violet (dark). :where() keeps this at zero specificity,
+   so every link class that sets a colour still wins. */
+:where(a:any-link) {
+  color: var(--text-link);
+}
+
 button,
 input,
 select,

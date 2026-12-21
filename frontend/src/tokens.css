@@ -14,7 +14,8 @@
   /* Mist: cool, slightly blue greys for the light theme's neutrals */
   --palette-mist-25: #fbfcfe;  --palette-mist-50: #f7f9fc;  --palette-mist-100: #f1f4f9;
   --palette-mist-150: #eceff5; --palette-mist-200: #e4e9f1; --palette-mist-300: #dbe1ea;
-  --palette-mist-400: #c5cedb; --palette-mist-500: #7b8699; --palette-mist-600: #586377;
+  --palette-mist-400: #c5cedb; --palette-mist-500: #7b8699; --palette-mist-550: #687386;
+  --palette-mist-600: #586377;
   --palette-mist-950: #0c1222;
   /* Midnight: the dark theme's surfaces, page darkest -> raised lightest */
   --palette-midnight-950: #080d19; --palette-midnight-900: #0d1424; --palette-midnight-850: #111a2d;
@@ -69,8 +70,9 @@
   /* Text */
   --text-primary: var(--palette-mist-950);
   --text-secondary: var(--palette-mist-600);
-  --text-tertiary: var(--palette-mist-500);
+  --text-tertiary: var(--palette-mist-550);         /* hints: 4.5:1 on white and on light panels */
   --text-link: var(--palette-blue-600);
+  --text-accent: var(--palette-blue-600);          /* blue text of a selected tab, choice or rank chip */
   --text-on-accent: var(--palette-white);
   --on-accent-secondary: #ffffffcc;   /* secondary text on a blue fill */
   --on-accent-muted: #dbeafe;         /* body copy on a blue panel */
@@ -147,6 +149,10 @@
   --preview-link: var(--palette-linkedin-600);          /* LinkedIn preview links and hashtags */
   --placeholder-a: var(--palette-blue-600);             /* "no image yet" tile gradient, start */
   --placeholder-b: var(--palette-navy-900);             /* "no image yet" tile gradient, end */
+  /* Transparency checkerboard behind uploaded logos and images. Deliberately the same light
+     pattern in both themes (not redeclared in dark), so a dark logo stays visible in dark mode. */
+  --checker-a: var(--palette-mist-200);
+  --checker-b: var(--palette-white);
   --canvas-selection: color-mix(in srgb, var(--palette-blue-500) 45%, transparent);  /* brush/area fill */
   --canvas-outline: color-mix(in srgb, var(--palette-blue-500) 90%, transparent);    /* selection outline */
   --canvas-handle: var(--palette-white);                /* resize handles, mask fill */
@@ -200,6 +206,7 @@
   --text-secondary: var(--palette-midnight-300);
   --text-tertiary: var(--palette-midnight-400);
   --text-link: var(--palette-blue-400);
+  --text-accent: var(--palette-blue-400);
   --text-on-accent: var(--palette-white);
   --on-accent-muted: var(--palette-blue-100);
   --shimmer-highlight: #ffffff14;
