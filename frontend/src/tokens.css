@@ -54,6 +54,10 @@
   --palette-linkedin-300: #70b5f9;  /* LinkedIn's link colour on its dark theme */
   --palette-linkedin-600: #0a66c2;  /* LinkedIn's link/hashtag colour */
   --palette-ink-900: #1a1a2e;       /* text drawn onto generated images (scheme-independent) */
+  --palette-microsoft-red: #f25022;    /* the four squares of Microsoft's logo */
+  --palette-microsoft-green: #7fba00;
+  --palette-microsoft-blue: #00a4ef;
+  --palette-microsoft-yellow: #ffb900;
 
   /* ---- 2. SEMANTIC ---- */
   /* Surfaces */
@@ -159,6 +163,13 @@
   --canvas-layer-text: var(--palette-ink-900);          /* text layers drawn on the image */
   --canvas-glass: color-mix(in srgb, var(--palette-white) 62%, transparent);       /* glass panel layer preview */
   --canvas-glass-edge: color-mix(in srgb, var(--palette-white) 80%, transparent);  /* its light edge */
+
+  /* Third-party brand marks: fixed colours, deliberately the same in both themes. */
+  --brand-microsoft-red: var(--palette-microsoft-red);
+  --brand-microsoft-green: var(--palette-microsoft-green);
+  --brand-microsoft-blue: var(--palette-microsoft-blue);
+  --brand-microsoft-yellow: var(--palette-microsoft-yellow);
+  --brand-microsoft-plate: var(--palette-white);  /* the light tile the mark sits on inside a blue button */
 
   /* Overlays */
   --overlay-scrim: #0f172a66;                 /* behind a dialog/picker */

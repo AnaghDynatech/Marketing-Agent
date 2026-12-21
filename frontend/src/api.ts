@@ -20,6 +20,10 @@ export const NETWORK_ERROR_MESSAGE = "Can't reach the server. Check your connect
 export const FORBIDDEN_MESSAGE = "You don't have permission to do this.";
 export const SESSION_EXPIRED_MESSAGE = "Your session expired. Sign in again.";
 
+// The two sign-in calls: their 401 and 403 keep the server's own sentence
+// ("Invalid email or password.", "Use your Dynatech Microsoft account.").
+const SIGN_IN_PATHS = new Set(["/auth/login", "/auth/microsoft"]);
+
 // Called when any request except sign-in comes back 401. AuthProvider
 // registers this to clear the token (which sends the user to /login).
 let unauthorizedHandler: (() => void) | null = null;
@@ -87,8 +91,9 @@ async function request<T>(
     }
     const serverMessage = detailToMessage(detail);
     let message = serverMessage ?? (res.statusText || `Request failed (${res.status}).`);
-    if (res.status === 403) message = FORBIDDEN_MESSAGE;
-    if (res.status === 401 && path !== "/auth/login") {
+    const signIn = SIGN_IN_PATHS.has(path);
+    if (res.status === 403 && !signIn) message = FORBIDDEN_MESSAGE;
+    if (res.status === 401 && !signIn) {
       message = SESSION_EXPIRED_MESSAGE;
       unauthorizedHandler?.();
     }
@@ -542,6 +547,14 @@ export function login(email: string, password: string): Promise<LoginResponse> {
   return request<LoginResponse>("/auth/login", {
     method: "POST",
     body: JSON.stringify({ email, password }),
+  });
+}
+
+/** Swap Microsoft's ID token (from MSAL) for the app's own sign-in token. */
+export function loginWithMicrosoft(idToken: string): Promise<LoginResponse> {
+  return request<LoginResponse>("/auth/microsoft", {
+    method: "POST",
+    body: JSON.stringify({ id_token: idToken }),
   });
 }
 

@@ -42,7 +42,7 @@ class User(Base):
     # revoke an already-approved version. "admin" additionally manages roles
     # from the Security Roles page. Enforced in app.auth.require_roles.
     role: Mapped[str] = mapped_column(String(50), default="user")
-    # Nullable: a future Entra ID sign-in user won't have one of these at all.
+    # Nullable: someone added by Microsoft (Entra ID) sign-in has no password.
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

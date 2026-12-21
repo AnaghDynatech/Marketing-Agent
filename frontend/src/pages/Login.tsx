@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
-import { Button, PasswordInput, TextInput } from "@mantine/core";
+import { Navigate, useNavigate } from "react-router-dom";
+import { Button, Divider, PasswordInput, TextInput } from "@mantine/core";
 import { IconChecks, IconFileText, IconSearch, IconSparkles, type Icon } from "@tabler/icons-react";
 import { useAuth } from "../auth/AuthContext";
+import { microsoftConfigured } from "../auth/microsoft";
 import { ApiError } from "../api";
+import { MicrosoftMark } from "../components/ui/MicrosoftMark";
 import { Notice } from "../components/ui/Notice";
 
 const POINTS: { icon: Icon; title: string; text: string }[] = [
@@ -14,13 +16,18 @@ const POINTS: { icon: Icon; title: string; text: string }[] = [
 
 // Sign-in: a blue story panel (what the app does) beside the form. One column at <=760px,
 // where the three points are hidden so the form stays near the top.
+// With Microsoft sign-in set up (src/auth/microsoft.ts), its button is the main action and
+// email + password stays below as a fallback; without it the page is the password form only.
 export default function Login() {
-  const { login } = useAuth();
+  const { token, user, login, loginWithMicrosoft, microsoftBusy, microsoftError } = useAuth();
   const navigate = useNavigate();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  // Signed in (also right after Microsoft sends the browser back here): go to the app.
+  if (token && user) return <Navigate to="/" replace />;
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -68,7 +75,34 @@ export default function Login() {
 
         <section className="ui-signin-action">
           <h1 className="ui-signin-title">Sign in</h1>
-          <p className="ui-signin-lede">Use your Dynatech work email and password.</p>
+          <p className="ui-signin-lede">
+            {microsoftConfigured
+              ? "Use your Dynatech Microsoft account."
+              : "Use your Dynatech work email and password."}
+          </p>
+          {microsoftConfigured && (
+            <div className="ui-signin-provider">
+              <Button
+                size="xl"
+                fullWidth
+                loading={microsoftBusy}
+                onClick={() => void loginWithMicrosoft()}
+                leftSection={
+                  <span className="ui-signin-provider-plate" aria-hidden="true">
+                    <MicrosoftMark size={16} />
+                  </span>
+                }
+              >
+                Sign in with Microsoft
+              </Button>
+              {microsoftError && (
+                <Notice tone="error" title="Microsoft sign-in failed">
+                  {microsoftError}
+                </Notice>
+              )}
+              <Divider className="ui-signin-or" label="or use your email and password" labelPosition="center" />
+            </div>
+          )}
           <form className="ui-signin-form" onSubmit={handleSubmit}>
             <TextInput
               label="Email"
@@ -76,7 +110,7 @@ export default function Login() {
               autoComplete="username"
               placeholder="you@dynatechconsultancy.com"
               required
-              autoFocus
+              autoFocus={!microsoftConfigured}
               value={email}
               onChange={(e) => setEmail(e.currentTarget.value)}
             />
@@ -93,9 +127,15 @@ export default function Login() {
                 {error}
               </Notice>
             )}
-            <Button type="submit" size="xl" loading={submitting} fullWidth>
-              Sign in
-            </Button>
+            {microsoftConfigured ? (
+              <Button type="submit" variant="default" size="lg" loading={submitting} disabled={microsoftBusy} fullWidth>
+                Sign in with password
+              </Button>
+            ) : (
+              <Button type="submit" size="xl" loading={submitting} fullWidth>
+                Sign in
+              </Button>
+            )}
           </form>
           <p className="ui-signin-footer">No account yet, or need a different role? Ask an Admin.</p>
         </section>

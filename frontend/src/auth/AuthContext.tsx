@@ -1,8 +1,11 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import * as api from "../api";
 import { notify } from "../lib/notify";
+import { finishMicrosoftSignIn, hasMicrosoftReply, isMicrosoftCancel, startMicrosoftSignIn } from "./microsoft";
 
 const TOKEN_STORAGE_KEY = "marketing_agent_token";
+
+const MICROSOFT_FAILED_MESSAGE = "Microsoft sign-in didn't finish. Please try again.";
 
 interface AuthContextValue {
   token: string | null;
@@ -13,10 +16,38 @@ interface AuthContextValue {
   /** Try /auth/me again after an authError. */
   retryAuth: () => void;
   login: (email: string, password: string) => Promise<void>;
+  /** Send the browser to Microsoft; it comes back to /login, where the sign-in finishes. */
+  loginWithMicrosoft: () => Promise<void>;
+  /** True while leaving for Microsoft or while finishing the sign-in after it sends the browser back. */
+  microsoftBusy: boolean;
+  /** Why the last Microsoft sign-in failed, as a plain sentence. */
+  microsoftError: string | null;
   logout: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+
+// Microsoft's reply, swapped once per page load for the app's own token. React's
+// development double-run of effects shares this promise instead of swapping twice.
+let microsoftExchange: Promise<api.LoginResponse | null> | null = null;
+
+function exchangeMicrosoftReply(): Promise<api.LoginResponse | null> {
+  if (!microsoftExchange) {
+    microsoftExchange = finishMicrosoftSignIn().then((idToken) =>
+      idToken ? api.loginWithMicrosoft(idToken) : null,
+    );
+  }
+  return microsoftExchange;
+}
+
+// The backend's own sentence ("Use your Dynatech Microsoft account."), the shared
+// network message, or one sentence for anything Microsoft reported. Null when the
+// person cancelled on purpose.
+function microsoftErrorMessage(err: unknown): string | null {
+  if (err instanceof api.ApiError) return err.message;
+  if (isMicrosoftCancel(err)) return null;
+  return MICROSOFT_FAILED_MESSAGE;
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_STORAGE_KEY));
@@ -24,6 +55,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [microsoftBusy, setMicrosoftBusy] = useState(hasMicrosoftReply);
+  const [microsoftError, setMicrosoftError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!token) {
@@ -60,6 +93,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [token, attempt]);
 
+  // Back from Microsoft: finish the sign-in. Nothing to do on other page loads.
+  useEffect(() => {
+    if (!microsoftExchange && !hasMicrosoftReply()) return;
+    let cancelled = false;
+    exchangeMicrosoftReply()
+      .then((result) => {
+        if (!cancelled && result) signedIn(result);
+      })
+      .catch((err) => {
+        if (!cancelled) setMicrosoftError(microsoftErrorMessage(err));
+      })
+      .finally(() => {
+        if (!cancelled) setMicrosoftBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Any request (other than sign-in) that comes back 401 signs the user out.
   useEffect(() => {
     api.setUnauthorizedHandler(() => {
@@ -78,12 +130,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAttempt((n) => n + 1);
   }
 
-  async function login(email: string, password: string) {
-    const { token: newToken, user: newUser } = await api.login(email, password);
+  function signedIn({ token: newToken, user: newUser }: api.LoginResponse) {
     localStorage.setItem(TOKEN_STORAGE_KEY, newToken);
     setAuthError(null);
     setToken(newToken);
     setUser(newUser);
+  }
+
+  async function login(email: string, password: string) {
+    signedIn(await api.login(email, password));
+  }
+
+  async function loginWithMicrosoft() {
+    setMicrosoftError(null);
+    setMicrosoftBusy(true);
+    try {
+      // Leaves the page; the busy state stays on until the browser is gone.
+      await startMicrosoftSignIn();
+    } catch (err) {
+      setMicrosoftError(microsoftErrorMessage(err));
+      setMicrosoftBusy(false);
+    }
   }
 
   function logout() {
@@ -93,7 +160,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <AuthContext.Provider value={{ token, user, loading, authError, retryAuth, login, logout }}>
+    <AuthContext.Provider
+      value={{
+        token,
+        user,
+        loading: loading || microsoftBusy,
+        authError,
+        retryAuth,
+        login,
+        loginWithMicrosoft,
+        microsoftBusy,
+        microsoftError,
+        logout,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

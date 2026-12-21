@@ -370,6 +370,30 @@ python -m app.db.init_db                     # creates all 16 tables, seeds indu
 python -m scripts.import_sources_from_xlsx   # loads Social Media Repository.xlsx into the `sources` table
 ```
 
+## Microsoft sign-in
+
+People can sign in with their Dynatech Microsoft account (Entra ID) as well as with an email and password.
+
+How it works:
+
+- The browser signs in with MSAL, using a redirect, the authorization code flow and PKCE. There is no client secret.
+- It sends Microsoft's ID token once to `POST /auth/microsoft`.
+- `app/entra.py` checks the token: the signature against Microsoft's published keys, the issuer and tenant, the audience (our client ID), the expiry, and that the email ends in an allowed domain.
+- The router finds the person by email, or adds them as a **User** on their first sign-in; an Admin can then change the role on the Security roles page.
+- Someone who already has a password account with the same email is the same person, and keeps their role.
+- After that the app's usual sign-in token is used, exactly as for a password sign-in.
+
+One-time setup in the Microsoft Entra admin center, under **App registrations**:
+
+1. **New registration**. Name it Marketing Agent and choose **Accounts in this organizational directory only (single tenant)**.
+2. **Redirect URI**: platform **Single-page application**, address `http://localhost:5173/login`. Add the production address when the app is hosted.
+3. Copy the **Application (client) ID** and the **Directory (tenant) ID** from **Overview**. Neither is a secret.
+4. **API permissions**: Microsoft Graph `User.Read` (delegated) is there by default, and sign-in also asks for `openid`, `profile` and `email`. If the tenant blocks user consent, a tenant admin grants consent once.
+5. Put the two IDs in `backend/.env` (`ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`) and in `frontend/.env` (`VITE_ENTRA_TENANT_ID`, `VITE_ENTRA_CLIENT_ID`).
+6. Restart both servers.
+
+Until both IDs are set, the Microsoft button is hidden and `POST /auth/microsoft` answers 503. `ENTRA_ALLOWED_DOMAINS` (comma-separated, default `dynatechconsultancy.com`) sets which email domains may sign in.
+
 ## Run
 
 ### CLI (direct, no API)

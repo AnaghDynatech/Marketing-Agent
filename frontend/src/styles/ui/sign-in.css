@@ -159,6 +159,28 @@
   line-height: 20px;
   color: var(--text-secondary);
 }
+/* Microsoft sign-in (only when set up): the main button, its error, then "or" before the form. */
+.ui-signin-provider {
+  display: grid;
+  gap: 14px;
+}
+.ui-signin-provider-plate {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  background-color: var(--brand-microsoft-plate);
+}
+.ui-signin-or {
+  margin: 10px 0 14px;
+}
+.ui-signin-or .mantine-Divider-label {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
 .ui-signin-form {
   display: grid;
   gap: 14px;

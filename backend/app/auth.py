@@ -1,8 +1,8 @@
-"""Lightweight email/password auth - a stand-in for the architecture's Entra ID
-sign-in until that's wired up. Passwords are bcrypt-hashed, never stored or
-logged in plain text. Sessions are a signed, time-limited opaque token (not a
-full JWT - simpler, same practical effect: the server can trust whatever the
-token decodes to because only the server could have signed it).
+"""Email/password auth and the app's own sign-in token. Microsoft (Entra ID)
+sign-in, in app/entra.py, ends in the same token. Passwords are bcrypt-hashed,
+never stored or logged in plain text. Sessions are a signed, time-limited opaque
+token (not a full JWT - simpler, same practical effect: the server can trust
+whatever the token decodes to because only the server could have signed it).
 """
 from __future__ import annotations
 
