@@ -74,29 +74,37 @@ ROLE_NAMES = {"user": "User", "marketing_head": "Marketing Head", "director": "D
 VIDEO_STEP_NAMES = {"upload": "upload", "processing": "LinkedIn processing", "post": "creating the post"}
 
 
-def seconds_text(seconds: float) -> str:
-    """How long something took: "under 1 s", "36 s", "7 min 28 s", "2 min"."""
+def seconds_text(seconds: float, space: str = " ") -> str:
+    """How long something took: "under 1 s", "36 s", "7 min 28 s", "2 min". `space` goes between a number and its
+    unit (a no-break space keeps "2 s" on one line in the Activity log)."""
     total = round(float(seconds))
     if total < 1:
-        return "under 1 s"
+        return f"under 1{space}s"
     if total < 60:
-        return f"{total} s"
+        return f"{total}{space}s"
     minutes, rest = divmod(total, 60)
-    return f"{minutes} min {rest} s" if rest else f"{minutes} min"
+    return f"{minutes}{space}min {rest}{space}s" if rest else f"{minutes}{space}min"
+
+
+def _steps(timings: dict, space: str = " ") -> list[str]:
+    return [f"{name} {seconds_text(timings[key], space)}" for key, name in VIDEO_STEP_NAMES.items()
+            if isinstance(timings.get(key), (int, float))]
 
 
 def steps_text(timings: dict) -> str:
     """A video try's steps and their times: "upload 6 min 2 s, LinkedIn processing 1 min 24 s, creating the post 2 s"."""
-    return ", ".join(f"{name} {seconds_text(timings[key])}" for key, name in VIDEO_STEP_NAMES.items()
-                     if isinstance(timings.get(key), (int, float)))
+    return ", ".join(_steps(timings))
 
 
-def timing_line(timings) -> str | None:
-    """"Took 7 min 28 s: upload …" for the Details column; None for a row written before timings were kept."""
+def timing_lines(timings) -> list[str]:
+    """The Details column's lines for a video try: "Took 7 min 28 s", then "Upload 6 min 2 s · LinkedIn processing
+    1 min 24 s · Creating the post 2 s" (each number kept with its unit). Nothing for a row from before timings were
+    kept."""
     if not isinstance(timings, dict) or not isinstance(timings.get("total"), (int, float)):
-        return None
-    steps = steps_text(timings)
-    return f"Took {seconds_text(timings['total'])}" + (f": {steps}" if steps else "")
+        return []
+    keep = "\u00a0"
+    steps = [step[0].upper() + step[1:] for step in _steps(timings, keep)]
+    return [f"Took {seconds_text(timings['total'], keep)}", *([" · ".join(steps)] if steps else [])]
 
 
 def _ist_text(iso: str | None) -> str | None:
@@ -187,9 +195,7 @@ def _extra(action: str, d: dict) -> list[str]:
         if d.get("message"):
             out.append(str(d["message"]))
     if action in ("publish_video", "publish_video_failed", "publish_video_unknown"):
-        took = timing_line(d.get("timings"))
-        if took:
-            out.append(took)
+        out.extend(timing_lines(d.get("timings")))
     return out
 
 

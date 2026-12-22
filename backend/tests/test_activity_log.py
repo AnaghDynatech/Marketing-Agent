@@ -241,14 +241,17 @@ def test_unknown_actions_still_read_as_words():
 
 def test_a_video_post_says_how_long_each_step_took():
     timings = {"upload": 362.4, "processing": 84.0, "post": 1.6, "total": 448.0}
-    assert activity._extra("publish_video", {"timings": timings}) == [
-        "Took 7 min 28 s: upload 6 min 2 s, LinkedIn processing 1 min 24 s, creating the post 2 s"]
+    lines = activity._extra("publish_video", {"timings": timings})
+    assert [line.replace("\u00a0", " ") for line in lines] == [
+        "Took 7 min 28 s", "Upload 6 min 2 s · LinkedIn processing 1 min 24 s · Creating the post 2 s"]
+    assert "2\u00a0s" in lines[1] and "1\u00a0min" in lines[1]  # a number never wraps away from its unit
     failed = {"message": "LinkedIn could not be reached. Please try again.", "timings": {"upload": 0.3, "total": 0.3}}
-    assert activity._extra("publish_video_failed", failed) == [
-        "LinkedIn could not be reached. Please try again.", "Took under 1 s: upload under 1 s"]
+    assert [line.replace("\u00a0", " ") for line in activity._extra("publish_video_failed", failed)] == [
+        "LinkedIn could not be reached. Please try again.", "Took under 1 s", "Upload under 1 s"]
     assert activity._extra("publish_video", {"scheduled": True}) == []  # rows from before timings were kept
     assert [activity.seconds_text(s) for s in (0.2, 36, 60, 120.4, 448)] == [
         "under 1 s", "36 s", "1 min", "2 min", "7 min 28 s"]
+    assert activity.steps_text(timings) == "upload 6 min 2 s, LinkedIn processing 1 min 24 s, creating the post 2 s"
 
 
 def test_an_ist_day_starts_at_midnight_ist():

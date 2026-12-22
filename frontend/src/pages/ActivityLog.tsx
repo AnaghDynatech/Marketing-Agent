@@ -228,11 +228,11 @@ export default function ActivityLog() {
                 <div className="ui-activity-item">
                   {row.item &&
                     (row.item.link ? (
-                      <Link to={row.item.link} className="ui-link" data-size="sm">
+                      <Link to={row.item.link} className="ui-link ui-activity-item-title" data-size="sm">
                         {row.item.title}
                       </Link>
                     ) : (
-                      <span>{row.item.title}</span>
+                      <span className="ui-activity-item-title">{row.item.title}</span>
                     ))}
                   {row.post_url && (
                     <ExternalLink href={row.post_url} size="sm">
@@ -366,10 +366,10 @@ function ActivityHead() {
     <Table.Thead>
       <Table.Tr>
         <Table.Th className="ui-activity-when">When</Table.Th>
-        <Table.Th>Who</Table.Th>
-        <Table.Th>What happened</Table.Th>
-        <Table.Th>Item</Table.Th>
-        <Table.Th>Details</Table.Th>
+        <Table.Th className="ui-activity-col-who">Who</Table.Th>
+        <Table.Th className="ui-activity-col-what">What happened</Table.Th>
+        <Table.Th className="ui-activity-col-item">Item</Table.Th>
+        <Table.Th className="ui-activity-col-details">Details</Table.Th>
       </Table.Tr>
     </Table.Thead>
   );

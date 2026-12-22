@@ -582,20 +582,40 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+/* Shares of the width once When has taken what it needs: who and what happened stay readable on one or two
+   lines, the item and the details (titles, step timings, emails typed) get the most room. */
+.ui-activity-col-who {
+  width: 20%;
+}
+.ui-activity-col-what {
+  width: 24%;
+}
+.ui-activity-col-item {
+  width: 27%;
+}
+.ui-activity-col-details {
+  width: 29%;
+}
+/* The chip runs in the sentence's first line instead of sitting on a line of its own. */
 .ui-activity-what {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
   min-width: 180px;
+  line-height: 22px;
+}
+.ui-activity-what .ui-status-chip {
+  margin-right: 6px;
+  vertical-align: top;
 }
 .ui-activity-item {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
-  min-width: 160px;
-  max-width: 320px;
+  min-width: 180px;
+}
+/* A long title (a YouTube video's) wraps inside its column; links elsewhere stay on one line. */
+.ui-activity-item .ui-activity-item-title {
+  display: block;
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 .ui-activity-extra {
@@ -604,8 +624,7 @@
   margin: 0;
   padding: 0;
   list-style: none;
-  min-width: 180px;
-  max-width: 320px;
+  min-width: 200px;
   font-size: 12px;
   line-height: 1.5;
   color: var(--text-secondary);
