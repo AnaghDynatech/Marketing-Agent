@@ -11,7 +11,7 @@ export interface StatusInfo {
   tone: Tone;
 }
 
-export type StatusKind = "post" | "version" | "run" | "approval" | "hook" | "placement" | "video";
+export type StatusKind = "post" | "version" | "run" | "approval" | "hook" | "placement" | "video" | "linkedin";
 
 const STATUS: Record<StatusKind, Record<string, StatusInfo>> = {
   // Post / platform status (backend values)
@@ -67,6 +67,20 @@ const STATUS: Record<StatusKind, Record<string, StatusInfo>> = {
     scheduled: { label: "Scheduled", tone: "info" },
     posted: { label: "Posted", tone: "success" },
   },
+  // Whether the app can post to LinkedIn now (backend app/linkedin.py status states)
+  linkedin: {
+    not_set_up: { label: "Not set up", tone: "neutral" },
+    ready: { label: "Ready", tone: "success" },
+    expires_soon: { label: "Expires soon", tone: "warning" },
+    token_expired: { label: "Token expired", tone: "danger" },
+    token_revoked: { label: "Token revoked", tone: "danger" },
+    token_invalid: { label: "Token not recognised", tone: "danger" },
+    bad_client: { label: "App ID or secret refused", tone: "danger" },
+    missing_scopes: { label: "Missing permissions", tone: "danger" },
+    no_profile: { label: "Profile unknown", tone: "danger" },
+    no_page_access: { label: "No page access", tone: "danger" },
+    unreachable: { label: "LinkedIn unreachable", tone: "warning" },
+  },
 };
 
 /** Label and tone for a status value; anything unknown shows its raw value, neutral. */
@@ -93,6 +107,12 @@ export function reviewStagesFor(role: string | null | undefined): ("marketing" |
   if (role === "marketing_head") return ["marketing"];
   if (role === "director") return ["director"];
   return [];
+}
+
+/** Who may take a posted post or video off LinkedIn again, or delete in the app something that is on LinkedIn (the
+ * server enforces the same rule). Anyone signed in can publish, schedule, or post by hand and confirm it. */
+export function canRemoveFromLinkedIn(role: string | null | undefined): boolean {
+  return role === "marketing_head" || role === "director" || role === "admin";
 }
 
 /** Who may add and delete sources (the server enforces the same rule). Everyone signed in can see them. */

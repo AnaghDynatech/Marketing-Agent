@@ -25,7 +25,7 @@ import { PageBody, PageHeader } from "../components/ui/PageHeader";
 import { TableCard } from "../components/ui/TableCard";
 import { FilterPills } from "../components/ui/FilterPills";
 import { StatusChip } from "../components/ui/StatusChip";
-import { APPROVED_STATUSES, reviewStagesFor } from "../lib/status";
+import { APPROVED_STATUSES, canRemoveFromLinkedIn, reviewStagesFor } from "../lib/status";
 import { EmptyPanel } from "../components/ui/EmptyPanel";
 import { Notice } from "../components/ui/Notice";
 import { IconButton } from "../components/ui/IconButton";
@@ -129,6 +129,8 @@ export default function Content() {
   const [view, setView] = useLocalStorage<ContentView>({ key: "ma-content-view", defaultValue: "board" });
   const { user } = useAuth();
   const canApproveAtMarketing = reviewStagesFor(user?.role).includes("marketing");
+  // A post that is on LinkedIn only a Marketing Head, Director or Admin can delete (the server checks the same).
+  const mayDelete = (post: api.ContentPostSummary) => !post.on_linkedin || canRemoveFromLinkedIn(user?.role);
   const [dragging, setDragging] = useState<ContentItem | null>(null);
   const [overColumn, setOverColumn] = useState<string | null>(null);
   const [pendingMove, setPendingMove] = useState<{ item: ContentItem; to: string } | null>(null);
@@ -288,7 +290,7 @@ export default function Content() {
                         busy={moveBusy && pendingMove?.item.key === item.key}
                         onDragStart={() => setDragging(item)}
                         onDragEnd={endDrag}
-                        onDelete={() => setDeletingPost(item.post)}
+                        onDelete={mayDelete(item.post) ? () => setDeletingPost(item.post) : undefined}
                       />
                     </li>
                   ))}
@@ -429,16 +431,18 @@ export default function Content() {
                   {formatDate(post.created_at)}
                 </Table.Td>
                 <Table.Td className="ui-cell-actions">
-                  <IconButton
-                    label="Delete post"
-                    danger
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setDeletingPost(post);
-                    }}
-                  >
-                    <IconTrash size={18} stroke={1.75} aria-hidden="true" />
-                  </IconButton>
+                  {mayDelete(post) && (
+                    <IconButton
+                      label="Delete post"
+                      danger
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeletingPost(post);
+                      }}
+                    >
+                      <IconTrash size={18} stroke={1.75} aria-hidden="true" />
+                    </IconButton>
+                  )}
                 </Table.Td>
               </Table.Tr>
             );
@@ -568,7 +572,13 @@ export default function Content() {
         onClose={() => !deleteBusy && setDeletingPost(null)}
         onConfirm={() => deletingPost && handleDeletePost(deletingPost.id)}
       >
-        Delete "{deletingPost?.topic_name ?? "this post"}" and all its versions, including any in review? This can't be undone.
+        Delete "{deletingPost?.topic_name ?? "this post"}" and all its versions, including any in review?{" "}
+        {deletingPost?.on_linkedin
+          ? deletingPost.removable_on_linkedin
+            ? "It is deleted on LinkedIn too, with its likes and comments. "
+            : "It was posted on LinkedIn by hand, so the app can't delete it there: delete it on LinkedIn yourself. "
+          : ""}
+        This can't be undone.
       </ConfirmDialog>
     </>
   );
@@ -607,7 +617,8 @@ function BoardCard({
   busy: boolean;
   onDragStart: () => void;
   onDragEnd: () => void;
-  onDelete: () => void;
+  /** Left out when this person may not delete it (it is on LinkedIn). */
+  onDelete?: () => void;
 }) {
   const { post, version } = item;
   const href = `/content/posts/${post.id}`;
@@ -653,9 +664,11 @@ function BoardCard({
           <IconCalendar size={14} stroke={1.75} aria-hidden="true" />
           {formatDate(post.created_at)}
         </span>
-        <IconButton label="Delete post" danger className="ui-board-card-delete" onClick={onDelete}>
-          <IconTrash size={18} stroke={1.75} aria-hidden="true" />
-        </IconButton>
+        {onDelete && (
+          <IconButton label="Delete post" danger className="ui-board-card-delete" onClick={onDelete}>
+            <IconTrash size={18} stroke={1.75} aria-hidden="true" />
+          </IconButton>
+        )}
       </div>
     </article>
   );

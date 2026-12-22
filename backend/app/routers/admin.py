@@ -1,10 +1,13 @@
-"""Security Roles admin endpoints: list every login user and change their
-role. Admin-only - the only place a role is ever assigned."""
+"""Admin endpoints: Security Roles (list every login user and change their role - the only place a role is ever
+assigned) and the Activity log (app/activity.py). Admin-only."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from datetime import date
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
+from app import activity
 from app.auth import CurrentUser, require_roles
 from app.db.models import AuditLog, User
 from app.db.session import get_session
@@ -58,3 +61,21 @@ def update_user_role(
         )
 
         return {"id": user.id, "email": user.email, "name": user.name, "role": user.role}
+
+
+@router.get("/activity")
+def list_activity(
+    kind: str = Query("all", pattern="^(all|sign_ins|posting)$"),
+    user_id: int | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    page: int = Query(1, ge=1),
+    _admin: CurrentUser = Depends(require_roles("admin")),
+) -> dict:
+    """The Activity log, newest first, 50 a page: who signed in (and failed to) and who posted what and when, plus
+    everything else the app records. `kind`: all | sign_ins | posting; dates are IST days, both included."""
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(status_code=400, detail="The start date is after the end date.")
+    filters = activity.Filters(kind=kind, user_id=user_id, date_from=date_from, date_to=date_to)
+    with get_session() as session:
+        return activity.page(session, filters, page)

@@ -394,6 +394,44 @@ One-time setup in the Microsoft Entra admin center, under **App registrations**:
 
 Until both IDs are set, the Microsoft button is hidden and `POST /auth/microsoft` answers 503. `ENTRA_ALLOWED_DOMAINS` (comma-separated, default `dynatechconsultancy.com`) sets which email domains may sign in.
 
+## LinkedIn posting
+
+The app can publish approved posts to LinkedIn itself, through LinkedIn's Community Management API. Every setting lives in `backend/.env`; nothing is typed into the app. `app/linkedin.py` reads them, and the Admin page shows whether the app can post now (`GET /linkedin/status`).
+
+Where posts go:
+
+- **`LINKEDIN_ORGANIZATION_ID` empty:** to the personal profile of whoever made the token. The app asks LinkedIn whose token it is (`/v2/me`), so no profile ID is needed. The token needs the scopes `w_member_social` and `r_basicprofile`. (`openid`/`profile` can't be used: LinkedIn lets the Community Management API be the only product on its app, so Sign In with LinkedIn using OpenID Connect can't be added.)
+- **`LINKEDIN_ORGANIZATION_ID` set** to a company page's number (from `linkedin.com/company/<number>/admin`): to that page. The token needs `w_organization_social` and `r_organization_social`, and must be made by an admin of the page.
+
+One-time setup:
+
+1. In the LinkedIn developer portal, open **OAuth token tools → Token generator** (`linkedin.com/developers/tools/oauth/token-generator`).
+2. Choose the app, tick the scopes above, and sign in as the profile's owner (or a page admin). The app posts as whoever signs in. If the generator asks for a redirect URL, add `https://www.linkedin.com/developers/tools/oauth/redirect` on the app's Auth tab.
+3. Put the token in `LINKEDIN_ACCESS_TOKEN`, and the app's **Client ID** and **Client Secret** (Auth tab) in `LINKEDIN_CLIENT_ID` and `LINKEDIN_CLIENT_SECRET`. They are used only to ask LinkedIn when the token expires.
+4. Restart the backend. The Admin page should say **Ready**.
+
+The token lasts 60 days. The Admin page warns from 7 days before it expires; then make a new one, put it in `.env` and restart. `LINKEDIN_API_VERSION` (default `202611`) sets the `Linkedin-Version` header. The token and the secret are never logged or sent to the browser.
+
+Who does what:
+
+- **Anyone signed in** can publish an approved post (`POST /linkedin/posts/{id}/publish`, after a "Post on LinkedIn now?" question in the app) or schedule it; at its time the scheduler publishes it by itself (`app/scheduler.py`).
+- **Marketing Head, Director and Admin** can take a posted post off LinkedIn again (`POST /linkedin/posts/{id}/remove`, `DELETE /rest/posts/<urn>` at LinkedIn). It goes back to **Ready to post**. A post someone posted by hand, with no ID the app can delete it by, only moves back (`app_only`); they delete it on LinkedIn themselves.
+- Deleting a post in the app: anyone, while it isn't on LinkedIn. One that is on LinkedIn only those three roles can delete, and the app deletes it on LinkedIn first.
+
+Saved videos work the same way once the Director approved their caption (`app/linkedin_video_posting.py`):
+
+- **Publish:** `POST /videos/saved/{id}/publish` starts it and answers at once, because the upload and LinkedIn's processing take minutes. The upload runs in a background thread through LinkedIn's Videos API (`/rest/videos`: initialize, upload the parts, finalize, wait until it's processed), then the post is created with the approved caption and the video's title. `GET /videos/saved/{id}/publish` says how it's going. Each try is a row in `video_post_attempts`. A try still Sending after 20 minutes (the app restarted part-way) counts as unknown: someone checks LinkedIn before trying again. Subtitles and a thumbnail are not uploaded.
+- **Schedule:** at its time the scheduler starts the same upload. When it can't, or LinkedIn refuses, whoever scheduled and saved it get the reminder with the reason.
+- **Remove and delete:** `POST /videos/saved/{id}/remove-from-linkedin` (the three roles) and deleting a saved video follow the post rules above. A video being posted right now can't be deleted.
+- **Dropped connections:** calls that are safe to repeat (profile, starting and finishing the upload, each part, the status checks, deleting) are tried up to 3 times. Creating the post is repeated only when the connection never opened.
+- **Step timings:** how long the upload, LinkedIn's processing and creating the post took is kept with the try's audit row (`timings`, seconds) and shown in the Activity log ("Took 7 min 28 s: upload …"). The backend's terminal shows a timestamped line per step and per part as it runs (`app/main.py` turns these on for the LinkedIn modules only).
+- LinkedIn's limits: an MP4 of 75 KB to 500 MB, 3 seconds to 30 minutes long. The developer app's Community Management API product must list `/rest/videos`.
+- Database: `scripts/add_linkedin_video_posting.py` added `saved_videos.platform_post_id`, the `video_post_attempts` table and an index on `audit_log(created_at)`. It was run on the shared database on 22 Dec 2026.
+
+## Activity log
+
+Admins see who signed in (and who failed to: the email typed, the reason and the address it came from, never the password) and who posted, scheduled, removed or deleted what and when, on the **Activity log** page (`GET /admin/activity`, `app/activity.py`). It reads the `audit_log` table, which the routers write to.
+
 ## Run
 
 ### CLI (direct, no API)

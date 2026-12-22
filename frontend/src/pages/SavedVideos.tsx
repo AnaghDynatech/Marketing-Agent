@@ -11,6 +11,7 @@ import {
   IconDots,
   IconDownload,
   IconFilterOff,
+  IconLinkOff,
   IconMovie,
   IconPlayerPlayFilled,
   IconRefresh,
@@ -103,7 +104,8 @@ export default function SavedVideos() {
   const [startingIds, setStartingIds] = useState<ReadonlySet<number>>(new Set()); // Save again requests on their way
 
   const showFresh = useCallback((fresh: api.VideoItem[]) => setData((d) => withVideos(d, fresh)), []);
-  const { openPreview, openPost, openSchedule, openUnschedule, download, dialogs } = useSavedVideoDialogs(token, showFresh);
+  const { openPreview, openPost, openSchedule, openUnschedule, openRemove, download, mayRemove, dialogs } =
+    useSavedVideoDialogs(token, showFresh);
 
   // A notification's link (?open=<saved video id>) opens that video's Preview, wherever it is in the list.
   const openId = Number(params.get("open")) || null;
@@ -231,17 +233,25 @@ export default function SavedVideos() {
       const res = await api.deleteSavedVideos(token, ids);
       const n = res.deleted.length;
       const one = deleting.videos.length === 1 ? deleting.videos[0] : null;
-      notify.success({
-        title: n === 1 ? "Saved video deleted" : `${n} saved videos deleted`,
-        message: [
-          one ? `“${one.title}” is deleted.` : `${plural(n, "video was", "videos were")} deleted.`,
-          res.freed_bytes > 0 ? `${formatFileSize(res.freed_bytes)} freed.` : null,
-          "Save on the Video Agent page downloads a video again.",
-        ]
-          .filter(Boolean)
-          .join(" "),
-      });
-      setSelected((s) => new Set([...s].filter((id) => !ids.includes(id))));
+      // Kept: on LinkedIn (and the person may not delete those), LinkedIn didn't delete it there, or being posted.
+      const kept = res.skipped.length;
+      const reasons = [...new Set(res.skipped.map((k) => k.reason))].join(" ");
+      if (n === 0 && kept > 0) {
+        notify.error({ title: one ? "Not deleted" : `${plural(kept, "video wasn't", "videos weren't")} deleted`, message: reasons });
+      } else {
+        notify.success({
+          title: n === 1 ? "Saved video deleted" : `${n} saved videos deleted`,
+          message: [
+            one ? `“${one.title}” is deleted.` : `${plural(n, "video was", "videos were")} deleted.`,
+            res.freed_bytes > 0 ? `${formatFileSize(res.freed_bytes)} freed.` : null,
+            kept > 0 ? `${plural(kept, "video was", "videos were")} kept: ${reasons}` : null,
+            "Save on the Video Agent page downloads a video again.",
+          ]
+            .filter(Boolean)
+            .join(" "),
+        });
+      }
+      setSelected((s) => new Set([...s].filter((id) => !res.deleted.includes(id))));
       setDeleting(null);
       reload();
     } catch (err) {
@@ -376,7 +386,8 @@ export default function SavedVideos() {
             onDownload={() => void download(v)}
             onSaveAgain={() => setSavingAgain(v)}
             onTryAgain={() => void saveAgain(v)}
-            onDelete={() => setDeleting({ videos: [v] })}
+            onRemove={mayRemove ? () => openRemove(v) : undefined}
+            onDelete={!v.saved?.posted_at || mayRemove ? () => setDeleting({ videos: [v] }) : undefined}
           />
         ))}
       </div>
@@ -468,7 +479,7 @@ export default function SavedVideos() {
         onClose={() => !deleteBusy && setDeleting(null)}
         onConfirm={confirmDelete}
       >
-        {deleting && <DeleteSentence videos={deleting.videos} />}
+        {deleting && <DeleteSentence videos={deleting.videos} mayDeleteOnLinkedIn={mayRemove} />}
       </ConfirmDialog>
 
       <ConfirmDialog
@@ -492,12 +503,15 @@ export default function SavedVideos() {
   );
 }
 
-// What Delete removes: the MP4s (and their size), the record of a LinkedIn post, a save still running; what stays.
-function DeleteSentence({ videos }: { videos: api.VideoItem[] }) {
+// What Delete removes: the MP4s (and their size), the record of a LinkedIn post, a save still running; what happens on
+// LinkedIn (deleted there too, or posted by hand: delete it there yourself); what stays.
+function DeleteSentence({ videos, mayDeleteOnLinkedIn }: { videos: api.VideoItem[]; mayDeleteOnLinkedIn: boolean }) {
   const saved = videos.flatMap((v) => (v.saved ? [v.saved] : []));
   const files = saved.filter((s) => s.status === "ready");
   const bytes = files.reduce((sum, s) => sum + (s.file_size ?? 0), 0);
   const posted = saved.filter((s) => s.posted_at).length;
+  const onLinkedIn = saved.filter((s) => s.posted_at && s.removable_on_linkedin).length;
+  const byHand = posted - onLinkedIn;
   const running = saved.filter((s) => s.status === "saving").length;
   const one = videos.length === 1;
   const parts = [one ? `Delete “${videos[0].title}”?` : `Delete these ${videos.length} saved videos?`];
@@ -507,6 +521,22 @@ function DeleteSentence({ videos }: { videos: api.VideoItem[] }) {
     parts.push(
       `${what}${bytes > 0 ? ` (${formatFileSize(bytes)})` : ""} ${files.length === 1 ? "is" : "are"} removed from the app's file storage${record}.`,
     );
+  }
+  if (posted > 0 && !mayDeleteOnLinkedIn) {
+    parts.push(
+      `Only a Marketing Head, Director or Admin can delete a video that is on LinkedIn, so ${one ? "it stays" : `${posted === 1 ? "that one stays" : `those ${posted} stay`}`}.`,
+    );
+  } else {
+    if (onLinkedIn > 0) {
+      parts.push(one ? "It's deleted on LinkedIn too, with its likes and comments." : `${plural(onLinkedIn, "of them is", "of them are")} deleted on LinkedIn too.`);
+    }
+    if (byHand > 0) {
+      parts.push(
+        one
+          ? "It was posted by hand, so the app can't delete it on LinkedIn: delete it there yourself."
+          : `${plural(byHand, "was", "were")} posted by hand: delete ${byHand === 1 ? "it" : "those"} on LinkedIn yourself.`,
+      );
+    }
   }
   if (running > 0) {
     parts.push(one ? "Its save stops and what it downloaded so far is removed." : `${plural(running, "save", "saves")} still running stop.`);
@@ -533,6 +563,7 @@ function SavedVideoCard({
   onDownload,
   onSaveAgain,
   onTryAgain,
+  onRemove,
   onDelete,
 }: {
   video: api.VideoItem;
@@ -550,13 +581,17 @@ function SavedVideoCard({
   onSaveAgain: () => void;
   /** A failed save: starts at once. */
   onTryAgain: () => void;
-  onDelete: () => void;
+  /** Remove from LinkedIn (Marketing Head, Director, Admin); left out for everyone else. */
+  onRemove?: () => void;
+  /** Left out when the person may not delete it (it is on LinkedIn). */
+  onDelete?: () => void;
 }) {
   const saved = video.saved;
   if (!saved) return null;
   const ready = saved.status === "ready";
   const quality = qualityLabel(saved.resolution);
   const low = isLowQuality(saved);
+  const tryState = saved.posted_at ? null : saved.publish_attempt?.state;
 
   let state;
   if (starting) {
@@ -578,12 +613,14 @@ function SavedVideoCard({
     state = (
       <div className="ui-saved-state">
         <StatusChip kind="video" value={videoStatusValue(saved)} />
-        {isDueVideo(saved) && <StatusChip tone="danger" label="Due now" withIcon={false} />}
+        {isDueVideo(saved) && tryState !== "Sending" && <StatusChip tone="danger" label="Due now" withIcon={false} />}
+        {tryState === "Unknown" && <StatusChip tone="warning" label="Check LinkedIn" />}
+        {tryState === "Sending" && <StatusChip tone="info" label="Publishing…" />}
         <span className="ui-saved-meta">
           {saved.posted_at
             ? `Posted ${formatDate(saved.posted_at)}${saved.posted_by ? ` by ${saved.posted_by}` : ""}`
             : saved.review_stage === "scheduled" && saved.scheduled_for
-              ? `Scheduled for ${formatDateTime(saved.scheduled_for)}`
+              ? `Scheduled for ${formatDateTime(saved.scheduled_for)}${saved.auto_publish ? " · posts by itself" : ""}`
               : `Saved ${saved.saved_at ? formatDate(saved.saved_at) : ""}${saved.saved_by ? ` by ${saved.saved_by}` : ""}`}
         </span>
       </div>
@@ -714,7 +751,7 @@ function SavedVideoCard({
             {ready && isPostableVideo(saved) && (
               <Menu.Item leftSection={<IconCalendarEvent size={16} stroke={1.75} aria-hidden="true" />} onClick={onSchedule}>
                 {saved.review_stage === "scheduled" ? "Change time" : "Schedule"}
-                <span className="ui-menu-hint">A reminder at the IST time you pick</span>
+                <span className="ui-menu-hint">Posted at the IST time you pick</span>
               </Menu.Item>
             )}
             {ready && saved.review_stage === "scheduled" && (
@@ -741,10 +778,20 @@ function SavedVideoCard({
             >
               Open on YouTube
             </Menu.Item>
-            <Menu.Divider />
-            <Menu.Item data-danger leftSection={<IconTrash size={16} stroke={1.75} aria-hidden="true" />} onClick={onDelete}>
-              {saved.status === "saving" ? "Stop and delete" : "Delete"}
-            </Menu.Item>
+            {(onRemove && saved.review_stage === "posted") || onDelete ? <Menu.Divider /> : null}
+            {onRemove && ready && saved.review_stage === "posted" && (
+              <Menu.Item data-danger leftSection={<IconLinkOff size={16} stroke={1.75} aria-hidden="true" />} onClick={onRemove}>
+                {saved.removable_on_linkedin ? "Remove from LinkedIn" : "Move back to Ready to post"}
+                <span className="ui-menu-hint">
+                  {saved.removable_on_linkedin ? "Deleted there; back in Ready to post" : "It was posted by hand"}
+                </span>
+              </Menu.Item>
+            )}
+            {onDelete && (
+              <Menu.Item data-danger leftSection={<IconTrash size={16} stroke={1.75} aria-hidden="true" />} onClick={onDelete}>
+                {saved.status === "saving" ? "Stop and delete" : "Delete"}
+              </Menu.Item>
+            )}
           </Menu.Dropdown>
         </Menu>
       </div>

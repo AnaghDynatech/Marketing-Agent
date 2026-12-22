@@ -460,6 +460,10 @@ export interface ContentPostSummary {
   /** A reviewer sent it back with comments and it is waiting in Drafting for the creator to fix. */
   changes_requested: boolean;
   created_at: string | null;
+  /** It is on LinkedIn (Posted): only a Marketing Head, Director or Admin can delete it. */
+  on_linkedin: boolean;
+  /** Deleting it deletes it on LinkedIn too (the app knows its ID); otherwise it was posted by hand. */
+  removable_on_linkedin: boolean;
   platforms: {
     platform: string;
     status: string;
@@ -526,8 +530,25 @@ export interface SelectedContentItem {
   /** Ready to post | Scheduled | Posted */
   status: string;
   scheduled_for: string | null;
+  /** Who set the schedule. */
+  scheduled_by: string | null;
+  /** At its scheduled time the app publishes it by itself (LinkedIn is set up); otherwise the time brings a
+   * reminder. */
+  auto_publish: boolean;
   posted_at: string | null;
   post_url: string | null;
+  /** Posted, and Remove from LinkedIn deletes it there too (the app knows its ID). False: it was posted by hand, so
+   * Remove only moves it back to Ready to post. */
+  removable_on_linkedin: boolean;
+  /** The app's latest try at publishing it on LinkedIn; null when it was never tried. */
+  publish_attempt: PublishAttempt | null;
+}
+
+/** Sending: being published now. Rejected: LinkedIn refused, nothing posted. Unknown: it may be on LinkedIn, so a
+ * person checks before it is tried again. */
+export interface PublishAttempt {
+  state: "Sending" | "Posted" | "Rejected" | "Unknown";
+  at: string | null;
 }
 
 export interface GenerateContentResultItem {
@@ -631,18 +652,35 @@ export interface SavedVideo {
   resolution: number | null;
   saved_at: string | null;
   saved_by: string | null;
-  /** Set when someone posted it on LinkedIn and confirmed it here. */
+  /** Set once it is on LinkedIn: the app posted it, or someone posted it by hand and confirmed it here. */
   posted_at: string | null;
   posted_by: string | null;
   post_url: string | null;
-  /** While it is scheduled (stage scheduled): when to post it, and who set that. A reminder; a person posts it. */
+  /** While it is scheduled (stage scheduled): when to post it, and who set that. */
   scheduled_for: string | null;
   scheduled_by: string | null;
+  /** Scheduled, and the app posts it on LinkedIn by itself at that time (LinkedIn is set up); otherwise a reminder. */
+  auto_publish: boolean;
+  /** The app's latest try at posting it on LinkedIn; null when it never tried. */
+  publish_attempt: VideoPublishAttempt | null;
+  /** Posted, and Remove from LinkedIn can delete it there too (the app knows its ID); otherwise it was posted by hand
+   * and only moves back to Ready to post. */
+  removable_on_linkedin: boolean;
   /** Where its LinkedIn caption's review is (Marketing, then the Director); it can be scheduled or posted once
    * ready_to_post (or scheduled). */
   review_stage: VideoReviewStage;
   /** Back in draft because a reviewer asked for changes (their comment is in getVideoReview). */
   changes_requested: boolean;
+}
+
+/** The app's try at posting a saved video on LinkedIn. Sending: uploading in the background (step says how far: the
+ * upload, LinkedIn processing it, creating the post). Posted. Rejected: LinkedIn refused, nothing was posted (message
+ * says why). Unknown: LinkedIn didn't confirm the post, so it may be there: check before trying again. */
+export interface VideoPublishAttempt {
+  state: "Sending" | "Posted" | "Rejected" | "Unknown";
+  step: "upload" | "processing" | "post" | null;
+  message: string | null;
+  at: string | null;
 }
 
 /** draft: never sent for approval, or sent back; ready_to_post: the Director approved the caption; scheduled: approved,
@@ -791,13 +829,19 @@ export function listSavedVideos(
   return request<SavedVideoListResponse>(`/videos/saved?${params}`, {}, token);
 }
 
-/** Deletes saved videos (saved video ids): their MP4s and records. One still saving stops downloading. The videos stay
- * in the Video Agent's list, where Save downloads them again. Ids that don't exist any more are skipped. */
-export function deleteSavedVideos(
-  token: string,
-  savedIds: number[],
-): Promise<{ deleted: number[]; freed_bytes: number }> {
-  return request<{ deleted: number[]; freed_bytes: number }>(
+/** What deleting saved videos did: the ids deleted, the bytes freed, and the ones kept with the reason (on LinkedIn and
+ * the person isn't a Marketing Head, Director or Admin; LinkedIn didn't delete it there; being posted right now). */
+export interface DeletedSavedVideos {
+  deleted: number[];
+  freed_bytes: number;
+  skipped: { id: number; reason: string }[];
+}
+
+/** Deletes saved videos (saved video ids): their MP4s and records. One still saving stops downloading; one on
+ * LinkedIn is deleted there first (Marketing Head, Director, Admin only). The videos stay in the Video Agent's list,
+ * where Save downloads them again. Ids that don't exist any more are left out. */
+export function deleteSavedVideos(token: string, savedIds: number[]): Promise<DeletedSavedVideos> {
+  return request<DeletedSavedVideos>(
     "/videos/saved/delete",
     { method: "POST", body: JSON.stringify({ ids: savedIds }) },
     token,
@@ -843,8 +887,43 @@ export function listApprovedVideos(token: string, industry: string): Promise<App
   return request<ApprovedVideo[]>(`/videos/approved?industry=${encodeURIComponent(industry)}`, {}, token);
 }
 
-/** Someone posted the saved video on LinkedIn, with its approved caption, and confirms it here, optionally with the
- * link to the post. Only once the Director approved it (scheduled or not). */
+/** How the app's latest try at posting a saved video on LinkedIn is going, and the video as the lists show it. */
+export interface VideoPublishState {
+  attempt: VideoPublishAttempt | null;
+  video: VideoItem;
+}
+
+/** Start posting the saved video on LinkedIn now, with its approved caption (anyone signed in). Answers at once with the
+ * try Sending: the upload runs in the background (minutes); check back with getVideoPublishState. 409 when it can't
+ * start; `confirmNotPosted` after an unconfirmed try, once someone checked LinkedIn and it isn't there. */
+export function publishVideo(token: string, savedId: number, confirmNotPosted = false): Promise<VideoPublishState> {
+  return request<VideoPublishState>(
+    `/videos/saved/${savedId}/publish`,
+    { method: "POST", body: JSON.stringify({ confirm_not_posted: confirmNotPosted }) },
+    token,
+  );
+}
+
+export function getVideoPublishState(token: string, savedId: number): Promise<VideoPublishState> {
+  return request<VideoPublishState>(`/videos/saved/${savedId}/publish`, {}, token);
+}
+
+/** Take a posted video off LinkedIn; it goes back to Ready to post (Marketing Head, Director, Admin). `appOnly` for a
+ * video someone posted by hand: only move it back. 409 when it can't, 502 with LinkedIn's reason; nothing changes then. */
+export function removeVideoFromLinkedIn(
+  token: string,
+  savedId: number,
+  appOnly = false,
+): Promise<Removal & { video: VideoItem }> {
+  return request<Removal & { video: VideoItem }>(
+    `/videos/saved/${savedId}/remove-from-linkedin`,
+    { method: "POST", body: JSON.stringify({ app_only: appOnly }) },
+    token,
+  );
+}
+
+/** Someone posted the saved video on LinkedIn by hand, with its approved caption, and confirms it here, optionally with
+ * the link to the post. Only once the Director approved it (scheduled or not). */
 export function markVideoPosted(token: string, savedId: number, postUrl?: string): Promise<VideoItem> {
   return request<VideoItem>(
     `/videos/saved/${savedId}/mark-posted`,
@@ -1168,6 +1247,121 @@ export function markPosted(
 
 export function listUsers(token: string): Promise<User[]> {
   return request<User[]>("/admin/users", {}, token);
+}
+
+// ---- LinkedIn posting (backend app/linkedin.py; settings live in backend/.env) ----
+
+export type LinkedInState =
+  | "not_set_up"
+  | "ready"
+  | "expires_soon"
+  | "token_expired"
+  | "token_revoked"
+  | "token_invalid"
+  | "bad_client"
+  | "missing_scopes"
+  | "no_profile"
+  | "no_page_access"
+  | "unreachable";
+
+export interface LinkedInStatus {
+  state: LinkedInState;
+  /** ready or expires_soon */
+  can_post: boolean;
+  /** What to do, as a sentence; null when ready. */
+  message: string | null;
+  configured: boolean;
+  /** Names of the empty settings in backend/.env (never their values). */
+  missing_settings: string[];
+  /** "profile": the token owner's own profile; "page": the company page in LINKEDIN_ORGANIZATION_ID. */
+  target: "profile" | "page" | null;
+  organization_id: string | null;
+  page_url: string | null;
+  /** The profile's name, when posting to a personal profile. */
+  author_name: string | null;
+  /** Link to that profile on LinkedIn, when LinkedIn gave its public name. */
+  profile_url: string | null;
+  expires_at: string | null;
+  days_left: number | null;
+  missing_scopes: string[];
+  checked_at: string;
+}
+
+export function linkedinStatus(token: string, refresh = false): Promise<LinkedInStatus> {
+  return request<LinkedInStatus>(`/linkedin/status${refresh ? "?refresh=true" : ""}`, {}, token);
+}
+
+/** posted: it's on LinkedIn (post_url links it). rejected: LinkedIn refused, nothing posted. unknown: no answer came
+ * back, so it may be on LinkedIn: check before trying again. */
+export interface PublishOutcome {
+  state: "posted" | "rejected" | "unknown";
+  message: string;
+  post_url: string | null;
+}
+
+/** Publish the post's approved version on LinkedIn now (anyone signed in). 409 when it can't be published;
+ * `confirmNotPosted` after an unconfirmed try, once someone checked LinkedIn and it isn't there. */
+export function publishPost(token: string, postId: number, confirmNotPosted = false): Promise<PublishOutcome> {
+  return request<PublishOutcome>(
+    `/linkedin/posts/${postId}/publish`,
+    { method: "POST", body: JSON.stringify({ confirm_not_posted: confirmNotPosted }) },
+    token,
+  );
+}
+
+/** removed: deleted on LinkedIn too. moved_back: it was posted by hand, so only the app changed. */
+export interface Removal {
+  state: "removed" | "moved_back";
+  message: string;
+}
+
+/** Take a posted post off LinkedIn; it goes back to Ready to post (Marketing Head, Director, Admin). `appOnly` for a
+ * post someone posted by hand: only move it back. 409 when it can't, 502 with LinkedIn's reason; nothing changes then. */
+export function removeFromLinkedIn(token: string, postId: number, appOnly = false): Promise<Removal> {
+  return request<Removal>(
+    `/linkedin/posts/${postId}/remove`,
+    { method: "POST", body: JSON.stringify({ app_only: appOnly }) },
+    token,
+  );
+}
+
+/** One row of the Admin's Activity log. */
+export interface ActivityItem {
+  id: number;
+  at: string | null;
+  /** Who did it; null for a failed sign-in with an email no account has. */
+  user: { id: number; name: string; email: string } | null;
+  action: string;
+  kind: "sign_in" | "posting" | "other";
+  /** danger: refused or failed; warning: unclear (LinkedIn didn't confirm). */
+  tone: "danger" | "warning" | null;
+  /** What happened, as a plain line. */
+  summary: string;
+  /** What it was about; link is an app path while it still exists. */
+  item: { title: string; link: string | null } | null;
+  post_url: string | null;
+  /** Short lines for the Details column: the email typed, the address it came from, LinkedIn's message. */
+  extra: string[];
+}
+
+export interface ActivityPage {
+  total: number;
+  page: number;
+  page_size: number;
+  items: ActivityItem[];
+}
+
+export type ActivityKind = "all" | "sign_ins" | "posting";
+
+export function listActivity(
+  token: string,
+  filters: { kind: ActivityKind; userId: number | null; dateFrom: string | null; dateTo: string | null; page: number },
+): Promise<ActivityPage> {
+  const params = new URLSearchParams({ kind: filters.kind, page: String(filters.page) });
+  if (filters.userId !== null) params.set("user_id", String(filters.userId));
+  if (filters.dateFrom) params.set("date_from", filters.dateFrom);
+  if (filters.dateTo) params.set("date_to", filters.dateTo);
+  return request<ActivityPage>(`/admin/activity?${params}`, {}, token);
 }
 
 export function updateUserRole(token: string, userId: number, role: string): Promise<User> {

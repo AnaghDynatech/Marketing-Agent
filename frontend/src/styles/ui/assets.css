@@ -691,3 +691,99 @@
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
 }
+/* Post now: the approved post as it will go out (image whole, caption beside it) */
+.ui-postnow-preview {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+  margin: 0 0 16px;
+  padding: 12px;
+  border-radius: 12px;
+  background-color: var(--surface-subtle);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+}
+.ui-postnow-preview img,
+.ui-postnow-preview-noimage {
+  width: 100%;
+  aspect-ratio: 4 / 5;
+  border-radius: 8px;
+  background-color: var(--surface-field);
+  object-fit: contain;
+}
+.ui-postnow-preview-noimage {
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.ui-postnow-preview-text {
+  min-width: 0;
+  max-height: 220px;
+  overflow: auto;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ui-postnow-preview-text:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.ui-postnow-preview-tags {
+  margin: 8px 0 0;
+  color: var(--text-link);
+}
+/* A saved video's still instead of the image (Post on LinkedIn for a video). */
+.ui-postnow-preview[data-media='video'] {
+  grid-template-columns: 168px minmax(0, 1fr);
+}
+.ui-postnow-preview-video {
+  display: grid;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 8px;
+  background-color: var(--surface-media);
+  place-items: center;
+}
+.ui-postnow-preview .ui-postnow-preview-video img {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  border-radius: 0;
+  object-fit: cover;
+}
+@media (max-width: 520px) {
+  .ui-postnow-preview,
+  .ui-postnow-preview[data-media='video'] {
+    grid-template-columns: 72px minmax(0, 1fr);
+  }
+}
+
+/* While the app posts a video: what it's doing, and that the dialog can be closed. */
+.ui-video-sending {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  margin: 0 0 16px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background-color: var(--status-info-bg);
+  box-shadow: inset 0 0 0 1px var(--status-info-border);
+}
+.ui-video-sending-step {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--text-primary);
+}
+.ui-video-sending-note {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-secondary);
+}

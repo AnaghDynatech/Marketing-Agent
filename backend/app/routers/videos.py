@@ -7,10 +7,12 @@ Save downloads a kept video from YouTube in its highest resolution, in the backg
 app's file storage, recorded in `saved_videos`, and reads its transcript. A saved video plays in the app (Preview)
 through a short-lived link. In the Preview, AI writes its LinkedIn caption from the transcript (app/video_captions.py);
 the person edits it and sends it for approval: Marketing, then the Director (app/video_reviews.py,
-app/routers/video_reviews.py). The app doesn't post to LinkedIn itself: once the Director approved, anyone can
-schedule it (a reminder at an IST time: app/scheduler.py) or post it now, as for approved posts: the person downloads
-the MP4, posts it there with the approved caption and confirms it here (mark-posted). Approved videos are listed on
-the Approved page too (GET /videos/approved).
+app/routers/video_reviews.py). Once the Director approved, anyone can post it on LinkedIn from the app (publish: the
+upload runs in the background, app/linkedin_video_posting.py) or schedule it (the app posts it at that IST time:
+app/scheduler.py), as for approved posts; or post it by hand: download the MP4, post it there with the approved caption
+and confirm it here (mark-posted). A Marketing Head, Director or Admin can take it off LinkedIn again
+(remove-from-linkedin), and only they can delete a saved video that is on LinkedIn (it is deleted there first).
+Approved videos are listed on the Approved page too (GET /videos/approved).
 """
 from __future__ import annotations
 
@@ -26,15 +28,17 @@ from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
-from app import video_captions, video_saves
+from app import linkedin, video_captions, video_saves
+from app import linkedin_video_posting as video_posting
 from app import video_reviews as reviews
-from app.auth import CurrentUser, get_current_user, get_signed_in_user_id
-from app.db.models import AuditLog, Industry, Job, SavedVideo, User, VideoReview
+from app.auth import CurrentUser, get_current_user, get_signed_in_user_id, require_roles
+from app.db.models import AuditLog, Industry, Job, SavedVideo, User, VideoPostAttempt, VideoReview
 from app.db.models import Video as VideoRow
 from app.db.session import get_session
 from app.storage import resolve_saved_video_path
 from app.video_saves import FAILED, READY, SAVING
-from app.workflow import STAGE_DIRECTOR, parse_ist_schedule
+from app.linkedin_posting import PublishRefused
+from app.workflow import ATTEMPT_SENDING, LINKEDIN_REMOVE_ROLES, STAGE_DIRECTOR, parse_ist_schedule
 from research_agent.config import load_config
 from video_agent.agent import DEFAULT_VIDEOS_PER_RUN, MAX_VIDEOS_PER_RUN, run_video_agent, video_item
 
@@ -55,6 +59,16 @@ class ScheduleVideoRequest(BaseModel):
 
 class DeleteSavedVideosRequest(BaseModel):
     ids: list[int]
+
+
+class PublishVideoRequest(BaseModel):
+    # True after a try LinkedIn didn't confirm, once someone checked LinkedIn and the video isn't there.
+    confirm_not_posted: bool = False
+
+
+class RemoveVideoRequest(BaseModel):
+    # The video was posted by hand and the app knows no ID to delete it by: only move it back to Ready to post.
+    app_only: bool = False
 
 
 # The Saved videos page's states (app/video_reviews.py saved_state): a saved file is a draft, in review (Marketing or
@@ -107,6 +121,8 @@ def _items(session, rows: list[VideoRow]) -> list[dict]:
     user_ids = {uid for s in saved.values() for uid in (s.saved_by_id, s.posted_by_id, s.scheduled_by_id) if uid}
     names = dict(session.query(User.id, User.name).filter(User.id.in_(user_ids)).all()) if user_ids else {}
     latest = reviews.latest_reviews(session, [s.id for s in saved.values()])
+    attempts = video_posting.latest_attempts(session, [s.id for s in saved.values()])
+    linkedin_set_up = linkedin.linkedin_settings() is not None
 
     def saved_item(s: SavedVideo | None, duration: int | None) -> dict | None:
         if s is None:
@@ -125,9 +141,20 @@ def _items(session, rows: list[VideoRow]) -> list[dict]:
             "posted_at": _iso(s.posted_at),
             "posted_by": names.get(s.posted_by_id),
             "post_url": s.post_url,
-            # When it is scheduled to be posted (a reminder), while it is: once posted, posted_at says when.
+            # When it is scheduled to be posted, while it is: once posted, posted_at says when.
             "scheduled_for": _iso(s.scheduled_for) if stage == reviews.SCHEDULED else None,
             "scheduled_by": names.get(s.scheduled_by_id) if stage == reviews.SCHEDULED else None,
+            # At its scheduled time the app posts it on LinkedIn by itself (LinkedIn is set up); otherwise the time
+            # only brings a reminder.
+            "auto_publish": bool(stage == reviews.SCHEDULED and s.scheduled_by_id and linkedin_set_up),
+            # The app's latest try at posting it on LinkedIn: state Sending | Posted | Rejected | Unknown, with step
+            # (upload | processing | post) while Sending and LinkedIn's message when it didn't post it.
+            "publish_attempt": video_posting.attempt_view(attempts.get(s.id)),
+            # Remove from LinkedIn can delete it there too (the app knows its ID); otherwise it was posted by hand
+            # and only moves back to Ready to post.
+            "removable_on_linkedin": (
+                s.posted_at is not None and linkedin.deletable_urn(s.platform_post_id, s.post_url) is not None
+            ),
             # draft | marketing_review | director_review | ready_to_post | scheduled | posted (app/video_reviews.py)
             "review_stage": stage,
             "changes_requested": reviews.changes_requested(stage, latest.get(s.id)),
@@ -327,25 +354,66 @@ def list_saved_videos(
         return {"total": total, "items": _items(session, rows), "summary": summary}
 
 
-def _delete_saved(ids: list[int], user_id: int) -> dict:
+ON_LINKEDIN_ROLES = "Only a Marketing Head, Director or Admin can delete a video that is on LinkedIn."
+BEING_POSTED = "It's being posted on LinkedIn right now. Try again once that's done."
+
+
+def _delete_saved(ids: list[int], user: CurrentUser) -> dict:
     """Deletes saved videos: their records and files. One still saving stops its download (which then removes its own
-    files). The videos stay in the Video Agent's kept videos, where Save can download them again."""
+    files). The videos stay in the Video Agent's kept videos, where Save can download them again.
+
+    A video that is on LinkedIn can only be deleted by a Marketing Head, Director or Admin, and the app deletes it on
+    LinkedIn first when it knows its ID (it posted it, or the pasted link has one); when LinkedIn refuses, the video
+    stays. A video being posted right now stays too. Those are `skipped`, each with the reason and the HTTP status the
+    single delete answers."""
+    skipped: list[dict] = []
+    on_linkedin: dict[int, tuple[str | None, str | None]] = {}
     with get_session() as session:
         rows = session.query(SavedVideo).filter(SavedVideo.id.in_(ids)).all()
+        attempts = video_posting.latest_attempts(session, [r.id for r in rows])
+        for r in rows:
+            view = video_posting.attempt_view(attempts.get(r.id))
+            if view and view["state"] == ATTEMPT_SENDING:
+                skipped.append({"id": r.id, "reason": BEING_POSTED, "status": 409})
+            elif r.posted_at is not None and user.role not in LINKEDIN_REMOVE_ROLES:
+                skipped.append({"id": r.id, "reason": ON_LINKEDIN_ROLES, "status": 403})
+            elif r.posted_at is not None:
+                on_linkedin[r.id] = (r.platform_post_id, r.post_url)
+
+    # On LinkedIn first, outside any transaction: no row stays locked while LinkedIn answers.
+    deleted_urns: dict[int, str | None] = {}
+    for saved_id, (known_id, link) in on_linkedin.items():
+        try:
+            removed = linkedin.delete_published(known_id, link)
+        except linkedin.LinkedInError as exc:
+            skipped.append({"id": saved_id, "reason": f"It wasn't deleted, because LinkedIn didn't delete it there. "
+                                                      f"{exc.message}", "status": 502})
+            continue
+        deleted_urns[saved_id] = linkedin.deletable_urn(known_id, link) if removed else None
+
+    keep = {item["id"] for item in skipped}
+    with get_session() as session:
+        rows = session.query(SavedVideo).filter(SavedVideo.id.in_([i for i in ids if i not in keep])).all()
         gone = [(r.id, r.status, r.file_link, r.file_size or 0) for r in rows]
-        # Its review history goes with it (the table's foreign key cascades too; this also covers SQLite).
-        session.query(VideoReview).filter(VideoReview.saved_video_id.in_([g[0] for g in gone])).delete(
+        gone_ids = [g[0] for g in gone]
+        # Its review history and posting tries go with it (the tables' foreign keys cascade too; this also covers
+        # SQLite).
+        session.query(VideoReview).filter(VideoReview.saved_video_id.in_(gone_ids)).delete(synchronize_session=False)
+        session.query(VideoPostAttempt).filter(VideoPostAttempt.saved_video_id.in_(gone_ids)).delete(
             synchronize_session=False
         )
+        titles = dict(session.query(VideoRow.id, VideoRow.title).filter(VideoRow.id.in_([r.video_id for r in rows])))
         for r in rows:
             session.add(
                 AuditLog(
-                    user_id=user_id,
+                    user_id=user.id,
                     action="delete_saved_video",
                     entity_type="video",
                     entity_id=str(r.video_id),
-                    details={"status": r.status, "file_size": r.file_size, "resolution": r.resolution,
-                             "was_posted": r.posted_at is not None},
+                    details={"title": titles.get(r.video_id), "saved_video_id": r.id, "status": r.status,
+                             "file_size": r.file_size, "resolution": r.resolution,
+                             "was_posted": r.posted_at is not None, "post_url": r.post_url,
+                             "deleted_on_linkedin": deleted_urns.get(r.id)},
                 )
             )
             session.delete(r)
@@ -354,23 +422,34 @@ def _delete_saved(ids: list[int], user_id: int) -> dict:
             video_saves.stop(saved_id)
         else:
             video_saves.remove_files(file_link)
-    return {"deleted": [g[0] for g in gone], "freed_bytes": sum(g[3] for g in gone if g[1] == READY)}
+    return {
+        "deleted": [g[0] for g in gone],
+        "freed_bytes": sum(g[3] for g in gone if g[1] == READY),
+        "skipped": [{"id": item["id"], "reason": item["reason"]} for item in skipped],
+        "_statuses": {item["id"]: item["status"] for item in skipped},
+    }
 
 
 @router.delete("/saved/{saved_id}", status_code=204)
 def delete_saved_video(saved_id: int, current_user: CurrentUser = Depends(get_current_user)) -> None:
-    """Deletes a saved video (see _delete_saved)."""
-    if not _delete_saved([saved_id], current_user.id)["deleted"]:
+    """Deletes a saved video (see _delete_saved): 403 when it is on LinkedIn and the person isn't a Marketing Head,
+    Director or Admin; 502 when LinkedIn didn't delete it there; 409 while it is being posted."""
+    result = _delete_saved([saved_id], current_user)
+    if result["skipped"]:
+        raise HTTPException(status_code=result["_statuses"][saved_id], detail=result["skipped"][0]["reason"])
+    if not result["deleted"]:
         raise HTTPException(status_code=404, detail=NO_SAVED_VIDEO)
 
 
 @router.post("/saved/delete")
 def delete_saved_videos(payload: DeleteSavedVideosRequest, current_user: CurrentUser = Depends(get_current_user)) -> dict:
-    """Deletes several saved videos at once (see _delete_saved); ids that don't exist (any more) are skipped. Answers
-    with the ids deleted and the bytes freed."""
+    """Deletes several saved videos at once (see _delete_saved); ids that don't exist (any more) are left out. Answers
+    with the ids deleted, the bytes freed and the ones skipped, each with the reason."""
     if not payload.ids:
-        return {"deleted": [], "freed_bytes": 0}
-    return _delete_saved(payload.ids[:200], current_user.id)
+        return {"deleted": [], "freed_bytes": 0, "skipped": []}
+    result = _delete_saved(payload.ids[:200], current_user)
+    result.pop("_statuses")
+    return result
 
 
 @router.post("/saved/{saved_id}/save-again")
@@ -510,8 +589,9 @@ def schedule_video(
     saved_id: int, payload: ScheduleVideoRequest, current_user: CurrentUser = Depends(get_current_user)
 ) -> dict:
     """Sets (or changes) the time to post the saved video, in IST, as for an approved post. Anyone signed in, once the
-    Director approved its caption. When the time arrives, whoever scheduled and saved it get a reminder
-    (app/scheduler.py); a person posts it on LinkedIn. Answers the video as the lists show it."""
+    Director approved its caption. When the time arrives the app posts it on LinkedIn by itself (app/scheduler.py);
+    when it can't, whoever scheduled and saved it get a reminder to post it by hand. Answers the video as the lists
+    show it."""
     try:
         when = parse_ist_schedule(payload.scheduled_at_ist)
     except ValueError as exc:
@@ -563,9 +643,9 @@ def unschedule_video(saved_id: int, current_user: CurrentUser = Depends(get_curr
 def mark_video_posted(
     saved_id: int, payload: MarkVideoPostedRequest, current_user: CurrentUser = Depends(get_current_user)
 ) -> dict:
-    """Someone posted the saved video on LinkedIn, with its approved caption, and confirms it here, optionally with the
-    link to the post. Only once the Director approved it (scheduled or not). Whoever saved it or sent it for approval
-    hears of it, as for a post. The app never marks a video as posted by itself."""
+    """Someone posted the saved video on LinkedIn by hand, with its approved caption, and confirms it here, optionally
+    with the link to the post. Only once the Director approved it (scheduled or not). Whoever saved it or sent it for
+    approval hears of it, as for a post."""
     url = (payload.post_url or "").strip() or None
     if url is not None and not url.lower().startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="The link to the post should start with https://")
@@ -573,6 +653,10 @@ def mark_video_posted(
         raise HTTPException(status_code=400, detail="The link to the post is too long.")
     with get_session() as session:
         saved, latest = _postable_saved_video(session, saved_id, "marking it as posted", "posted")
+        attempt = video_posting.attempt_view(video_posting.latest_attempt(session, saved_id))
+        if attempt and attempt["state"] == ATTEMPT_SENDING:
+            raise HTTPException(status_code=409, detail="The app is posting this video on LinkedIn right now. Wait "
+                                                        "until that's done.")
         saved.posted_at = datetime.now(timezone.utc)
         saved.posted_by_id = current_user.id
         saved.post_url = url
@@ -590,12 +674,62 @@ def mark_video_posted(
                 action="mark_video_posted",
                 entity_type="video",
                 entity_id=str(saved.video_id),
-                details={"post_url": url, "caption": latest.caption, "review_id": latest.id,
+                details={"title": video.title, "saved_video_id": saved_id, "post_url": url,
+                         "caption": latest.caption, "review_id": latest.id,
                          "scheduled_for_utc": _iso(saved.scheduled_for)},
             )
         )
         session.flush()
         return _items(session, [video])[0]
+
+
+def _publish_state(saved_id: int) -> dict:
+    """The video's latest try at posting it on LinkedIn (attempt) and the video as the lists show it (video)."""
+    with get_session() as session:
+        saved = session.get(SavedVideo, saved_id)
+        if saved is None:
+            raise HTTPException(status_code=404, detail=NO_SAVED_VIDEO)
+        attempt = video_posting.attempt_view(video_posting.latest_attempt(session, saved_id))
+        return {"attempt": attempt, "video": _items(session, [session.get(VideoRow, saved.video_id)])[0]}
+
+
+@router.post("/saved/{saved_id}/publish")
+def publish_video(saved_id: int, payload: PublishVideoRequest | None = None,
+                  current_user: CurrentUser = Depends(get_current_user)) -> dict:
+    """Starts posting the saved video on LinkedIn now, with the caption the Director approved, as the profile or page in
+    backend/.env (anyone signed in). Answers at once with the try in state Sending: the upload and LinkedIn's processing
+    run in the background (minutes); GET this path to check back. 409 (or 404) when it can't start; nothing is sent
+    then."""
+    confirm = payload.confirm_not_posted if payload else False
+    try:
+        video_posting.start(saved_id, current_user.id, confirm_not_posted=confirm)
+    except PublishRefused as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from None
+    return _publish_state(saved_id)
+
+
+@router.get("/saved/{saved_id}/publish")
+def video_publish_state(saved_id: int, _user: CurrentUser = Depends(get_current_user)) -> dict:
+    """How the latest try at posting the saved video on LinkedIn is going (null when the app never tried), and the
+    video as the lists show it. The dialog asks every few seconds while the try is Sending."""
+    return _publish_state(saved_id)
+
+
+@router.post("/saved/{saved_id}/remove-from-linkedin")
+def remove_video_from_linkedin(
+    saved_id: int,
+    payload: RemoveVideoRequest | None = None,
+    current_user: CurrentUser = Depends(require_roles(*LINKEDIN_REMOVE_ROLES)),
+) -> dict:
+    """Takes a posted video off LinkedIn (deleted there when the app knows its ID) and back to Ready to post, its
+    schedule cleared (Marketing Head, Director, Admin). Answers state removed | moved_back, a message, and the video
+    as the lists show it. Nothing changes when LinkedIn refuses (502) or it can't be done (409)."""
+    try:
+        done = video_posting.remove(saved_id, current_user.id, app_only=payload.app_only if payload else False)
+    except PublishRefused as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from None
+    state = _publish_state(saved_id)
+    return {"state": done.state, "message": done.message, "video": state["video"]}
 
 
 @router.get("/approved")

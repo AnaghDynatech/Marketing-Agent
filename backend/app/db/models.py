@@ -155,8 +155,9 @@ class SavedVideo(Base):
     """A kept video downloaded from YouTube in its highest resolution (Save on the Video Agent page, app/video_saves.py)
     so it can be previewed in the app and posted on LinkedIn. The MP4 is in the app's file storage (app/storage.py
     SAVED_VIDEO_ROOT); this row says where, who saved it, when it is scheduled to be posted (once the Director approved
-    its caption: VideoReview) and, once someone posted it on LinkedIn and confirmed it here, who posted it and the
-    link. The app doesn't post to LinkedIn itself."""
+    its caption: VideoReview) and, once it is on LinkedIn, who posted it and the link: the app posted it
+    (app/linkedin_video_posting.py; each try is a VideoPostAttempt) or someone posted it by hand and confirmed it
+    here."""
 
     __tablename__ = "saved_videos"
 
@@ -176,12 +177,15 @@ class SavedVideo(Base):
     posted_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     post_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     # Once the Director approved its caption, anyone can schedule it (stored in UTC, shown in IST), as for an approved
-    # post: when the time arrives, whoever scheduled and saved it get a reminder (app/scheduler.py), sent once
-    # (due_notified_at). A person posts it on LinkedIn and confirms it here. Added by
+    # post: when the time arrives the app posts it on LinkedIn (app/scheduler.py), handled once (due_notified_at);
+    # when it can't, whoever scheduled and saved it get a reminder to post it by hand. Added by
     # scripts/add_video_schedule_columns.py.
     scheduled_for: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     scheduled_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     due_notified_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The LinkedIn post's ID (urn:li:share:...) once the app posted it, so Remove from LinkedIn can delete it there.
+    # Added by scripts/add_linkedin_video_posting.py.
+    platform_post_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
 
 class VideoReview(Base):
@@ -474,6 +478,27 @@ class PostAttempt(Base):
     attempted_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class VideoPostAttempt(Base):
+    """One try at posting a saved video on LinkedIn from the app (app/linkedin_video_posting.py), like PostAttempt for
+    a post. The upload runs in the background, so `step` says how far a Sending try has got (upload | processing |
+    post) and `message` keeps LinkedIn's reason for a Rejected or Unknown one, for the dialog that checks back.
+    Added by scripts/add_linkedin_video_posting.py."""
+
+    __tablename__ = "video_post_attempts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    saved_video_id: Mapped[int] = mapped_column(ForeignKey("saved_videos.id", ondelete="CASCADE"), index=True)
+    state: Mapped[str] = mapped_column(String(20))  # Sending | Posted | Rejected | Unknown
+    step: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    response_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    platform_post_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    video_urn: Mapped[str | None] = mapped_column(String(200), nullable=True)  # urn:li:video:... once uploaded
+    attempted_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    attempted_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Notification(Base):
     __tablename__ = "notifications"
 
@@ -504,4 +529,5 @@ class AuditLog(Base):
     entity_type: Mapped[str] = mapped_column(String(50))
     entity_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
     details: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Indexed for the Activity log's newest-first pages (scripts/add_linkedin_video_posting.py).
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)

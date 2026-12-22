@@ -39,12 +39,14 @@ SIGN_IN_FAILED = "Microsoft sign-in failed. Please try again."
 
 
 class EntraError(Exception):
-    """Microsoft sign-in refused. `kind` is NOT_CONFIGURED, INVALID or WRONG_DOMAIN; `message` is shown to the person."""
+    """Microsoft sign-in refused. `kind` is NOT_CONFIGURED, INVALID or WRONG_DOMAIN; `message` is shown to the person;
+    `email` is the address Microsoft gave, when it gave one (for the Activity log)."""
 
-    def __init__(self, kind: str, message: str):
+    def __init__(self, kind: str, message: str, email: str | None = None):
         super().__init__(message)
         self.kind = kind
         self.message = message
+        self.email = email
 
 
 @dataclass(frozen=True)
@@ -130,7 +132,7 @@ def verify_id_token(id_token: str, settings: EntraSettings | None = None) -> Mic
         logger.warning("Microsoft sign-in refused: no email address in the token")
         raise EntraError(INVALID, "Microsoft did not share your email address. Please try again.")
     if email.rsplit("@", 1)[1] not in settings.allowed_domains:
-        raise EntraError(WRONG_DOMAIN, "Use your Dynatech Microsoft account.")
+        raise EntraError(WRONG_DOMAIN, "Use your Dynatech Microsoft account.", email=email)
 
     name = str(claims.get("name") or "").strip() or email.split("@", 1)[0]
     oid = claims.get("oid")

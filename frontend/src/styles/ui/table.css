@@ -566,3 +566,49 @@
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
+
+/* ---- Activity log: when (relative, full IST time on hover), who, what happened, item, details ---- */
+/* Five columns need more than the shared 720px before the card scrolls sideways,
+   or Details is squeezed to a few letters a line on a phone. */
+.ui-table-card-body .ui-activity-table {
+  min-width: 1040px;
+}
+.ui-activity-table .ui-table-td {
+  vertical-align: top;
+}
+.ui-activity-when {
+  width: 1%;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ui-activity-what {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 180px;
+}
+.ui-activity-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 160px;
+  max-width: 320px;
+  overflow-wrap: anywhere;
+}
+.ui-activity-extra {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 180px;
+  max-width: 320px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}

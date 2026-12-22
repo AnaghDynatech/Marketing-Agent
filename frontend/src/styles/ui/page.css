@@ -191,6 +191,46 @@
   }
 }
 
+/* ---- FactList: label / value rows inside a card ---- */
+.ui-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 10px 24px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+.ui-facts-row {
+  display: contents;
+}
+.ui-facts dt {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.ui-facts dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  margin: 0;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.ui-facts-note {
+  color: var(--text-secondary);
+}
+@media (max-width: 520px) {
+  .ui-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .ui-facts-row:not(:first-child) dt {
+    margin-top: 8px;
+  }
+}
+
 /* ---- SectionHeading: a heading row between blocks ("Today's topics" + count + hint) ---- */
 .ui-section-heading {
   display: flex;

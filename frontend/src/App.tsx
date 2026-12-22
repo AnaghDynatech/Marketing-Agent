@@ -12,6 +12,7 @@ import Sources from "./pages/Sources";
 import Approvals from "./pages/Approvals";
 import VideoApprovals from "./pages/VideoApprovals";
 import Admin from "./pages/Admin";
+import ActivityLog from "./pages/ActivityLog";
 import CanvasEditPage from "./pages/CanvasEditPage";
 import ProtectedRoute from "./auth/ProtectedRoute";
 import AppLayout from "./layout/AppLayout";
@@ -68,6 +69,14 @@ function App() {
           element={
             <ProtectedRoute roles={["admin"]}>
               <Admin />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/activity-log"
+          element={
+            <ProtectedRoute roles={["admin"]}>
+              <ActivityLog />
             </ProtectedRoute>
           }
         />

@@ -24,6 +24,7 @@ import {
   IconMoon,
   IconMovie,
   IconPhoto,
+  IconHistory,
   IconShieldLock,
   IconSparkles,
   IconSun,
@@ -74,7 +75,10 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   },
   {
     title: "Admin",
-    items: [{ to: "/admin", label: "Security roles", icon: IconShieldLock, roles: ["admin"] }],
+    items: [
+      { to: "/admin", label: "Security roles", icon: IconShieldLock, roles: ["admin"] },
+      { to: "/activity-log", label: "Activity log", icon: IconHistory, roles: ["admin"] },
+    ],
   },
 ];
 

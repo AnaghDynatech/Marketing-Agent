@@ -202,7 +202,7 @@ def test_first_sign_in_adds_the_person_as_a_user(client, db):
         assert user.password_hash is None
         log = s.query(AuditLog).filter_by(action="microsoft_sign_in").one()
         assert log.user_id == user.id
-        assert log.details == {"created": True}
+        assert log.details == {"created": True, "method": "microsoft", "ip": "testclient"}
 
 
 def test_second_sign_in_uses_the_same_person(client, db):
@@ -212,7 +212,7 @@ def test_second_sign_in_uses_the_same_person(client, db):
     with db() as s:
         assert s.query(User).count() == 2  # Ada and Priya
         logs = s.query(AuditLog).filter_by(action="microsoft_sign_in").order_by(AuditLog.id).all()
-        assert [log.details for log in logs] == [{"created": True}, {"created": False}]
+        assert [log.details["created"] for log in logs] == [True, False]
 
 
 def test_password_user_with_the_same_email_keeps_their_role(client, db):

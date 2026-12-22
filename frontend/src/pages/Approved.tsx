@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Button, Modal, TextInput } from "@mantine/core";
+import { Button } from "@mantine/core";
 import {
   IconBrandLinkedin,
   IconCalendarEvent,
   IconCalendarOff,
   IconCircleCheck,
-  IconDownload,
   IconExternalLink,
   IconFilterOff,
+  IconLinkOff,
   IconMoodEmpty,
   IconPlayerPlayFilled,
   IconRefresh,
@@ -18,10 +18,12 @@ import {
 import { notify } from "../lib/notify";
 import { formatDate, formatDateTime, formatDuration, formatTime } from "../lib/format";
 import { isDueVideo } from "../lib/savedVideos";
+import { canRemoveFromLinkedIn } from "../lib/status";
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
 import { ApiError } from "../api";
 import ImageLightbox from "../components/ImageLightbox";
+import { PostNowDialog } from "../components/PostNowDialog";
 import { ScheduleDialog } from "../components/ScheduleDialog";
 import { VideoPoster } from "../components/VideoPoster";
 import { useSavedVideoDialogs } from "../components/useSavedVideoDialogs";
@@ -81,8 +83,24 @@ const timeOf = (iso: string | null | undefined) => (iso ? new Date(iso).getTime(
 const fullText = (item: api.SelectedContentItem) =>
   [item.caption, item.hashtags.join(" ")].filter(Boolean).join("\n\n");
 
+// While LinkedIn can't publish (or its token expires soon), everyone sees why at the top of the page.
+function linkedinNotice(status: api.LinkedInStatus | null) {
+  if (!status || !status.configured || status.state === "ready" || !status.message) return null;
+  const soon = status.state === "expires_soon";
+  return (
+    <Notice
+      tone={soon || status.state === "unreachable" ? "warning" : "error"}
+      title={soon ? "The LinkedIn token expires soon" : "Publishing on LinkedIn is off"}
+    >
+      {status.message}
+    </Notice>
+  );
+}
+
 export default function Approved() {
-  const { token } = useAuth();
+  const { token, user } = useAuth();
+  const mayRemove = canRemoveFromLinkedIn(user?.role);
+  const [linkedin, setLinkedin] = useState<api.LinkedInStatus | null>(null);
   const [items, setItems] = useState<api.SelectedContentItem[] | null>(null);
   const [videos, setVideos] = useState<api.ApprovedVideo[] | null>(null);
   const [loading, setLoading] = useState(true);
@@ -94,10 +112,10 @@ export default function Approved() {
   const [filter, setFilter] = useState(ALL);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
 
-  const [postNow, setPostNow] = useState<api.SelectedContentItem | null>(null);
-  const [postUrl, setPostUrl] = useState("");
+  const [postNowId, setPostNowId] = useState<number | null>(null);
   const [scheduling, setScheduling] = useState<api.SelectedContentItem | null>(null);
   const [cancelling, setCancelling] = useState<api.SelectedContentItem | null>(null);
+  const [removing, setRemoving] = useState<api.SelectedContentItem | null>(null);
   const [busy, setBusy] = useState(false);
 
   const applyLoaded = useCallback((result: LoadResult, silent: boolean) => {
@@ -130,6 +148,13 @@ export default function Approved() {
     };
   }, [applyLoaded, token]);
 
+  // Whether the app can publish on LinkedIn now, and as whom.
+  const loadLinkedin = useCallback(() => {
+    if (!token) return;
+    api.linkedinStatus(token).then(setLinkedin, () => setLinkedin(null));
+  }, [token]);
+  useEffect(() => loadLinkedin(), [loadLinkedin]);
+
   // A video scheduled, its schedule removed or posted from the dialogs: shown in place until the next read.
   const showFreshVideos = useCallback((fresh: api.VideoItem[]) => {
     setVideos((list) =>
@@ -145,6 +170,7 @@ export default function Approved() {
 
   function reload() {
     setLoading(true);
+    loadLinkedin();
     fetchApproved(token).then((result) => {
       applyLoaded(result, false);
       setNow(Date.now());
@@ -183,30 +209,20 @@ export default function Approved() {
   const showSkeleton = loading && items === null;
 
   function openPostNow(item: api.SelectedContentItem) {
-    setPostNow(item);
-    setPostUrl("");
+    setPostNowId(item.id);
   }
+  const postNowItem = postNowId === null ? null : items?.find((i) => i.id === postNowId) ?? null;
+  // A schedule set now publishes itself at its time (the server decides the same from the settings).
+  const autoPublish = linkedin?.can_post === true;
+  const where =
+    linkedin?.target === "page"
+      ? "the company page"
+      : linkedin?.author_name
+        ? `${linkedin.author_name}'s LinkedIn profile`
+        : "the LinkedIn profile";
 
   function openSchedule(item: api.SelectedContentItem) {
     setScheduling(item);
-  }
-
-  async function handleMarkPosted() {
-    if (!token || !postNow) return;
-    setBusy(true);
-    try {
-      await api.markPosted(token, postNow.post_id, postNow.platform ?? "LinkedIn", postUrl.trim() || undefined);
-      notify.success({ title: "Marked as posted", message: `"${postNow.topic_name ?? "The post"}" is recorded as posted.` });
-      setPostNow(null);
-      reload();
-    } catch (err) {
-      notify.error({
-        title: "Could not mark this as posted",
-        message: err instanceof ApiError ? err.message : "Please try again.",
-      });
-    } finally {
-      setBusy(false);
-    }
   }
 
   async function handleSchedule(whenIst: string) {
@@ -216,7 +232,9 @@ export default function Approved() {
       await api.schedulePost(token, scheduling.post_id, scheduling.platform ?? "LinkedIn", whenIst);
       notify.success({
         title: "Scheduled",
-        message: `You'll get a reminder at ${whenIst.replace(" ", ", ")} IST.`,
+        message: autoPublish
+          ? `It will be posted on LinkedIn at ${whenIst.replace(" ", ", ")} IST.`
+          : `You'll get a reminder at ${whenIst.replace(" ", ", ")} IST.`,
       });
       setScheduling(null);
       reload();
@@ -241,6 +259,32 @@ export default function Approved() {
     } catch (err) {
       notify.error({
         title: "Could not remove the schedule",
+        message: err instanceof ApiError ? err.message : "Please try again.",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRemove() {
+    if (!token || !removing) return;
+    setBusy(true);
+    try {
+      const result = await api.removeFromLinkedIn(token, removing.post_id, !removing.removable_on_linkedin);
+      const topic = removing.topic_name ?? "The post";
+      if (result.state === "removed") {
+        notify.success({ title: "Removed from LinkedIn", message: `"${topic}" is back in Ready to post.` });
+      } else {
+        notify.neutral({
+          title: "Moved back to Ready to post",
+          message: `Delete "${topic}" on LinkedIn yourself if it's still there.`,
+        });
+      }
+      setRemoving(null);
+      reload();
+    } catch (err) {
+      notify.error({
+        title: "Couldn't remove it from LinkedIn",
         message: err instanceof ApiError ? err.message : "Please try again.",
       });
     } finally {
@@ -326,12 +370,14 @@ export default function Approved() {
                 onSchedule={() => videoDialogs.openSchedule(video)}
                 onUnschedule={() => videoDialogs.openUnschedule(video)}
                 onPost={() => videoDialogs.openPost(video)}
+                onRemove={videoDialogs.mayRemove ? () => videoDialogs.openRemove(video) : undefined}
               />
             );
           }
           const item = entry.post;
           const PlatformIcon = PLATFORM_ICON[item.platform ?? ""] ?? IconWorld;
           const due = item.status === "Scheduled" && item.scheduled_for !== null && new Date(item.scheduled_for).getTime() <= now;
+          const tryState = item.status === "Posted" ? null : item.publish_attempt?.state;
           return (
             <article key={entry.key} className="ui-approved-card" aria-label={`${item.topic_name ?? "Post"}, ${item.status}`}>
               <ImageFrame
@@ -344,6 +390,8 @@ export default function Approved() {
                 <div className="ui-approved-top">
                   <StatusChip kind="post" value={item.status} />
                   {due && <StatusChip tone="danger" label="Due now" withIcon={false} />}
+                  {tryState === "Unknown" && <StatusChip tone="warning" label="Check LinkedIn" />}
+                  {tryState === "Sending" && <StatusChip tone="info" label="Publishing…" />}
                   <span className="ui-platform">
                     <PlatformIcon size={16} stroke={1.75} aria-hidden="true" />
                     {item.platform}
@@ -355,7 +403,7 @@ export default function Approved() {
                 {item.hashtags.length > 0 && <p className="ui-approved-tags">{item.hashtags.join(" ")}</p>}
                 <p className="ui-approved-meta">
                   {item.status === "Scheduled" && item.scheduled_for
-                    ? `Scheduled for ${formatDateTime(item.scheduled_for)}`
+                    ? `Scheduled for ${formatDateTime(item.scheduled_for)} · ${item.auto_publish ? "posts by itself" : "reminder"}`
                     : item.status === "Posted" && item.posted_at
                       ? `Posted ${formatDateTime(item.posted_at)}`
                       : `Approved ${formatDate(item.chosen_at)}`}
@@ -373,19 +421,31 @@ export default function Approved() {
                 </div>
                 <div className="ui-approved-actions">
                   {item.status === "Posted" ? (
-                    item.post_url && (
-                      <Button
-                        component="a"
-                        href={item.post_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        variant="default"
-                        size="sm"
-                        leftSection={<IconExternalLink size={18} stroke={1.75} aria-hidden="true" />}
-                      >
-                        View post
-                      </Button>
-                    )
+                    <>
+                      {mayRemove && (
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          leftSection={<IconLinkOff size={18} stroke={1.75} aria-hidden="true" />}
+                          onClick={() => setRemoving(item)}
+                        >
+                          {item.removable_on_linkedin ? "Remove from LinkedIn" : "Move back"}
+                        </Button>
+                      )}
+                      {item.post_url && (
+                        <Button
+                          component="a"
+                          href={item.post_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          variant="default"
+                          size="sm"
+                          leftSection={<IconExternalLink size={18} stroke={1.75} aria-hidden="true" />}
+                        >
+                          View post
+                        </Button>
+                      )}
+                    </>
                   ) : (
                     <>
                       <Button
@@ -416,7 +476,7 @@ export default function Approved() {
         icon={IconCircleCheck}
         eyebrow="Review"
         title="Approved"
-        description="Posts and videos the Director approved. Anyone can post them now or schedule them."
+        description="Posts and videos the Director approved. Publish them on LinkedIn from here, schedule them to post by themselves, or post them by hand and confirm it."
         meta={
           <FreshnessIndicator state={updatedAt ? "fresh" : "none"} loading={showSkeleton}>
             {updatedAt ? `Updated ${formatTime(updatedAt, { seconds: true })}` : "Not loaded yet"}
@@ -425,10 +485,11 @@ export default function Approved() {
         refresh={{ label: "Refresh approved posts", onClick: reload, loading }}
       />
       <PageBody>
+        {linkedinNotice(linkedin)}
         <SectionCard
           title="Approved posts and videos"
           count={showSkeleton ? undefined : all.length}
-          caption="A schedule sets a reminder for the IST time you pick. The app doesn't post to LinkedIn itself yet: you post it there and confirm here."
+          caption="Post now publishes a post or video on LinkedIn from the app once you confirm (a video takes a few minutes to upload), or walks you through posting it by hand. Scheduled ones publish themselves at their IST time. A Marketing Head, Director or Admin can take a posted one off LinkedIn again."
           busy={loading}
           actions={<SearchField value={query} onChange={setQuery} placeholder="Search posts and videos" />}
         >
@@ -462,66 +523,16 @@ export default function Approved() {
       <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />
       {videoDialogs.dialogs}
 
-      <Modal opened={postNow !== null} onClose={() => !busy && setPostNow(null)} title="Post now" size={560} centered>
-        {postNow && (
-          <>
-            <p className="ui-source-dialog-note">
-              The app doesn't post to LinkedIn itself yet. Copy the post, publish it on LinkedIn, then confirm here so
-              everyone knows it's done.
-            </p>
-            <ol className="ui-postnow-steps">
-              <li>
-                <span>Copy the caption and hashtags.</span>
-                <CopyCaptionButton value={fullText(postNow)} label="Copy caption and hashtags" />
-              </li>
-              {postNow.image_url && (
-                <li>
-                  <span>Download the image.</span>
-                  <Button
-                    component="a"
-                    href={api.imageUrl(postNow.image_url)}
-                    target="_blank"
-                    rel="noreferrer"
-                    download
-                    variant="default"
-                    leftSection={<IconDownload size={18} stroke={1.75} aria-hidden="true" />}
-                  >
-                    Open image
-                  </Button>
-                </li>
-              )}
-              <li>
-                <span>Publish it on LinkedIn.</span>
-                <Button
-                  component="a"
-                  href="https://www.linkedin.com/feed/"
-                  target="_blank"
-                  rel="noreferrer"
-                  variant="default"
-                  leftSection={<IconBrandLinkedin size={18} stroke={1.75} aria-hidden="true" />}
-                >
-                  Open LinkedIn
-                </Button>
-              </li>
-            </ol>
-            <TextInput
-              label="Link to the post"
-              description="Optional. Paste it after publishing so others can open it."
-              placeholder="https://www.linkedin.com/feed/update/…"
-              value={postUrl}
-              onChange={(e) => setPostUrl(e.currentTarget.value)}
-            />
-            <div className="ui-dialog-footer">
-              <Button variant="default" onClick={() => setPostNow(null)} disabled={busy}>
-                Cancel
-              </Button>
-              <Button loading={busy} leftSection={<IconCircleCheck size={18} stroke={1.75} aria-hidden="true" />} onClick={handleMarkPosted}>
-                I posted it
-              </Button>
-            </div>
-          </>
-        )}
-      </Modal>
+      {postNowItem && (
+        <PostNowDialog
+          key={postNowItem.id}
+          item={postNowItem}
+          token={token}
+          linkedin={linkedin}
+          onClose={() => setPostNowId(null)}
+          onChanged={reload}
+        />
+      )}
 
       <ScheduleDialog
         opened={scheduling !== null}
@@ -529,10 +540,19 @@ export default function Approved() {
         onClose={() => setScheduling(null)}
         onSchedule={(whenIst) => void handleSchedule(whenIst)}
         note={
-          <>
-            Pick the time you plan to post "{scheduling?.topic_name ?? "this post"}". Times are in IST. You and the post's
-            owner get a reminder then.
-          </>
+          autoPublish ? (
+            <>
+              Pick when to publish "{scheduling?.topic_name ?? "this post"}". Times are in IST. At that time the app posts
+              it on LinkedIn by itself, as{" "}
+              {linkedin?.target === "page" ? "the company page" : (linkedin?.author_name ?? "the profile in backend/.env")}, and you and the post's
+              owner are told. If it can't, you both get a reminder instead.
+            </>
+          ) : (
+            <>
+              Pick the time you plan to post "{scheduling?.topic_name ?? "this post"}". Times are in IST. You and the
+              post's owner get a reminder then.
+            </>
+          )
         }
       />
 
@@ -546,12 +566,26 @@ export default function Approved() {
       >
         "{cancelling?.topic_name ?? "This post"}" stays approved and goes back to Ready to post. Nothing is deleted.
       </ConfirmDialog>
+
+      <ConfirmDialog
+        opened={removing !== null}
+        title={removing?.removable_on_linkedin === false ? "Move back to Ready to post?" : "Remove from LinkedIn?"}
+        confirmLabel={removing?.removable_on_linkedin === false ? "Move back" : "Remove from LinkedIn"}
+        danger
+        loading={busy}
+        onClose={() => !busy && setRemoving(null)}
+        onConfirm={handleRemove}
+      >
+        {removing?.removable_on_linkedin === false
+          ? `The app can't delete "${removing.topic_name ?? "this post"}" on LinkedIn: it was posted by hand, so the app doesn't know which post it is. Delete it on LinkedIn yourself. This only moves it back to Ready to post in the app.`
+          : `"${removing?.topic_name ?? "This post"}" is deleted from ${where}, with its likes and comments. In the app it goes back to Ready to post, so it can be posted or scheduled again.`}
+      </ConfirmDialog>
     </>
   );
 }
 
 // An approved saved video, as an approved post's card: its still (plays in the Preview), the approved caption, and
-// Schedule / Post now until it is posted.
+// Schedule / Post now until it is posted; then View post, and Remove from LinkedIn for those who may.
 function ApprovedVideoCard({
   video,
   status,
@@ -560,6 +594,7 @@ function ApprovedVideoCard({
   onSchedule,
   onUnschedule,
   onPost,
+  onRemove,
 }: {
   video: api.ApprovedVideo;
   /** Ready to post | Scheduled | Posted */
@@ -569,9 +604,13 @@ function ApprovedVideoCard({
   onSchedule: () => void;
   onUnschedule: () => void;
   onPost: () => void;
+  /** Remove from LinkedIn (Marketing Head, Director, Admin); left out for everyone else. */
+  onRemove?: () => void;
 }) {
   const { saved, approval } = video;
   const scheduled = saved.review_stage === "scheduled";
+  const posted = saved.review_stage === "posted";
+  const tryState = posted ? null : saved.publish_attempt?.state;
   return (
     <article className="ui-approved-card" aria-label={`${video.title}, video, ${status}`}>
       <div className="ui-saved-media">
@@ -586,7 +625,9 @@ function ApprovedVideoCard({
       <div className="ui-approved-body">
         <div className="ui-approved-top">
           <StatusChip kind="post" value={status} />
-          {isDueVideo(saved, now) && <StatusChip tone="danger" label="Due now" withIcon={false} />}
+          {isDueVideo(saved, now) && tryState !== "Sending" && <StatusChip tone="danger" label="Due now" withIcon={false} />}
+          {tryState === "Unknown" && <StatusChip tone="warning" label="Check LinkedIn" />}
+          {tryState === "Sending" && <StatusChip tone="info" label="Publishing…" />}
           <span className="ui-platform">
             <IconBrandLinkedin size={16} stroke={1.75} aria-hidden="true" />
             LinkedIn
@@ -597,7 +638,7 @@ function ApprovedVideoCard({
         <p className="ui-approved-caption">{approval.caption}</p>
         <p className="ui-approved-meta">
           {scheduled && saved.scheduled_for
-            ? `Scheduled for ${formatDateTime(saved.scheduled_for)}`
+            ? `Scheduled for ${formatDateTime(saved.scheduled_for)} · ${saved.auto_publish ? "posts by itself" : "reminder"}`
             : saved.posted_at
               ? `Posted ${formatDateTime(saved.posted_at)}`
               : `Approved ${formatDate(approval.approved_at)}`}
@@ -614,20 +655,32 @@ function ApprovedVideoCard({
           )}
         </div>
         <div className="ui-approved-actions">
-          {saved.review_stage === "posted" ? (
-            saved.post_url && (
-              <Button
-                component="a"
-                href={saved.post_url}
-                target="_blank"
-                rel="noreferrer"
-                variant="default"
-                size="sm"
-                leftSection={<IconExternalLink size={18} stroke={1.75} aria-hidden="true" />}
-              >
-                View post
-              </Button>
-            )
+          {posted ? (
+            <>
+              {onRemove && (
+                <Button
+                  variant="danger"
+                  size="sm"
+                  leftSection={<IconLinkOff size={18} stroke={1.75} aria-hidden="true" />}
+                  onClick={onRemove}
+                >
+                  {saved.removable_on_linkedin ? "Remove from LinkedIn" : "Move back"}
+                </Button>
+              )}
+              {saved.post_url && (
+                <Button
+                  component="a"
+                  href={saved.post_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  variant="default"
+                  size="sm"
+                  leftSection={<IconExternalLink size={18} stroke={1.75} aria-hidden="true" />}
+                >
+                  View post
+                </Button>
+              )}
+            </>
           ) : (
             <>
               <Button

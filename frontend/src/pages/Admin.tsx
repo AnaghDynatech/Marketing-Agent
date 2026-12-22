@@ -5,6 +5,7 @@ import { notify } from "../lib/notify";
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
 import { ApiError } from "../api";
+import { LinkedInStatusCard } from "../components/LinkedInStatusCard";
 import { Avatar } from "../components/ui/Avatar";
 import { EmptyPanel } from "../components/ui/EmptyPanel";
 import { Notice } from "../components/ui/Notice";
@@ -190,6 +191,7 @@ export default function Admin() {
         >
           {body}
         </TableCard>
+        <LinkedInStatusCard />
       </PageBody>
     </>
   );

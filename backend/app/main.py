@@ -4,13 +4,43 @@ Run with: python -m uvicorn app.main:app --reload --port 8000
 """
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import scheduler, video_saves
-from app.routers import admin, assets, auth, content, notifications, research, sources, topics, video_reviews, videos
+from app.routers import (
+    admin,
+    assets,
+    auth,
+    content,
+    linkedin,
+    notifications,
+    research,
+    sources,
+    topics,
+    video_reviews,
+    videos,
+)
+
+
+def _show_linkedin_steps() -> None:
+    """Posting on LinkedIn writes a line per step in this terminal, with the time (how long the upload, LinkedIn's
+    processing and the post took, and any retries), so a slow or failed post can be traced. Only the LinkedIn modules;
+    no token, and no upload link's signature, is ever logged."""
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S"))
+    for name in ("app.linkedin", "app.linkedin_video_posting"):
+        log = logging.getLogger(name)
+        if not log.handlers:
+            log.addHandler(handler)
+            log.setLevel(logging.INFO)
+            log.propagate = False
+
+
+_show_linkedin_steps()
 
 
 @asynccontextmanager
@@ -45,6 +75,7 @@ app.include_router(content.router)
 app.include_router(assets.router)
 app.include_router(admin.router)
 app.include_router(notifications.router)
+app.include_router(linkedin.router)
 
 
 @app.get("/")

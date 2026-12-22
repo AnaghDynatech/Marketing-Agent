@@ -1,19 +1,20 @@
-import { useEffect, useRef, useState } from "react";
-import { Button, Modal, TextInput } from "@mantine/core";
-import { IconBrandLinkedin, IconCalendarEvent, IconCalendarOff, IconCircleCheck, IconSend } from "@tabler/icons-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Button } from "@mantine/core";
+import { IconBrandLinkedin, IconCalendarEvent, IconCalendarOff, IconLinkOff, IconSend } from "@tabler/icons-react";
 import * as api from "../api";
 import { ApiError } from "../api";
+import { useAuth } from "../auth/AuthContext";
 import { formatDateTime, formatDuration } from "../lib/format";
 import { notify } from "../lib/notify";
 import { isPostableStage, qualityLabel, savedDetails } from "../lib/savedVideos";
+import { canRemoveFromLinkedIn } from "../lib/status";
 import VideoPreviewModal from "./VideoPreviewModal";
 import { DownloadButton } from "./DownloadVideoButton";
 import { ScheduleDialog } from "./ScheduleDialog";
 import { LINKEDIN_MAX_CHARS, VideoCaptionPanel } from "./VideoCaptionPanel";
+import { VideoPostDialog } from "./VideoPostDialog";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
-import { CopyCaptionButton } from "./ui/CopyCaptionButton";
 import { IconButton } from "./ui/IconButton";
-import { Notice } from "./ui/Notice";
 
 // The links that play and download one saved video, once loaded. They work for an hour; reused for 50 minutes.
 type LoadedLinks = { savedId: number; links: api.SavedVideoLinks; loadedAt: number };
@@ -27,18 +28,23 @@ type Draft = { text: string; base: string };
 
 // What a saved video offers wherever it is listed (the Video Agent's table, the Saved videos page, the Approved page):
 // Preview (plays it here, with its LinkedIn caption), Schedule and Post on LinkedIn (once the Director approved the
-// caption, as for an approved post) and Download. Render `dialogs` once in the page; `onUpdated` hears of videos that
-// changed (sent for approval, scheduled, posted, or a saved file found missing), to show them in place.
+// caption, as for an approved post), Remove from LinkedIn (Marketing Head, Director, Admin) and Download. Render
+// `dialogs` once in the page; `onUpdated` hears of videos that changed (sent for approval, scheduled, posted, removed,
+// or a saved file found missing), to show them in place.
 //
 // In the Preview, AI writes the caption from the video's transcript (Generate caption; Write again writes a new one);
 // the person edits it and sends it for approval: Marketing, then the Director. While it is reviewed the caption is
-// read-only; a reviewer can send it back with a comment. Once approved, Schedule sets an IST time for a reminder (the
-// app doesn't post by itself), and Post on LinkedIn shows the approved caption to copy; "I posted it" records the post.
+// read-only; a reviewer can send it back with a comment. Once approved, Post on LinkedIn publishes it from the app
+// after a "Post on LinkedIn now?" question (VideoPostDialog: the upload runs on the server for a few minutes), or
+// walks the person through posting it by hand; Schedule sets an IST time at which the app posts it by itself.
 export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: api.VideoItem[]) => void) {
+  const { user } = useAuth();
+  const mayRemove = canRemoveFromLinkedIn(user?.role);
   const [previewing, setPreviewing] = useState<api.VideoItem | null>(null); // the video playing in Preview
   const [posting, setPosting] = useState<api.VideoItem | null>(null); // the video in the Post on LinkedIn dialog
-  const [postUrl, setPostUrl] = useState("");
-  const [postBusy, setPostBusy] = useState(false);
+  const [linkedin, setLinkedin] = useState<api.LinkedInStatus | null>(null); // whether the app can post, and as whom
+  const [removing, setRemoving] = useState<api.VideoItem | null>(null); // asked to take it off LinkedIn
+  const [removeBusy, setRemoveBusy] = useState(false);
   const [links, setLinks] = useState<LoadedLinks | null>(null);
   const [linksError, setLinksError] = useState<string | null>(null);
 
@@ -107,6 +113,15 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
       }
       throw new ApiError(err instanceof ApiError ? err.status : 0, message);
     }
+  }
+
+  // Whether the app can post to LinkedIn now, and as whom (the dialogs' wording). Read when a dialog needs it.
+  function loadLinkedIn() {
+    if (!token) return;
+    api
+      .linkedinStatus(token)
+      .then(setLinkedin)
+      .catch(() => setLinkedin(null));
   }
 
   // The list shows the video's new stage (sent for approval) without being read again.
@@ -250,7 +265,8 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
     }
   }
 
-  // A video that changed (scheduled, schedule removed): the lists show it, the open dialogs and the review follow.
+  // A video that changed (scheduled, schedule removed, posted, removed): the lists show it, the open dialogs and the
+  // review follow.
   function changed(updated: api.VideoItem) {
     onUpdated([updated]);
     setPreviewing((v) => (v?.id === updated.id ? updated : v));
@@ -258,8 +274,22 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
     if (updated.saved && current.current === updated.saved.id) void loadReview(updated.saved.id);
   }
 
+  // The Post on LinkedIn dialog checks back every few seconds while LinkedIn takes the video: the lists follow, and
+  // the review is read again only once it is posted.
+  const onUpdatedRef = useRef(onUpdated);
+  useEffect(() => {
+    onUpdatedRef.current = onUpdated;
+  });
+  const postChanged = useCallback((updated: api.VideoItem) => {
+    onUpdatedRef.current([updated]);
+    setPreviewing((v) => (v?.id === updated.id ? updated : v));
+    setPosting((v) => (v?.id === updated.id ? updated : v));
+  }, []);
+  const closePost = useCallback(() => setPosting(null), []);
+
   function openSchedule(video: api.VideoItem) {
     setScheduling(video);
+    loadLinkedIn();
   }
 
   async function schedule(whenIst: string) {
@@ -273,7 +303,9 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
       const at = updated.saved?.scheduled_for;
       notify.success({
         title: "Scheduled",
-        message: `You'll get a reminder to post “${video.title}”${at ? ` on ${formatDateTime(at)}` : ""}.`,
+        message: updated.saved?.auto_publish
+          ? `“${video.title}” will be posted on LinkedIn${at ? ` on ${formatDateTime(at)}` : ""}.`
+          : `You'll get a reminder to post “${video.title}”${at ? ` on ${formatDateTime(at)}` : ""}.`,
       });
     } catch (err) {
       notify.error({ title: "Could not schedule this video", message: err instanceof ApiError ? err.message : "Please try again." });
@@ -304,13 +336,41 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
   // The approved caption is read again: the review may have moved on since the Preview read it.
   function openPost(video: api.VideoItem) {
     setPosting(video);
-    setPostUrl("");
     focus(video);
+    loadLinkedIn();
     loadLinks(video).catch(() => undefined);
   }
 
-  function closePost() {
-    setPosting(null);
+  // Remove from LinkedIn (or Move back, for one posted by hand) asks first.
+  function openRemove(video: api.VideoItem) {
+    setRemoving(video);
+    loadLinkedIn();
+  }
+
+  async function removeFromLinkedIn() {
+    const video = removing;
+    if (!token || !video?.saved) return;
+    setRemoveBusy(true);
+    try {
+      const done = await api.removeVideoFromLinkedIn(token, video.saved.id, !video.saved.removable_on_linkedin);
+      changed(done.video);
+      setRemoving(null);
+      if (done.state === "removed") {
+        notify.success({ title: "Removed from LinkedIn", message: `“${video.title}” is back in Ready to post.` });
+      } else {
+        notify.neutral({
+          title: "Moved back to Ready to post",
+          message: `Delete “${video.title}” on LinkedIn yourself if it's still there.`,
+        });
+      }
+    } catch (err) {
+      notify.error({
+        title: video.saved.removable_on_linkedin ? "Could not remove it from LinkedIn" : "Could not move it back",
+        message: err instanceof ApiError ? err.message : "Please try again.",
+      });
+    } finally {
+      setRemoveBusy(false);
+    }
   }
 
   function previewToPost() {
@@ -340,25 +400,6 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
     return video?.saved && links?.savedId === video.saved.id ? links.links : null;
   }
 
-  async function markPosted() {
-    if (!token || !posting?.saved) return;
-    setPostBusy(true);
-    try {
-      const updated = await api.markVideoPosted(token, posting.saved.id, postUrl.trim() || undefined);
-      onUpdated([updated]);
-      notify.success({ title: "Marked as posted", message: `“${posting.title}” is recorded as posted on LinkedIn.` });
-      if (current.current === posting.saved.id) void loadReview(posting.saved.id);
-      closePost();
-    } catch (err) {
-      notify.error({
-        title: "Could not mark this as posted",
-        message: err instanceof ApiError ? err.message : "Please try again.",
-      });
-    } finally {
-      setPostBusy(false);
-    }
-  }
-
   const previewLinks = linksFor(previewing);
   const postLinks = linksFor(posting);
   const retry = (video: api.VideoItem) => () => {
@@ -367,8 +408,6 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
   const previewSaved = previewing?.saved ?? null;
   const previewReview = review && previewSaved && review.saved_video_id === previewSaved.id ? review : null;
   const postReview = review && posting?.saved && review.saved_video_id === posting.saved.id ? review : null;
-  const postable = isPostableStage(postReview?.stage);
-  const approvedCaption = postable ? (postReview?.caption?.text ?? "") : "";
   const previewPostable = previewReview && isPostableStage(previewReview.stage) ? previewReview : null;
 
   let sendButton = null;
@@ -387,94 +426,31 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
     );
   }
 
+  const removePlace =
+    linkedin?.target === "page"
+      ? "the company page"
+      : linkedin?.author_name
+        ? `${linkedin.author_name}'s LinkedIn profile`
+        : "LinkedIn";
+
   const dialogs = (
     <>
-      <Modal opened={posting !== null} onClose={() => !postBusy && closePost()} title="Post on LinkedIn" size={600} centered>
-        {posting?.saved && (
-          <>
-            <p className="ui-source-dialog-note">
-              The app doesn't post to LinkedIn itself yet. Post “{posting.title}” on LinkedIn with its approved caption,
-              then confirm here so everyone knows it's done.
-              {postReview?.stage === "scheduled" && postReview.scheduled_for
-                ? ` It is scheduled for ${formatDateTime(postReview.scheduled_for)}.`
-                : ""}
-            </p>
-            {reviewError && !postReview ? (
-              <Notice
-                tone="error"
-                action={
-                  <Button variant="default" onClick={() => posting.saved && void loadReview(posting.saved.id)}>
-                    Retry
-                  </Button>
-                }
-              >
-                Couldn't load the approved caption. {reviewError}
-              </Notice>
-            ) : !postReview ? (
-              <div className="ui-sk ui-video-review-sk" aria-hidden="true" />
-            ) : !postable ? (
-              <Notice tone="warning">
-                {postReview.stage === "posted"
-                  ? "This video is already posted on LinkedIn."
-                  : "This video can be posted once the Director approves its caption. Send it for approval from its Preview."}
-              </Notice>
-            ) : (
-              <div className="ui-video-caption">
-                <div className="ui-video-caption-text">
-                  <p>{approvedCaption}</p>
-                </div>
-              </div>
-            )}
-            <ol className="ui-postnow-steps">
-              <li>
-                <span>Download the video.</span>
-                <DownloadButton links={postLinks} error={linksError} onRetry={retry(posting)} />
-              </li>
-              <li>
-                <span>Copy the approved caption.</span>
-                {approvedCaption ? (
-                  <CopyCaptionButton value={approvedCaption} label="Copy the approved caption" />
-                ) : (
-                  <span className="ui-cell-muted">Not approved yet</span>
-                )}
-              </li>
-              <li>
-                <span>Publish it on LinkedIn.</span>
-                <Button
-                  component="a"
-                  href="https://www.linkedin.com/feed/"
-                  target="_blank"
-                  rel="noreferrer"
-                  variant="default"
-                  leftSection={<IconBrandLinkedin size={18} stroke={1.75} aria-hidden="true" />}
-                >
-                  Open LinkedIn
-                </Button>
-              </li>
-            </ol>
-            <TextInput
-              label="Link to the post"
-              description="Optional. Paste it after posting so others can open it."
-              placeholder="https://www.linkedin.com/feed/update/…"
-              value={postUrl}
-              onChange={(e) => setPostUrl(e.currentTarget.value)}
-            />
-            <div className="ui-dialog-footer">
-              <Button variant="default" onClick={closePost} disabled={postBusy}>
-                Cancel
-              </Button>
-              <Button
-                loading={postBusy}
-                disabled={!postable}
-                leftSection={<IconCircleCheck size={18} stroke={1.75} aria-hidden="true" />}
-                onClick={markPosted}
-              >
-                I posted it
-              </Button>
-            </div>
-          </>
-        )}
-      </Modal>
+      {posting?.saved && (
+        <VideoPostDialog
+          key={posting.saved.id}
+          video={posting}
+          token={token}
+          linkedin={linkedin}
+          review={postReview}
+          reviewError={reviewError}
+          onRetryReview={() => posting.saved && void loadReview(posting.saved.id)}
+          links={postLinks}
+          linksError={linksError}
+          onRetryLinks={retry(posting)}
+          onClose={closePost}
+          onChanged={postChanged}
+        />
+      )}
 
       <ScheduleDialog
         opened={scheduling !== null}
@@ -483,8 +459,19 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
         onSchedule={(whenIst) => void schedule(whenIst)}
         note={
           <>
-            Pick the time you plan to post “{scheduling?.title ?? "this video"}” on LinkedIn. Times are in IST. You and
-            whoever saved it get a reminder then; the app doesn't post it by itself.
+            {linkedin?.configured ? (
+              <>
+                Pick when to post “{scheduling?.title ?? "this video"}” on LinkedIn. Times are in IST. At that time the
+                app posts it by itself, as{" "}
+                {linkedin.target === "page" ? "the company page" : (linkedin.author_name ?? "the profile in backend/.env")}, and
+                you and whoever saved it are told. If it can't, you both get a reminder instead.
+              </>
+            ) : (
+              <>
+                Pick the time you plan to post “{scheduling?.title ?? "this video"}” on LinkedIn. Times are in IST. You
+                and whoever saved it get a reminder then.
+              </>
+            )}
             {scheduling?.saved?.scheduled_for ? ` It is scheduled for ${formatDateTime(scheduling.saved.scheduled_for)} now.` : ""}
           </>
         }
@@ -499,6 +486,20 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
         onConfirm={() => void unschedule()}
       >
         “{unscheduling?.title ?? "This video"}” stays approved and goes back to Ready to post. Nothing is deleted.
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        opened={removing !== null}
+        title={removing?.saved?.removable_on_linkedin ? "Remove from LinkedIn?" : "Move back to Ready to post?"}
+        confirmLabel={removing?.saved?.removable_on_linkedin ? "Remove from LinkedIn" : "Move back"}
+        danger
+        loading={removeBusy}
+        onClose={() => !removeBusy && setRemoving(null)}
+        onConfirm={() => void removeFromLinkedIn()}
+      >
+        {removing?.saved?.removable_on_linkedin
+          ? `The video “${removing.title}” is deleted from ${removePlace}, with its likes and comments. In the app it goes back to Ready to post, so it can be posted or scheduled again.`
+          : `The app can't delete “${removing?.title ?? "this video"}” on LinkedIn: it was posted by hand, so the app doesn't know which post it is. Delete it on LinkedIn yourself. This only moves it back to Ready to post in the app.`}
       </ConfirmDialog>
 
       <ConfirmDialog
@@ -572,6 +573,15 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
                   Post on LinkedIn
                 </Button>
               )}
+              {previewReview?.stage === "posted" && mayRemove && (
+                <Button
+                  variant="danger"
+                  leftSection={<IconLinkOff size={18} stroke={1.75} aria-hidden="true" />}
+                  onClick={() => openRemove(previewing)}
+                >
+                  {previewSaved.removable_on_linkedin ? "Remove from LinkedIn" : "Move back"}
+                </Button>
+              )}
               {previewReview?.stage === "posted" && previewSaved.post_url && (
                 <Button
                   component="a"
@@ -590,5 +600,5 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
     </>
   );
 
-  return { openPreview, openPost, openSchedule, openUnschedule, download, dialogs };
+  return { openPreview, openPost, openSchedule, openUnschedule, openRemove, download, mayRemove, dialogs };
 }

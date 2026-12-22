@@ -22,6 +22,7 @@ import {
 import { notify } from "../lib/notify";
 import { formatDate, formatTime } from "../lib/format";
 import { sourceTypeInfo } from "../lib/sourceType";
+import { dayRange, todayIST, type DateRange, type DayRangeChoice } from "../lib/dateRange";
 import * as api from "../api";
 import { ApiError } from "../api";
 import GenerateContentModal from "../components/GenerateContentModal";
@@ -43,8 +44,7 @@ const PAGE_SIZE = 8;
 const ALL_SOURCES = "all";
 
 type OriginFilter = "all" | "agent" | "manual";
-type CreatedFilter = "any" | "today" | "7d" | "30d" | "custom";
-type DateRange = [string | null, string | null];
+type CreatedFilter = DayRangeChoice;
 
 const CREATED_PHRASE: Record<Exclude<CreatedFilter, "custom">, string | null> = {
   any: null,
@@ -52,35 +52,6 @@ const CREATED_PHRASE: Record<Exclude<CreatedFilter, "custom">, string | null> = 
   "7d": "created in the last 7 days",
   "30d": "created in the last 30 days",
 };
-
-// Matches the backend's IST calendar date (research_agent.cache.ist_today),
-// not the browser's local timezone, so "today" means the same day here as
-// it does in the generated topics' dates.
-function todayIST(): string {
-  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-}
-
-// "2026-12-04" minus n days, as a calendar date (no time zone involved).
-function shiftDays(isoDate: string, days: number): string {
-  const [y, m, d] = isoDate.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
-}
-
-function createdRange(created: CreatedFilter, custom: DateRange): DateRange {
-  const today = todayIST();
-  switch (created) {
-    case "today":
-      return [today, today];
-    case "7d":
-      return [shiftDays(today, -6), today];
-    case "30d":
-      return [shiftDays(today, -29), today];
-    case "custom":
-      return custom;
-    default:
-      return [null, null];
-  }
-}
 
 export default function Topics() {
   const [industry, setIndustry] = useState<string>(INDUSTRIES[0]);
@@ -108,7 +79,7 @@ export default function Topics() {
   const [generateOpened, { open: openGenerate, close: closeGenerate }] = useDisclosure(false);
   const [generateTopicIds, setGenerateTopicIds] = useState<number[]>([]);
 
-  const [dateFrom, dateTo] = createdRange(created, customRange);
+  const [dateFrom, dateTo] = dayRange(created, customRange);
 
   const queryKey = [industry, sourceType, origin, debouncedSearch, dateFrom, dateTo, page, reloadKey].join("|");
   const loading = answered?.key !== queryKey;

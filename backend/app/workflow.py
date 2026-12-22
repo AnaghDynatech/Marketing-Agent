@@ -18,7 +18,9 @@ A version, and the post per platform (its furthest version), moves through:
 - Ready to post:       the Director approved; anyone can post it now or schedule it
 - Scheduled / Posted:  a time was set / someone posted it on LinkedIn and confirmed
 
-The app does not post to LinkedIn itself yet: "Posted" is only ever set by a person confirming they posted it.
+"Posted" is set by a person confirming they posted it (Mark as posted), or by the app when it published the post on
+LinkedIn itself (app/linkedin_posting.py). Each time the app publishes, a post_attempts row records how it went:
+Sending -> Posted | Rejected | Unknown (attempt_state).
 """
 from __future__ import annotations
 
@@ -53,6 +55,23 @@ STAGE_ROLES: dict[str, tuple[str, ...]] = {
 }
 
 ROLES = ("user", "marketing_head", "director", "admin")
+
+# Anyone signed in can publish an approved post or video on LinkedIn from the app, or schedule it to post by itself
+# (the user's choice, 22 Dec 2026). Only these roles can take something off LinkedIn again (Remove from LinkedIn), or
+# delete in the app something that is on LinkedIn.
+LINKEDIN_REMOVE_ROLES = ("marketing_head", "director", "admin")
+
+# A publish attempt (post_attempts.state). Sending: the app is talking to LinkedIn now. Posted: LinkedIn created the
+# post. Rejected: LinkedIn refused, nothing was posted, it can be tried again. Unknown: the request went out but no
+# answer came back, so the post may be on LinkedIn; a person checks before it is tried again.
+ATTEMPT_SENDING = "Sending"
+ATTEMPT_POSTED = "Posted"
+ATTEMPT_REJECTED = "Rejected"
+ATTEMPT_UNKNOWN = "Unknown"
+SENDING_STALE_AFTER = timedelta(minutes=5)  # publishing takes about a minute at most; longer means the app stopped
+# A video uploads in the background and LinkedIn then processes it (minutes for a long one): a Sending try of a video
+# counts as stopped only after this long (app/linkedin_video_posting.py).
+VIDEO_SENDING_STALE_AFTER = timedelta(minutes=20)
 
 
 @dataclass(frozen=True)
@@ -171,3 +190,19 @@ def parse_ist_schedule(text: str, now: datetime | None = None) -> datetime:
     if when <= (now or datetime.now(timezone.utc)):
         raise ValueError("Pick a time in the future.")
     return when
+
+
+def attempt_state(state: str | None, attempted_at: datetime | None, now: datetime | None = None,
+                  stale_after: timedelta = SENDING_STALE_AFTER) -> str | None:
+    """A publish attempt's state as people should see it. A Sending attempt older than `stale_after`
+    (SENDING_STALE_AFTER for a post) counts as Unknown: the app stopped part-way (a restart), so it can't tell whether
+    the post went out."""
+    if state != ATTEMPT_SENDING:
+        return state
+    if attempted_at is None:
+        return ATTEMPT_UNKNOWN
+    if attempted_at.tzinfo is None:  # SQLite hands back naive datetimes; the app stores UTC
+        attempted_at = attempted_at.replace(tzinfo=timezone.utc)
+    if (now or datetime.now(timezone.utc)) - attempted_at > stale_after:
+        return ATTEMPT_UNKNOWN
+    return ATTEMPT_SENDING

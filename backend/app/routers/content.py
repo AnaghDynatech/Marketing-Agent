@@ -21,6 +21,7 @@ from sqlalchemy import and_
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 
+from app import linkedin
 from app.auth import CurrentUser, get_current_user, require_roles
 from app.db.models import (
     ApprovalRequest,
@@ -31,6 +32,7 @@ from app.db.models import (
     Notification,
     Platform,
     Post,
+    PostAttempt,
     PostPlatform,
     PostVersion,
     SelectedContent,
@@ -48,6 +50,7 @@ from app.workflow import (
     DRAFTING,
     POSTABLE_STATUSES,
     POSTED,
+    LINKEDIN_REMOVE_ROLES,
     REVIEW_STATUSES,
     SCHEDULED,
     STAGE_DIRECTOR,
@@ -55,6 +58,7 @@ from app.workflow import (
     STAGE_ROLES,
     RequestInfo,
     another_version_approved,
+    attempt_state,
     changes_requested,
     derive_status,
     parse_ist_schedule,
@@ -767,6 +771,13 @@ def list_posts(topic_id: int | None = None, industry: str | None = None) -> list
                         for pp in platforms
                     ),
                     "created_at": post.created_at.isoformat() if post.created_at else None,
+                    # On LinkedIn: only a Marketing Head, Director or Admin can delete it, and deleting it deletes it
+                    # there too when the app knows its ID (removable_on_linkedin).
+                    "on_linkedin": any(pp.posted_at is not None for pp in platforms),
+                    "removable_on_linkedin": any(
+                        pp.posted_at is not None and linkedin.deletable_urn(pp.platform_post_id, pp.post_url)
+                        for pp in platforms
+                    ),
                     "platforms": [
                         {
                             "platform": session.get(Platform, pp.platform_id).name,
@@ -870,14 +881,47 @@ def get_post(post_id: int) -> dict:
 @router.delete("/posts/{post_id}", status_code=204)
 def delete_post(post_id: int, current_user: CurrentUser = Depends(get_current_user)) -> None:
     """Deletes a post and everything generated for it (all platforms, all
-    versions, its reviews). The audit trail is kept, not deleted, as a record of what
-    happened - only the content itself goes away."""
+    versions, its reviews, its tries at publishing). The audit trail is kept, not deleted, as a record of what
+    happened - only the content itself goes away.
+
+    Anyone can delete a post that isn't on LinkedIn. One that is (Posted) only a Marketing Head, Director or Admin can
+    delete, and the app deletes it on LinkedIn first when it knows its ID (it published it, or the link pasted with
+    Mark as posted has one); if LinkedIn doesn't delete it, nothing is deleted. One posted by hand without such an ID
+    stays on LinkedIn: the Content page says to delete it there."""
     with get_session() as session:
         post = session.get(Post, post_id)
         if post is None:
             raise HTTPException(status_code=404, detail="Post not found.")
+        posted = [
+            (pp.platform_post_id, pp.post_url)
+            for pp in session.query(PostPlatform).filter_by(post_id=post_id).all()
+            if pp.posted_at is not None
+        ]
+    if posted and current_user.role not in LINKEDIN_REMOVE_ROLES:
+        raise HTTPException(
+            status_code=403, detail="Only a Marketing Head, Director or Admin can delete a post that is on LinkedIn."
+        )
+    deleted_on_linkedin = []
+    for known_id, link in posted:  # outside any transaction: no row stays locked while LinkedIn answers
+        try:
+            if linkedin.delete_published(known_id, link):
+                deleted_on_linkedin.append(linkedin.deletable_urn(known_id, link))
+        except linkedin.LinkedInError as exc:
+            raise HTTPException(
+                status_code=502, detail=f"The post wasn't deleted, because LinkedIn didn't delete it there. {exc.message}"
+            ) from exc
 
+    with get_session() as session:
+        post = session.get(Post, post_id)
+        if post is None:  # someone else deleted it meanwhile
+            return
         topic_id = post.topic_id
+        title = _topic_label(session, post).strip('"')
+        platform_row_ids = [pp_id for (pp_id,) in session.query(PostPlatform.id).filter_by(post_id=post_id).all()]
+        if platform_row_ids:
+            session.query(PostAttempt).filter(PostAttempt.post_platform_id.in_(platform_row_ids)).delete(
+                synchronize_session=False
+            )
         session.query(SelectedContent).filter_by(post_id=post_id).delete()
         session.query(ApprovalRequest).filter_by(post_id=post_id).delete()
         session.query(PostVersion).filter_by(post_id=post_id).delete()
@@ -890,7 +934,8 @@ def delete_post(post_id: int, current_user: CurrentUser = Depends(get_current_us
                 action="content_delete",
                 entity_type="post",
                 entity_id=str(post_id),
-                details={"topic_id": topic_id},
+                details={"topic_id": topic_id, "title": title, "was_on_linkedin": bool(posted),
+                         "deleted_on_linkedin": deleted_on_linkedin},
             )
         )
         session.delete(post)
@@ -1350,7 +1395,8 @@ def schedule_post(
     post_id: int, payload: ScheduleRequest, current_user: CurrentUser = Depends(get_current_user)
 ) -> dict:
     """Set (or change) the time to post, in IST. Any signed-in user, once the Director has approved the post.
-    The app reminds whoever scheduled it when the time arrives; the post itself is made on LinkedIn by a person."""
+    When the time arrives the app publishes it on LinkedIn by itself if a Marketing Head, Director or Admin scheduled
+    it; otherwise it reminds whoever scheduled it and the owner (app/scheduler.py)."""
     with get_session() as session:
         post, platform, post_platform, versions = _load_post_platform(session, post_id, payload.platform)
         if post_platform.status not in POSTABLE_STATUSES:
@@ -1371,7 +1417,8 @@ def schedule_post(
                 action="schedule_post",
                 entity_type="post",
                 entity_id=str(post_id),
-                details={"platform": payload.platform, "scheduled_for_utc": when.isoformat()},
+                details={"title": _topic_label(session, post).strip('"'), "platform": payload.platform,
+                         "scheduled_for_utc": when.isoformat()},
             )
         )
     return get_post(post_id)
@@ -1396,7 +1443,7 @@ def unschedule_post(
                 action="unschedule_post",
                 entity_type="post",
                 entity_id=str(post_id),
-                details={"platform": payload.platform},
+                details={"title": _topic_label(session, post).strip('"'), "platform": payload.platform},
             )
         )
     return get_post(post_id)
@@ -1406,8 +1453,8 @@ def unschedule_post(
 def mark_posted(
     post_id: int, payload: MarkPostedRequest, current_user: CurrentUser = Depends(get_current_user)
 ) -> dict:
-    """Someone posted it on LinkedIn and confirms it here (optionally with the link to the post). The app never
-    marks a post as Posted by itself."""
+    """Someone posted it on LinkedIn by hand and confirms it here (optionally with the link to the post). When the app
+    publishes it itself (POST /linkedin/posts/{id}/publish), it records Posted on its own."""
     url = (payload.post_url or "").strip() or None
     if url is not None and not url.lower().startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="The link to the post should start with https://")
@@ -1434,7 +1481,8 @@ def mark_posted(
                 action="mark_posted",
                 entity_type="post",
                 entity_id=str(post_id),
-                details={"platform": payload.platform, "post_url": url},
+                details={"title": _topic_label(session, post).strip('"'), "platform": payload.platform,
+                         "post_url": url},
             )
         )
     return get_post(post_id)
@@ -2378,10 +2426,15 @@ def list_selected_content(industry: str | None = None) -> list[dict]:
             query = query.filter(Post.industry_id == industry_row.id)
 
         out = []
+        linkedin_set_up = linkedin.linkedin_settings() is not None
         for row, pp in query.order_by(SelectedContent.chosen_at.desc()).all():
             topic = session.get(TopicRow, row.topic_id) if row.topic_id else None
             platform = session.get(Platform, row.platform_id)
             chosen_by = session.get(User, row.chosen_by_id) if row.chosen_by_id else None
+            attempt = (
+                session.query(PostAttempt).filter_by(post_platform_id=pp.id).order_by(PostAttempt.id.desc()).first()
+            )
+            scheduled_by = session.get(User, pp.scheduled_by_id) if pp.scheduled_by_id else None
             out.append(
                 {
                     "id": row.id,
@@ -2392,8 +2445,23 @@ def list_selected_content(industry: str | None = None) -> list[dict]:
                     "version_number": row.version_number,
                     "status": pp.status,
                     "scheduled_for": pp.scheduled_for.isoformat() if pp.scheduled_for else None,
+                    "scheduled_by": scheduled_by.name if scheduled_by else None,
+                    # At its scheduled time the app publishes it by itself (LinkedIn is set up); otherwise the
+                    # time only brings a reminder.
+                    "auto_publish": bool(
+                        pp.status == SCHEDULED
+                        and platform is not None
+                        and platform.name == "LinkedIn"
+                        and scheduled_by is not None
+                        and linkedin_set_up
+                    ),
                     "posted_at": pp.posted_at.isoformat() if pp.posted_at else None,
                     "post_url": pp.post_url,
+                    # Remove from LinkedIn can delete it there too (the app knows its ID); otherwise it was posted
+                    # by hand and only moves back to Ready to post.
+                    "removable_on_linkedin": (
+                        pp.posted_at is not None and linkedin.deletable_urn(pp.platform_post_id, pp.post_url) is not None
+                    ),
                     "caption": row.caption,
                     "hashtags": row.hashtags,
                     "image_text": row.image_text,
@@ -2401,6 +2469,15 @@ def list_selected_content(industry: str | None = None) -> list[dict]:
                     "image_url": f"/content/images/{row.image_link}" if row.image_link else None,
                     "chosen_by": chosen_by.name if chosen_by else None,
                     "chosen_at": row.chosen_at.isoformat() if row.chosen_at else None,
+                    # The app's latest try at publishing it on LinkedIn: Sending | Posted | Rejected | Unknown.
+                    "publish_attempt": (
+                        {
+                            "state": attempt_state(attempt.state, attempt.attempted_at),
+                            "at": attempt.attempted_at.isoformat() if attempt.attempted_at else None,
+                        }
+                        if attempt
+                        else None
+                    ),
                 }
             )
         return out

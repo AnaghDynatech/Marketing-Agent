@@ -69,7 +69,11 @@ def no_network(monkeypatch):
 
 @pytest.fixture
 def db(monkeypatch):
-    """An in-memory database: five people, two kept videos, one saved (30, by Joydeep) and one still saving (31)."""
+    """An in-memory database: five people, two kept videos, one saved (30, by Joydeep) and one still saving (31).
+    LinkedIn isn't set up here (whatever backend/.env says), so a due video only brings its reminder; posting from the
+    app is tested in test_linkedin_video_publish.py."""
+    for name in ("LINKEDIN_ACCESS_TOKEN", "LINKEDIN_CLIENT_ID", "LINKEDIN_CLIENT_SECRET", "LINKEDIN_ORGANIZATION_ID"):
+        monkeypatch.delenv(name, raising=False)
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, future=True)
