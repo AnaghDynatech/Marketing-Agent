@@ -65,7 +65,7 @@ def update_user_role(
 
 @router.get("/activity")
 def list_activity(
-    kind: str = Query("all", pattern="^(all|sign_ins|posting)$"),
+    kind: str = Query("all", pattern="^(all|sign_ins|posting|notes)$"),
     user_id: int | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
@@ -73,7 +73,7 @@ def list_activity(
     _admin: CurrentUser = Depends(require_roles("admin")),
 ) -> dict:
     """The Activity log, newest first, 50 a page: who signed in (and failed to) and who posted what and when, plus
-    everything else the app records. `kind`: all | sign_ins | posting; dates are IST days, both included."""
+    everything else the app records. `kind`: all | sign_ins | posting | notes; dates are IST days, both included."""
     if date_from and date_to and date_from > date_to:
         raise HTTPException(status_code=400, detail="The start date is after the end date.")
     filters = activity.Filters(kind=kind, user_id=user_id, date_from=date_from, date_to=date_to)

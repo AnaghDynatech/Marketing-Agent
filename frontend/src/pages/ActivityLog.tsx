@@ -21,7 +21,12 @@ import { TableCard } from "../components/ui/TableCard";
 const PAGE_SIZE = 50; // the server's page size
 const EVERYONE = "all";
 
-const KIND_PHRASE: Record<api.ActivityKind, string | null> = { all: null, sign_ins: "sign-ins", posting: "posting" };
+const KIND_PHRASE: Record<api.ActivityKind, string | null> = {
+  all: null,
+  sign_ins: "sign-ins",
+  posting: "posting",
+  notes: "notebook changes",
+};
 const WHEN_PHRASE: Record<Exclude<DayRangeChoice, "custom">, string | null> = {
   any: null,
   today: "today",
@@ -188,7 +193,7 @@ export default function ActivityLog() {
         compact
         icon={IconHistory}
         title="Nothing recorded yet."
-        description="Sign-ins and posting show up here as they happen."
+        description="Sign-ins, posting and notebook changes show up here as they happen."
       />
     );
   } else {
@@ -277,6 +282,7 @@ export default function ActivityLog() {
             { value: "all", label: "Everything" },
             { value: "sign_ins", label: "Sign-ins" },
             { value: "posting", label: "Posting" },
+            { value: "notes", label: "Notebook" },
           ]}
         />
       </div>
@@ -338,7 +344,7 @@ export default function ActivityLog() {
         icon={IconHistory}
         eyebrow="Admin"
         title="Activity log"
-        description="Who signed in, and who posted, scheduled, removed or deleted what and when. A failed sign-in shows the email typed and where it came from, never the password."
+        description="Who signed in, who posted, scheduled, removed or deleted what and when, and changes to the Assistant's notebook. A failed sign-in shows the email typed and where it came from, never the password."
         refresh={{ label: "Refresh the activity log", onClick: refresh, loading: loading && !showSkeleton }}
       />
       <PageBody>

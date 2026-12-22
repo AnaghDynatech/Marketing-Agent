@@ -1,0 +1,211 @@
+"""The Assistant page's API (app/routers/assistant.py): chats are private to their owner, a message starts a run whose
+events stream live (and can be re-read from a later point), questions are answered, Stop, and the notebook's rules
+(anyone adds; Marketing Head, Director and Admin change) with its Activity-log rows.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from agent.llm.fake import text_response, tool_response
+from agent.runs import run_manager
+from app import activity
+from app.auth import CurrentUser, get_current_user
+from app.db.models import AgentMessage, AgentNote, AgentRun, AgentTraceEvent, AuditLog
+from app.routers import assistant
+from agent_fakes import ADA, JOY, MIA, agent_db, use_model  # noqa: F401
+
+QUESTION = {
+    "questions": [
+        {"question": "Which channel?", "header": "Channel",
+         "options": [{"label": "LinkedIn", "description": "Posts"}, {"label": "YouTube", "description": "Videos"}]}
+    ]
+}
+
+
+@pytest.fixture
+def api(agent_db):
+    app = FastAPI()
+    app.include_router(assistant.router)
+    who = {"person": ADA}
+
+    def current_user():
+        p = who["person"]
+        return CurrentUser(id=p.id, email=f"{p.name.lower()}@dynatechconsultancy.com", name=p.name, role=p.role)
+
+    app.dependency_overrides[get_current_user] = current_user
+    client = TestClient(app)
+
+    def as_(person):
+        who["person"] = person
+        return client
+
+    client.as_ = as_
+    return client
+
+
+def events_of(body: str) -> list[dict]:
+    out = []
+    for block in body.strip().split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line)
+        if "data" in lines:
+            out.append({"id": lines.get("id"), **json.loads(lines["data"])})
+    return out
+
+
+def send(client, chat_id: int, text: str) -> dict:
+    r = client.post(f"/assistant/conversations/{chat_id}/messages", json={"text": text})
+    assert r.status_code == 202, r.text
+    run_manager.get(r.json()["run_id"]).join(10)
+    return r.json()
+
+
+def test_a_chat_from_message_to_streamed_reply(api):
+    use_model(tool_response(("list_assets", {})), text_response("No brand assets yet."))
+    chat = api.post("/assistant/conversations", json={}).json()
+    assert chat["title"] == "New chat" and chat["active_run_id"] is None
+
+    sent = send(api, chat["id"], "Which logos do we have?")
+    assert sent["message"]["role"] == "user"
+    assert sent["message"]["content"] == [{"type": "text", "text": "Which logos do we have?"}]
+
+    r = api.get(f"/assistant/runs/{sent['run_id']}/events")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
+    events = events_of(r.text)
+    assert [e["id"] for e in events] == [str(i) for i in range(len(events))]
+    types = [e["type"] for e in events]
+    assert types[0] == "run_started" and types[-1] == "run_completed"
+    assert "tool_call" in types and "tool_message" in types and "title" in types
+    assert "".join(e["text"] for e in events if e["type"] == "text_delta") == "No brand assets yet."
+
+    later = events_of(api.get(f"/assistant/runs/{sent['run_id']}/events?after=3").text)
+    assert later[0]["id"] == "3" and later == events[3:]
+
+    full = api.get(f"/assistant/conversations/{chat['id']}").json()
+    assert full["title"] == "Which logos do we have?"
+    assert [m["role"] for m in full["messages"]] == ["user", "assistant", "tool", "assistant"]
+    assert all("context_state" not in m["meta"] for m in full["messages"])
+    assert "provider_raw" not in full["messages"][1]
+    assert api.get("/assistant/conversations").json()[0]["id"] == chat["id"]
+
+
+def test_someone_elses_chat_is_not_found(api):
+    use_model(text_response("Hi Ada"))
+    chat_id = api.post("/assistant/conversations", json={"title": "Ada's chat"}).json()["id"]
+    run_id = send(api, chat_id, "Hello")["run_id"]
+
+    joy = api.as_(JOY)
+    assert joy.get("/assistant/conversations").json() == []
+    assert joy.get(f"/assistant/conversations/{chat_id}").status_code == 404
+    assert joy.patch(f"/assistant/conversations/{chat_id}", json={"title": "Mine"}).status_code == 404
+    assert joy.post(f"/assistant/conversations/{chat_id}/messages", json={"text": "Hi"}).status_code == 404
+    assert joy.post(f"/assistant/conversations/{chat_id}/stop").status_code == 404
+    assert joy.delete(f"/assistant/conversations/{chat_id}").status_code == 404
+    assert joy.get(f"/assistant/runs/{run_id}/events").status_code == 404
+    assert api.as_(MIA).get(f"/assistant/conversations/{chat_id}").status_code == 404  # roles don't open chats
+
+
+def test_questions_and_answers(api):
+    use_model(tool_response(("ask_user", QUESTION)), text_response("LinkedIn it is."))
+    chat_id = api.post("/assistant/conversations", json={}).json()["id"]
+    assert api.post(f"/assistant/conversations/{chat_id}/answer", json={"answers": {}}).status_code == 409
+
+    run_id = send(api, chat_id, "What did we post?")["run_id"]
+    events = events_of(api.get(f"/assistant/runs/{run_id}/events").text)
+    assert events[-1]["status"] == "waiting_user"
+    asked = next(e for e in events if e["type"] == "questions")
+    pending = api.get(f"/assistant/conversations/{chat_id}").json()["messages"][-1]
+    assert pending["status"] == "pending" and pending["meta"]["questions"][0]["header"] == "Channel"
+    assert pending["id"] == asked["message_id"]
+
+    r = api.post(f"/assistant/conversations/{chat_id}/answer", json={"answers": {"Which channel?": "LinkedIn"}})
+    assert r.status_code == 202 and r.json()["message"]["status"] == "complete"
+    run_manager.get(r.json()["run_id"]).join(10)
+    messages = api.get(f"/assistant/conversations/{chat_id}").json()["messages"]
+    assert messages[-1]["content"] == [{"type": "text", "text": "LinkedIn it is."}]
+
+
+def test_one_reply_at_a_time_and_stop(api):
+    use_model()
+    chat_id = api.post("/assistant/conversations", json={}).json()["id"]
+    run_manager.active[chat_id] = 999
+    run_manager.runs[999] = type("H", (), {"done": False, "id": 999, "cancelled": False})()
+    r = api.post(f"/assistant/conversations/{chat_id}/messages", json={"text": "Hi"})
+    assert r.status_code == 409 and "still answering" in r.json()["detail"]
+    assert api.get(f"/assistant/conversations/{chat_id}").json()["active_run_id"] == 999
+    assert api.post(f"/assistant/conversations/{chat_id}/stop").json() == {"stopping": True}
+    assert run_manager.runs[999].cancelled is True
+
+
+def test_an_empty_message_is_refused(api):
+    use_model()
+    chat_id = api.post("/assistant/conversations", json={}).json()["id"]
+    assert api.post(f"/assistant/conversations/{chat_id}/messages", json={"text": "   "}).status_code == 400
+
+
+def test_rename_and_delete(api, agent_db):
+    use_model(text_response("Hello"))
+    chat_id = api.post("/assistant/conversations", json={}).json()["id"]
+    send(api, chat_id, "Hi")
+    assert api.patch(f"/assistant/conversations/{chat_id}", json={"title": "Greetings"}).json()["title"] == "Greetings"
+    assert api.delete(f"/assistant/conversations/{chat_id}").status_code == 204
+    assert api.get(f"/assistant/conversations/{chat_id}").status_code == 404
+    with agent_db() as s:
+        assert s.query(AgentMessage).count() == s.query(AgentRun).count() == s.query(AgentTraceEvent).count() == 0
+
+
+def test_a_finished_run_that_is_gone_is_404(api):
+    assert api.get("/assistant/runs/12345/events").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# the notebook
+
+
+def test_notebook_permissions_and_activity_log(api, agent_db):
+    joy = api.as_(JOY)
+    r = joy.post("/assistant/notes", json={"kind": "rule", "title": "No competitors", "content": "Never mention AWS."})
+    assert r.status_code == 201
+    note = r.json()
+    assert (note["created_by"], note["by_user_name"], note["status"]) == ("person", "Joy", "active")
+    assert joy.get("/assistant/notes").json()["can_edit"] is False
+    assert joy.patch(f"/assistant/notes/{note['id']}", json={"status": "archived"}).status_code == 403
+    assert joy.post("/assistant/notes", json={"kind": "gossip", "title": "t", "content": "c"}).status_code == 422
+
+    mia = api.as_(MIA)
+    assert mia.get("/assistant/notes").json()["can_edit"] is True
+    r = mia.patch(f"/assistant/notes/{note['id']}", json={"content": "Never mention AWS or Google."})
+    assert r.status_code == 200 and r.json()["updated_by_name"] == "Mia"
+    r = mia.patch(f"/assistant/notes/{note['id']}", json={"status": "archived"})
+    assert r.json()["status"] == "archived"
+    assert mia.patch("/assistant/notes/999", json={"status": "archived"}).status_code == 404
+    assert mia.patch(f"/assistant/notes/{note['id']}", json={"status": "deleted"}).status_code == 400
+    assert mia.get("/assistant/notes").json()["notes"] == []
+    assert len(mia.get("/assistant/notes?include_archived=true").json()["notes"]) == 1
+
+    with agent_db() as s:
+        log = activity.page(s, activity.Filters(kind="notes"))
+    assert [i["summary"] for i in log["items"]] == [
+        "Archived a note in the Assistant's notebook",
+        "Changed a note in the Assistant's notebook",
+        "Added a note to the Assistant's notebook",
+    ]
+    assert [i["user"]["name"] for i in log["items"]] == ["Mia", "Mia", "Joy"]
+    assert log["items"][1]["extra"] == ["Rule · changed its text"]
+    assert log["items"][0]["item"] == {"title": "No competitors", "link": None}
+    assert {i["kind"] for i in log["items"]} == {"note"}
+
+
+def test_a_note_saved_by_the_assistant_says_so_in_the_log(agent_db):
+    with agent_db() as s:
+        s.add(AuditLog(user_id=JOY.id, action="assistant_note_added", entity_type="assistant_note", entity_id="1",
+                       details={"kind": "preference", "title": "Short captions", "by": "assistant"}))
+        s.add(AuditLog(user_id=JOY.id, action="sign_in", entity_type="user", entity_id=str(JOY.id), details={}))
+    with agent_db() as s:
+        items = activity.page(s, activity.Filters(kind="notes"))["items"]
+    assert len(items) == 1
+    assert items[0]["summary"] == "Added a note to the Assistant's notebook (done by the Assistant in their chat)"
+    assert items[0]["extra"] == ["Preference"]

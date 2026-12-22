@@ -13,6 +13,7 @@ import Approvals from "./pages/Approvals";
 import VideoApprovals from "./pages/VideoApprovals";
 import Admin from "./pages/Admin";
 import ActivityLog from "./pages/ActivityLog";
+import Assistant from "./pages/Assistant";
 import CanvasEditPage from "./pages/CanvasEditPage";
 import ProtectedRoute from "./auth/ProtectedRoute";
 import AppLayout from "./layout/AppLayout";
@@ -44,6 +45,8 @@ function App() {
         <Route path="/videos" element={<Videos />} />
         <Route path="/content" element={<ContentPage />} />
         <Route path="/content/posts/:postId" element={<ContentPostDetail />} />
+        <Route path="/assistant" element={<Assistant />} />
+        <Route path="/assistant/:chatId" element={<Assistant />} />
         <Route path="/approved" element={<Approved />} />
         <Route
           path="/approvals"

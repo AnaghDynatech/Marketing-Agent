@@ -10,10 +10,12 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from agent.loop import fail_interrupted_runs
 from app import scheduler, video_saves
 from app.routers import (
     admin,
     assets,
+    assistant,
     auth,
     content,
     linkedin,
@@ -46,6 +48,10 @@ _show_linkedin_steps()
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     video_saves.fail_interrupted_saves()  # video downloads cut off by a restart can be saved again
+    try:
+        fail_interrupted_runs()  # Assistant replies cut off by a restart show as interrupted, not as still running
+    except Exception:  # noqa: BLE001 - the Assistant's tables are not created yet (python -m scripts.create_agent_tables)
+        logging.getLogger(__name__).warning("Assistant tables missing: run python -m scripts.create_agent_tables")
     stop_reminders = scheduler.start()  # reminds people when a scheduled post is due
     try:
         yield
@@ -76,6 +82,7 @@ app.include_router(assets.router)
 app.include_router(admin.router)
 app.include_router(notifications.router)
 app.include_router(linkedin.router)
+app.include_router(assistant.router)
 
 
 @app.get("/")

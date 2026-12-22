@@ -531,3 +531,111 @@ class AuditLog(Base):
     details: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Indexed for the Activity log's newest-first pages (scripts/add_linkedin_video_posting.py).
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+# --- The Assistant (backend/agent): chats with a tool-using agent, its runs and traces, and its notebook ------------
+# Created by scripts/create_agent_tables.py. A chat is private to the person who started it.
+
+
+class AgentConversation(Base):
+    """One chat on the Assistant page. `current_leaf_id` is the newest message of the chat (messages form a tree
+    through parent_id, so a reply can later be regenerated as a branch); `summary` replaces the messages up to
+    `summary_upto_id` when the chat grows too long for the model (agent/context.py)."""
+
+    __tablename__ = "agent_conversations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    title: Mapped[str] = mapped_column(String(200), default="New chat")
+    current_leaf_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    summary_upto_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class AgentMessage(Base):
+    """A message of a chat. role user | assistant | tool. `content` is a list of blocks (text, tool_use, tool_result;
+    agent/llm/types.py); `provider_raw` keeps the model's own output items so they can be sent back unchanged.
+    status: complete | pending (a tool message waiting for the answers to ask_user) | stopped."""
+
+    __tablename__ = "agent_messages"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(ForeignKey("agent_conversations.id", ondelete="CASCADE"), index=True)
+    parent_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    role: Mapped[str] = mapped_column(String(20))
+    content: Mapped[list] = mapped_column(JSON, default=list)
+    provider: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    provider_raw: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    usage: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="complete")
+    meta: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AgentRun(Base):
+    """One turn of the agent: the model calls and tool calls made to answer one message.
+    status: running | done | waiting_user | stopped | error."""
+
+    __tablename__ = "agent_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(ForeignKey("agent_conversations.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    trigger_message_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="running")
+    model: Mapped[str] = mapped_column(String(100), default="")
+    steps: Mapped[int] = mapped_column(Integer, default=0)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cached_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    ended_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AgentTraceEvent(Base):
+    """What happened in a run, step by step: each model call (tokens, time, which tools it asked for), each tool call
+    (input, output, time), summaries of long chats, chat titles and errors."""
+
+    __tablename__ = "agent_trace_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("agent_runs.id", ondelete="CASCADE"), index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    type: Mapped[str] = mapped_column(String(30))  # llm_call | tool_call | compaction | title | error
+    name: Mapped[str] = mapped_column(String(200), default="")
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AgentNote(Base):
+    """The Assistant's notebook: Marketing's lasting rules, preferences, decisions, facts, name/term corrections and
+    open questions, shared by every chat. Anyone (and the Assistant, in someone's chat) can add a note; only a
+    Marketing Head, Director or Admin can change or archive one (agent/notebook.py). Archived notes are kept but never
+    shown to the model. industry_id None = every industry."""
+
+    __tablename__ = "agent_notes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    industry_id: Mapped[int | None] = mapped_column(ForeignKey("industries.id"), nullable=True)
+    kind: Mapped[str] = mapped_column(String(30))  # rule | preference | decision | fact | glossary | open_question
+    title: Mapped[str] = mapped_column(String(300))
+    content: Mapped[str] = mapped_column(Text)
+    source_refs: Mapped[list] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(20), default="active")  # active | open | resolved | archived
+    created_by: Mapped[str] = mapped_column(String(20), default="person")  # person | assistant
+    by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    conversation_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # the chat it was saved in
+    updated_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

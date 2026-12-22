@@ -1,0 +1,152 @@
+"""The Assistant's tools: each one is a name, a description (instructions to the model on when to use it), an input
+form (JSON schema) and the Python that runs it (ported from Docupilot's fd_agent/agent/tools.py).
+
+The model only *asks* for a tool; this code checks the input against the form, runs it, and returns the result, or an
+error the model can read and correct. A failing tool never ends the run.
+"""
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from agent.llm.types import ToolSpec
+from agent.outcome import ToolOutcome
+from agent.runs import RunHandle
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class ToolContext:
+    """Who the tool works for: the person whose chat this is (the Assistant acts with that person's rights)."""
+
+    conversation_id: int
+    user_id: int
+    user_name: str
+    user_role: str
+    run: RunHandle | None = None
+    run_id: int | None = None
+
+    def emit(self, type_: str, **data: Any) -> None:
+        if self.run is not None:
+            self.run.emit(type_, **data)
+
+
+Impl = Callable[[ToolContext, dict[str, Any]], ToolOutcome]
+Label = Callable[[dict[str, Any]], str]
+
+
+@dataclass(frozen=True)
+class Tool:
+    spec: ToolSpec
+    impl: Impl | None  # None: handled by the loop itself (ask_user)
+    label: Label | None = None
+
+
+TOOLS: dict[str, Tool] = {}
+
+
+def register(name: str, description: str, parameters: dict[str, Any], label: Label | None = None):
+    """Decorator: register the function as the tool `name`."""
+
+    def wrap(fn: Impl | None) -> Impl | None:
+        TOOLS[name] = Tool(ToolSpec(name, description, parameters), fn, label)
+        return fn
+
+    return wrap
+
+
+def obj(props: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {"type": "object", "properties": props, "required": required, "additionalProperties": False}
+
+
+STR = {"type": "string"}
+STR_LIST = {"type": "array", "items": STR}
+
+
+def tool_specs() -> list[ToolSpec]:
+    _load()
+    return [t.spec for t in TOOLS.values()]
+
+
+def _load() -> None:
+    # Importing the tool modules registers their tools.
+    from agent.tools import ask, notes, read  # noqa: F401
+
+
+# ---------------------------------------------------------------------------
+# input checks
+
+
+def validate(schema: dict[str, Any], value: Any, path: str = "input") -> list[str]:
+    errs: list[str] = []
+    t = schema.get("type")
+    types = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int, "number": (int, float)}
+    if t and t in types and (not isinstance(value, types[t]) or (t in ("integer", "number") and isinstance(value, bool))):
+        return [f"{path} must be {t}"]
+    if "enum" in schema and value not in schema["enum"]:
+        errs.append(f"{path} must be one of {schema['enum']}")
+    if t == "object":
+        for r in schema.get("required", []):
+            if r not in value:
+                errs.append(f"{path}.{r} is required")
+        for k, sub in (schema.get("properties") or {}).items():
+            if k in value and value[k] is not None:
+                errs.extend(validate(sub, value[k], f"{path}.{k}"))
+    if t == "array":
+        if "minItems" in schema and len(value) < schema["minItems"]:
+            errs.append(f"{path} needs at least {schema['minItems']} items")
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            errs.append(f"{path} allows at most {schema['maxItems']} items")
+        if "items" in schema:
+            for i, item in enumerate(value):
+                errs.extend(validate(schema["items"], item, f"{path}[{i}]"))
+    if t in ("integer", "number"):
+        if "minimum" in schema and value < schema["minimum"]:
+            errs.append(f"{path} must be at least {schema['minimum']}")
+        if "maximum" in schema and value > schema["maximum"]:
+            errs.append(f"{path} must be at most {schema['maximum']}")
+    return errs
+
+
+def validate_tool_input(name: str, args: dict[str, Any]) -> str | None:
+    """None when the input fits the tool's form, else what is wrong (sent back to the model)."""
+    _load()
+    if "__invalid_json__" in args:
+        return "Your tool input was not valid JSON (possibly cut off). Send it again, shorter."
+    tool = TOOLS.get(name)
+    if tool is None:
+        return f"Unknown tool '{name}'. Available tools: {', '.join(TOOLS)}."
+    errs = validate(tool.spec.parameters, args)
+    return ("Invalid input: " + "; ".join(errs[:8])) if errs else None
+
+
+def execute_tool(ctx: ToolContext, tool_use: dict[str, Any]) -> ToolOutcome:
+    name = tool_use.get("name", "")
+    args = tool_use.get("input") or {}
+    problem = validate_tool_input(name, args)
+    if problem:
+        return ToolOutcome.error(problem)
+    tool = TOOLS[name]
+    if tool.impl is None:
+        return ToolOutcome.error(f"'{name}' can only be used once per step. Put all your questions in one call.")
+    try:
+        return tool.impl(ctx, args)
+    except Exception as e:  # a tool bug must not end the run: the model sees the error
+        log.exception("Assistant tool %s failed", name)
+        return ToolOutcome.error(f"{name} failed: {type(e).__name__}: {e}")
+
+
+def describe_call(tool_use: dict[str, Any]) -> str:
+    """The activity row people see while the tool runs ("Searching posts for “copilot”")."""
+    _load()
+    name = tool_use.get("name", "")
+    tool = TOOLS.get(name)
+    if tool is not None and tool.label is not None:
+        try:
+            return tool.label(tool_use.get("input") or {})
+        except Exception:  # noqa: BLE001 - a label is only decoration
+            pass
+    return name.replace("_", " ").capitalize()

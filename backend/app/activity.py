@@ -24,7 +24,14 @@ POSTING_ACTIONS = (
     "publish_video", "publish_video_failed", "publish_video_unknown", "mark_video_posted", "schedule_video",
     "unschedule_video", "remove_video_from_linkedin", "delete_saved_video",
 )
-KINDS = {"all": None, "sign_ins": SIGN_IN_ACTIONS, "posting": POSTING_ACTIONS}
+# Changes to the Assistant's notebook (agent/notebook.py), by a person or by the Assistant in someone's chat.
+NOTE_ACTIONS = ("assistant_note_added", "assistant_note_changed", "assistant_note_archived")
+KINDS = {"all": None, "sign_ins": SIGN_IN_ACTIONS, "posting": POSTING_ACTIONS, "notes": NOTE_ACTIONS}
+NOTE_KIND_NAMES = {
+    "rule": "Rule", "preference": "Preference", "decision": "Decision", "fact": "Fact", "glossary": "Name or term",
+    "open_question": "Open question",
+}
+NOTE_FIELD_NAMES = {"title": "title", "content": "text", "kind": "kind", "status": "status"}
 
 # Plain lines for actions that need no details to describe.
 _PLAIN = {
@@ -161,6 +168,11 @@ def describe(action: str, details: dict | None) -> str:
     if action == "update_user_role":
         old, new = ROLE_NAMES.get(d.get("old_role"), d.get("old_role")), ROLE_NAMES.get(d.get("new_role"), d.get("new_role"))
         return f"Changed a role from {old} to {new}" if old and new else "Changed a role"
+    if action in NOTE_ACTIONS:
+        verb = {"assistant_note_added": "Added", "assistant_note_changed": "Changed",
+                "assistant_note_archived": "Archived"}[action]
+        line = f"{verb} a note {'to' if verb == 'Added' else 'in'} the Assistant's notebook"
+        return line + (" (done by the Assistant in their chat)" if d.get("by") == "assistant" else "")
     if action in _PLAIN:
         return _PLAIN[action]
     return action.replace("_", " ").strip().capitalize() or "Something happened"
@@ -171,6 +183,8 @@ def kind_of(action: str) -> str:
         return "sign_in"
     if action in POSTING_ACTIONS:
         return "posting"
+    if action in NOTE_ACTIONS:
+        return "note"
     return "other"
 
 
@@ -196,6 +210,13 @@ def _extra(action: str, d: dict) -> list[str]:
             out.append(str(d["message"]))
     if action in ("publish_video", "publish_video_failed", "publish_video_unknown"):
         out.extend(timing_lines(d.get("timings")))
+    if action in NOTE_ACTIONS:
+        kind = NOTE_KIND_NAMES.get(d.get("kind"), d.get("kind"))
+        fields = [NOTE_FIELD_NAMES.get(f, f) for f in d.get("fields") or [] if f != "status" or action != "assistant_note_archived"]
+        if kind:
+            out.append(kind if action != "assistant_note_changed" or not fields else f"{kind} · changed its {', '.join(fields)}")
+        if action == "assistant_note_changed" and d.get("status") in ("resolved", "archived") and "status" in (d.get("fields") or []):
+            out.append(f"Now {d['status']}")
     return out
 
 

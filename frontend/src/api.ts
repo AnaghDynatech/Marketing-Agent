@@ -1332,7 +1332,7 @@ export interface ActivityItem {
   /** Who did it; null for a failed sign-in with an email no account has. */
   user: { id: number; name: string; email: string } | null;
   action: string;
-  kind: "sign_in" | "posting" | "other";
+  kind: "sign_in" | "posting" | "note" | "other";
   /** danger: refused or failed; warning: unclear (LinkedIn didn't confirm). */
   tone: "danger" | "warning" | null;
   /** What happened, as a plain line. */
@@ -1351,7 +1351,7 @@ export interface ActivityPage {
   items: ActivityItem[];
 }
 
-export type ActivityKind = "all" | "sign_ins" | "posting";
+export type ActivityKind = "all" | "sign_ins" | "posting" | "notes";
 
 export function listActivity(
   token: string,
@@ -1741,4 +1741,174 @@ export function updateSource(
 /** Removes a source so the agents stop reading it; topics and posts made from it stay. Marketing Head or Admin. */
 export function deleteSource(token: string, sourceId: number): Promise<{ id: number; deleted: boolean }> {
   return request<{ id: number; deleted: boolean }>(`/sources/${sourceId}`, { method: "DELETE" }, token);
+}
+
+// ---------------------------------------------------------------------------
+// The Assistant (backend/app/routers/assistant.py): chats, live replies, the notebook
+// ---------------------------------------------------------------------------
+
+/** One chat on the Assistant page (private to the person who started it). */
+export interface AssistantChat {
+  id: number;
+  title: string;
+  created_at: string | null;
+  updated_at: string | null;
+  /** The reply being written right now, if any (the page re-attaches to it). */
+  active_run_id: number | null;
+}
+
+export type AssistantBlock =
+  | { type: "text"; text: string }
+  | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> }
+  | {
+      type: "tool_result";
+      tool_use_id: string;
+      content: { type: "text"; text: string }[];
+      is_error?: boolean;
+      /** The Assistant's questions, waiting for answers. */
+      pending?: boolean;
+    };
+
+/** One of the Assistant's questions: 2-4 options, the recommended one first; people can also type their own. */
+export interface AssistantQuestion {
+  question: string;
+  header: string;
+  options: { label: string; description: string }[];
+  multi_select: boolean;
+}
+
+/** What a tool call did, as its activity row shows it. */
+export interface AssistantToolActivity {
+  name: string;
+  label: string;
+  summary: string;
+  ok: boolean;
+}
+
+export interface AssistantMessage {
+  id: number;
+  parent_id: number | null;
+  role: "user" | "assistant" | "tool";
+  content: AssistantBlock[];
+  /** pending: a tool message with questions waiting for answers; stopped: a reply cut off by Stop. */
+  status: "complete" | "pending" | "stopped";
+  meta: {
+    run_id?: number;
+    stop_reason?: string;
+    tools?: Record<string, AssistantToolActivity>;
+    questions?: AssistantQuestion[];
+    tool_use_id?: string;
+    answers?: Record<string, string>;
+    answer_note?: string;
+  };
+  created_at: string | null;
+}
+
+export interface AssistantChatDetail extends AssistantChat {
+  messages: AssistantMessage[];
+}
+
+export interface AssistantTurnStart {
+  run_id: number;
+  /** The new message, or the question message the answers completed. */
+  message: AssistantMessage;
+}
+
+export type AssistantNoteKind = "rule" | "preference" | "decision" | "fact" | "glossary" | "open_question";
+export type AssistantNoteStatus = "active" | "open" | "resolved" | "archived";
+
+/** A note in the Assistant's notebook, shared by every chat. */
+export interface AssistantNote {
+  id: number;
+  kind: AssistantNoteKind;
+  title: string;
+  content: string;
+  source_refs: string[];
+  status: AssistantNoteStatus;
+  created_by: "person" | "assistant";
+  by_user_id: number | null;
+  by_user_name: string | null;
+  updated_by_name: string | null;
+  conversation_id: number | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface AssistantNotebook {
+  /** Marketing Head, Director and Admin can change and archive notes. */
+  can_edit: boolean;
+  notes: AssistantNote[];
+}
+
+export function listAssistantChats(token: string): Promise<AssistantChat[]> {
+  return request<AssistantChat[]>("/assistant/conversations", {}, token);
+}
+
+export function createAssistantChat(token: string, title?: string): Promise<AssistantChat> {
+  return request<AssistantChat>("/assistant/conversations", { method: "POST", body: JSON.stringify({ title }) }, token);
+}
+
+export function getAssistantChat(token: string, chatId: number): Promise<AssistantChatDetail> {
+  return request<AssistantChatDetail>(`/assistant/conversations/${chatId}`, {}, token);
+}
+
+export function renameAssistantChat(token: string, chatId: number, title: string): Promise<AssistantChat> {
+  return request<AssistantChat>(
+    `/assistant/conversations/${chatId}`,
+    { method: "PATCH", body: JSON.stringify({ title }) },
+    token,
+  );
+}
+
+export function deleteAssistantChat(token: string, chatId: number): Promise<void> {
+  return request<void>(`/assistant/conversations/${chatId}`, { method: "DELETE" }, token);
+}
+
+export function sendAssistantMessage(token: string, chatId: number, text: string): Promise<AssistantTurnStart> {
+  return request<AssistantTurnStart>(
+    `/assistant/conversations/${chatId}/messages`,
+    { method: "POST", body: JSON.stringify({ text }) },
+    token,
+  );
+}
+
+export function answerAssistantQuestions(
+  token: string,
+  chatId: number,
+  answers: Record<string, string>,
+  note?: string,
+): Promise<AssistantTurnStart> {
+  return request<AssistantTurnStart>(
+    `/assistant/conversations/${chatId}/answer`,
+    { method: "POST", body: JSON.stringify({ answers, note: note || null }) },
+    token,
+  );
+}
+
+export function stopAssistantReply(token: string, chatId: number): Promise<{ stopping: boolean }> {
+  return request<{ stopping: boolean }>(`/assistant/conversations/${chatId}/stop`, { method: "POST" }, token);
+}
+
+/** The live stream of a reply (server-sent events), from event number `after` on. Read it with lib/agentStream. */
+export function assistantEventsUrl(runId: number, after = 0): string {
+  return apiUrl(`/assistant/runs/${runId}/events?after=${after}`);
+}
+
+export function listAssistantNotes(token: string, includeArchived = false): Promise<AssistantNotebook> {
+  return request<AssistantNotebook>(`/assistant/notes${includeArchived ? "?include_archived=true" : ""}`, {}, token);
+}
+
+export function createAssistantNote(
+  token: string,
+  note: { kind: AssistantNoteKind; title: string; content: string },
+): Promise<AssistantNote> {
+  return request<AssistantNote>("/assistant/notes", { method: "POST", body: JSON.stringify(note) }, token);
+}
+
+export function updateAssistantNote(
+  token: string,
+  noteId: number,
+  changes: Partial<{ kind: AssistantNoteKind; title: string; content: string; status: AssistantNoteStatus }>,
+): Promise<AssistantNote> {
+  return request<AssistantNote>(`/assistant/notes/${noteId}`, { method: "PATCH", body: JSON.stringify(changes) }, token);
 }

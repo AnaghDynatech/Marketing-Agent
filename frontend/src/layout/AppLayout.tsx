@@ -19,6 +19,7 @@ import {
   IconDatabase,
   IconFileText,
   IconListDetails,
+  IconMessageChatbot,
   IconLayoutSidebarLeftCollapse,
   IconLogout,
   IconMoon,
@@ -55,6 +56,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
       { to: "/topics", label: "Topics", icon: IconListDetails },
       { to: "/videos", label: "Video Agent", icon: IconBrandYoutube },
       { to: "/content", label: "Content", icon: IconFileText },
+      { to: "/assistant", label: "Assistant", icon: IconMessageChatbot },
     ],
   },
   {
