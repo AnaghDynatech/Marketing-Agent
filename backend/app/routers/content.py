@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import logging
 import re
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -70,7 +71,7 @@ from app.workflow import (
 from content_agent import citations as cites
 from content_agent import validation
 from content_agent.config import MAX_VERSIONS_PER_POST, MIN_VERSIONS_PER_POST, load_config
-from content_agent.edit_client import EditLLM, EditLLMError
+from content_agent.edit_client import EditLLM, EditLLMError, without_source_link
 from content_agent.llm_client import (
     DEFAULT_LAYOUT,
     ENABLED_LAYOUTS,
@@ -115,6 +116,8 @@ def get_content_config() -> dict:
         "max_caption_chars": validation.MAX_CAPTION_CHARS,
         "min_versions_per_post": MIN_VERSIONS_PER_POST,
         "max_versions_per_post": MAX_VERSIONS_PER_POST,
+        # How many versions Generate writes when nobody says (CONTENT_VERSIONS_PER_POST, 1 by default).
+        "default_versions_per_post": max(MIN_VERSIONS_PER_POST, min(MAX_VERSIONS_PER_POST, load_config().versions_per_post)),
         # Only the layouts the app offers today (one-pagers, 18 Dec 2026); "auto" gets the default.
         "layouts": list(ENABLED_LAYOUTS),
         "default_layout": DEFAULT_LAYOUT,
@@ -240,14 +243,66 @@ def _blogs_of(session, sources: list[dict]) -> dict[str, list[str]]:
     return out
 
 
-def _citable_sources(session, topic: TopicRow | None) -> list[dict]:
+def post_reference_files(session, post_id: int) -> list[dict]:
+    """The files from an Assistant chat that a post is also made from ({file_id, name, text}; the latest record)."""
+    row = (
+        session.query(AuditLog.details)
+        .filter(
+            AuditLog.action == cites.FILES_RECORD_ACTION,
+            AuditLog.entity_type == cites.FILES_RECORD_ENTITY,
+            AuditLog.entity_id == str(post_id),
+        )
+        .order_by(AuditLog.id.desc())
+        .first()
+    )
+    return [f for f in ((row[0] or {}).get("files") or []) if f.get("text")] if row else []
+
+
+def _with_files(session, post_id: int | None, files: list[dict] | None) -> list[dict]:
+    """The post's files with `files` added (a file given again replaces its earlier text), the newest
+    MAX_FILE_SOURCES."""
+    new = list(files or [])
+    ids = {f.get("file_id") for f in new}
+    saved = post_reference_files(session, post_id) if post_id else []
+    return ([f for f in saved if f.get("file_id") not in ids] + new)[-cites.MAX_FILE_SOURCES:]
+
+
+def save_reference_files(session, post_id: int, files: list[dict] | None, user_id: int | None) -> None:
+    """Adds `files` ({file_id, name, text}) to the post's files, so its later edits and fresh versions read them too
+    (in audit_log, with no table change; app/activity.py leaves the row out of the log)."""
+    if not files:
+        return
+    session.add(
+        AuditLog(
+            user_id=user_id,
+            action=cites.FILES_RECORD_ACTION,
+            entity_type=cites.FILES_RECORD_ENTITY,
+            entity_id=str(post_id),
+            details={"files": _with_files(session, post_id, files)},
+        )
+    )
+
+
+def _citable_sources(
+    session, topic: TopicRow | None, post_id: int | None = None, files: list[dict] | None = None
+) -> list[dict]:
     """The sources a post's lines can be taken from, main first and numbered as on the Topics page: every article
     the topic is built from (topics.topic_sources), each with the words the Research agent quoted from it (`known`,
     used when its page cannot be read), the blogs it may come from (`feed_of`, _blogs_of: their feeds are read when
     the article's page cannot be; content_agent/llm_client.py read_article_from_feed) and, for a video, its
     transcript as its text;
-    for a topic added by hand, also the text its author typed. The Content and Edit agents read the pages
+    for a topic added by hand, also the text its author typed. Then the files from an Assistant chat: the post's own
+    (`post_id`, post_reference_files) and any new ones (`files`). The Content and Edit agents read the pages
     (content_agent/citations.py)."""
+    out = _topic_sources_for_post(session, topic)
+    for f in _with_files(session, post_id, files):
+        out.append({"source": cites.FILE_SOURCE, "title": f.get("name") or "File", "url": None, "published": None,
+                    "is_primary": not out, "text": str(f.get("text") or "")[: cites.FILE_SOURCE_CHARS]})
+    return out
+
+
+def _topic_sources_for_post(session, topic: TopicRow | None) -> list[dict]:
+    """The topic's part of _citable_sources."""
     if topic is None:
         return []
     sources, topic_citations = topic_sources(session, topic)
@@ -575,12 +630,16 @@ def _run_content_llm(
     config,
     layout: str = "auto",
     existing_versions: list[dict] | None = None,
+    post_id: int | None = None,
+    reference_files: list[dict] | None = None,
 ) -> tuple[list[dict], int, int]:
     """Looks up the topic/platform and calls the LLM. No DB writes beyond the
     lookup - callers decide what to persist (a brand-new post, or one
     appended version for Regenerate). The layout is always one the app
     offers (content_agent.llm_client.resolve_layout): today a one-pager.
-    `existing_versions` ({headline, hook}): the post's versions, for Regenerate."""
+    `existing_versions` ({headline, hook}): the post's versions, for Regenerate.
+    `post_id`: the post being written again, whose files from an Assistant chat are sources too;
+    `reference_files`: files for a new post ({file_id, name, text}; _citable_sources)."""
     layout = resolve_layout(layout)
     with get_session() as session:
         topic = session.get(TopicRow, topic_id)
@@ -595,7 +654,7 @@ def _run_content_llm(
             raise _ContentGenerationError(f"platform {platform_name!r} is not enabled yet")
 
         topic_name, topic_caption, topic_brief = topic.topic_name, topic.caption, topic.short_brief
-        sources = _citable_sources(session, topic)
+        sources = _citable_sources(session, topic, post_id=post_id, files=reference_files)
         industry_id = topic.industry_id
         industry_name = industry.name if industry else "unknown"
         tone_rules = platform.tone_rules
@@ -634,7 +693,10 @@ def _generate_for_topic(
     config,
     current_user: CurrentUser,
     layout: str = "auto",
+    reference_files: list[dict] | None = None,
 ) -> dict:
+    """Writes a new post from a topic. `reference_files` ({file_id, name, text}): files from an Assistant chat to use
+    as sources too; they stay the post's sources (save_reference_files)."""
     with get_session() as session:
         topic = session.get(TopicRow, topic_id)
         if topic is None:
@@ -646,7 +708,7 @@ def _generate_for_topic(
 
     try:
         versions, industry_id, platform_id = _run_content_llm(
-            topic_id, platform_name, version_count, config, layout=layout
+            topic_id, platform_name, version_count, config, layout=layout, reference_files=reference_files
         )
     except _ContentGenerationError:
         with get_session() as session:
@@ -697,15 +759,19 @@ def _generate_for_topic(
         job.updated_at = datetime.now(tz=timezone.utc)
         job.post_id = post.id
 
+        details = {"topic_id": topic_id, "platform": platform_name, "version_count": len(versions)}
+        if reference_files:
+            details["files"] = [f.get("name") for f in reference_files]
         session.add(
             AuditLog(
                 user_id=current_user.id,
                 action="content_generate",
                 entity_type="post",
                 entity_id=str(post.id),
-                details={"topic_id": topic_id, "platform": platform_name, "version_count": len(versions)},
+                details=details,
             )
         )
+        save_reference_files(session, post.id, reference_files, current_user.id)
         session.flush()
         post_id = post.id
 
@@ -1543,6 +1609,7 @@ def regenerate_version(
             config=config,
             layout=source_layout,
             existing_versions=existing_versions,
+            post_id=post_id,  # its files from an Assistant chat stay sources
         )
     except _ContentGenerationError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -1934,6 +2001,27 @@ class EditVersionAIRequest(BaseModel):
     staged_image_link: str | None = None
     staged_background_image_link: str | None = None
     staged_layers: list[ImageLayerSpec] | None = None
+    # Change the version itself instead of writing a new one (the Assistant does this when the person chooses it). It
+    # keeps the version's image, and it is refused for a version that is chosen, waiting for approval or approved.
+    in_place: bool = False
+    # Change only this paragraph of the caption (1 = the first line; every block separated by a blank line counts).
+    # The other paragraphs, the hashtags and the text on the image stay exactly as they are.
+    paragraph: int | None = Field(default=None, ge=1)
+
+
+def _in_place_refusal(session, post_id: int, platform_id: int, version: PostVersion) -> str | None:
+    """Why a version can't be changed in place, or None. A chosen, approved or in-review version changes only through
+    a new version, so approved content never changes without review (as update_version_hashtags)."""
+    if version.is_approved:
+        return "This version is approved."
+    if version.is_chosen:
+        return "This version is chosen."
+    pending = (
+        session.query(ApprovalRequest)
+        .filter_by(post_id=post_id, platform_id=platform_id, version_number=version.version_number, status="pending")
+        .first()
+    )
+    return "This version is waiting for approval." if pending is not None else None
 
 
 @router.post("/posts/{post_id}/edit-version-ai")
@@ -1943,9 +2031,27 @@ def edit_version_ai(
     """AI-assisted edit: the Edit agent rewrites the version based on a
     plain-English change request, grounded in the same source material as
     the original - it cannot use the request to smuggle in new facts.
-    Always writes a NEW version; the source version is never touched.
+    Writes a NEW version and leaves the source version as it was, unless
+    in_place asks to change that version itself (it then keeps its image,
+    layout and the text on the image).
     regenerate_image additionally asks the Image Prompt + Visual agents
     (always gpt-image-2) to draw a fresh image matching the edited text."""
+    return edit_version(post_id, payload, current_user)
+
+
+def edit_version(
+    post_id: int, payload: EditVersionAIRequest, current_user: CurrentUser, reference_files: list[dict] | None = None,
+    on_draft: Callable[[str, bool], None] | None = None,
+) -> dict:
+    """edit_version_ai, also for the Assistant (agent/tools/posts.py): `reference_files` ({file_id, name, text}) are
+    files from its chat to use as sources too. They stay the post's sources for its later edits and fresh versions
+    (save_reference_files). `on_draft(text, done)` gets the new caption while the editor writes it (EditLLM.apply_edit),
+    for the chat's live view."""
+    if payload.in_place and (payload.regenerate_image or payload.staged_image_link):
+        raise HTTPException(
+            status_code=400,
+            detail="A change made in the same version keeps its image. Save it as a new version to make a new image.",
+        )
     config = load_config()
 
     with get_session() as session:
@@ -1961,9 +2067,25 @@ def edit_version_ai(
         source_version = next((v for v in existing if v.version_number == payload.version_number), None)
         if source_version is None:
             raise HTTPException(status_code=404, detail="Version not found for this post/platform.")
+        if payload.in_place:
+            refusal = _in_place_refusal(session, post_id, platform.id, source_version)
+            if refusal:
+                raise HTTPException(status_code=409, detail=f"{refusal} Save your changes as a new version instead.")
+        source_id = source_version.id
 
         ctx = _post_context(session, post)
-        sources = _citable_sources(session, session.get(TopicRow, post.topic_id) if post.topic_id else None)
+        if payload.paragraph is not None:
+            count = len(validation.paragraphs(without_source_link(source_version.caption, ctx["source_link"])))
+            if payload.paragraph > count:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Version {payload.version_number} has {count} paragraph{'' if count == 1 else 's'} "
+                    f"(counted from the first line): there is no paragraph {payload.paragraph}.",
+                )
+        sources = _citable_sources(
+            session, session.get(TopicRow, post.topic_id) if post.topic_id else None, post_id=post_id,
+            files=reference_files,
+        )
         old_cited = _citation_records(session, [source_version.id]).get(source_version.id)
 
         current_caption = source_version.caption
@@ -1990,6 +2112,8 @@ def edit_version_ai(
             change_request=payload.change_request,
             source_link=ctx["source_link"],
             sources=sources,
+            paragraph=payload.paragraph,
+            **({"on_draft": on_draft} if on_draft is not None else {}),
         )
     except EditLLMError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -2023,14 +2147,30 @@ def edit_version_ai(
         )
 
     # The Edit agent cites the caption it wrote; the graphic is unchanged, so its lines keep the sources they had
-    # (when the edited version had citations and the topic's sources are still the same).
+    # (when the edited version had citations and the topic's sources are still the same). After a change to one
+    # paragraph, the lines of the paragraphs it kept keep theirs too.
     cited_lines = result.get("citations")
-    if cited_lines is not None and old_cited and [s.get("url") for s in old_cited.get("sources") or []] == [
-        s.get("url") for s in result.get("citation_sources") or []
+    if cited_lines is not None and old_cited and [_source_key(s) for s in old_cited.get("sources") or []] == [
+        _source_key(s) for s in result.get("citation_sources") or []
     ]:
+        if result.get("paragraph_text"):
+            fresh = {cites.bare(text) for _, _, text in cites.caption_lines(result["paragraph_text"])}
+            kept = cites.carry_over(
+                [c for c in old_cited.get("citations") or [] if c.get("part") == cites.CAPTION],
+                cites.caption_lines(result["caption"]),
+            )
+            cited_lines = [
+                new if cites.bare(new["text"]) in fresh or old["status"] == cites.EDITED else old
+                for new, old in zip(cited_lines, kept)
+            ]
         cited_lines = cited_lines + cites.carry_over(
             [c for c in old_cited.get("citations") or [] if c.get("part") == cites.GRAPHIC],
             cites.graphic_lines(source_graphic),
+        )
+
+    if payload.in_place:
+        return _save_edit_in_place(
+            post_id, platform_id, source_id, payload, result, cited_lines, current_user, reference_files
         )
 
     with get_session() as session:
@@ -2058,22 +2198,81 @@ def edit_version_ai(
         session.add(version)
         _save_citations(session, version, current_user.id, result.get("citation_sources"), cited_lines)
 
+        details = {
+            "platform": payload.platform,
+            "source_version": payload.version_number,
+            "new_version": next_number,
+            "change_request": payload.change_request,
+            "regenerated_image": payload.regenerate_image,
+        }
+        if payload.paragraph is not None:
+            details["paragraph"] = payload.paragraph
+        if reference_files:
+            details["files"] = [f.get("name") for f in reference_files]
         session.add(
             AuditLog(
                 user_id=current_user.id,
                 action="content_edit_ai",
                 entity_type="post",
                 entity_id=str(post_id),
-                details={
-                    "platform": payload.platform,
-                    "source_version": payload.version_number,
-                    "new_version": next_number,
-                    "change_request": payload.change_request,
-                    "regenerated_image": payload.regenerate_image,
-                },
+                details=details,
             )
         )
+        save_reference_files(session, post_id, reference_files, current_user.id)
 
+    return get_post(post_id)
+
+
+def _source_key(source: dict) -> str:
+    """A source's identity, to tell whether a version's sources are still the same: its link, or for a file (no
+    link) its name."""
+    return str(source.get("url") or f"{source.get('source')}: {source.get('title')}")
+
+
+def _save_edit_in_place(post_id: int, platform_id: int, version_id: int, payload: EditVersionAIRequest, result: dict,
+                        cited_lines: list | None, current_user: CurrentUser,
+                        reference_files: list[dict] | None = None) -> dict:
+    """Writes the Edit agent's text into the version it edited (edit_version_ai with in_place). The image, layout, the
+    text on the image (graphic) and the image guidance stay: the edit doesn't change what the image shows. The
+    version's citations get a new record (the latest one counts)."""
+    with get_session() as session:
+        version = session.get(PostVersion, version_id)
+        if version is None:
+            raise HTTPException(status_code=404, detail="Version not found for this post/platform.")
+        # It may have been chosen or sent for approval while the Edit agent was writing.
+        refusal = _in_place_refusal(session, post_id, platform_id, version)
+        if refusal:
+            raise HTTPException(status_code=409, detail=f"{refusal} Save your changes as a new version instead.")
+        version.caption = result["caption"]
+        version.hashtags = result["hashtags"]
+        version.image_text = result["image_text"]
+        version.post_description = result["post_description"]
+        version.facts_used = result["facts_used"]
+        version.unsupported_snippets = result["unsupported_snippets"]
+        version.grounding_warning = result["grounding_warning"]
+        version.validation_warnings = result["validation_warnings"]
+        _save_citations(session, version, current_user.id, result.get("citation_sources"), cited_lines)
+        details = {
+            "platform": payload.platform,
+            "source_version": payload.version_number,
+            "in_place": True,
+            "change_request": payload.change_request,
+            "regenerated_image": False,
+        }
+        if payload.paragraph is not None:
+            details["paragraph"] = payload.paragraph
+        if reference_files:
+            details["files"] = [f.get("name") for f in reference_files]
+        session.add(
+            AuditLog(
+                user_id=current_user.id,
+                action="content_edit_ai",
+                entity_type="post",
+                entity_id=str(post_id),
+                details=details,
+            )
+        )
+        save_reference_files(session, post_id, reference_files, current_user.id)
     return get_post(post_id)
 
 

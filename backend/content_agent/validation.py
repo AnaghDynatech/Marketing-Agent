@@ -27,11 +27,13 @@ MAX_IMAGE_TEXT_WORDS = 36  # a headline (up to 14 words) plus a supporting line 
 MAX_HASHTAGS_CEILING = 8  # a sanity cap, not a target - relevance is what decides the real count
 MAX_PARAGRAPH_SENTENCES = 3
 MIN_PARAGRAPHS = 2
+PARAGRAPH_SPLIT_MAX = 2  # blocks one paragraph may become when only it is changed (replace_paragraph)
 
 _HASHTAG_CLEAN_RE = re.compile(r"[^A-Za-z0-9]")
 _CAMEL_WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 _WHITESPACE_RE = re.compile(r"\s+")
+_PARAGRAPH_BREAK_RE = re.compile(r"\n\s*\n")  # a blank line (one with only spaces counts too)
 
 _BOILERPLATE_OPENER_RE = re.compile(
     r"^(this (blog|post|article|video|e-?book|episode|resource|guide)\s+"
@@ -55,7 +57,61 @@ def sentences(text: str) -> list[str]:
 
 
 def paragraphs(text: str) -> list[str]:
-    return [p.strip() for p in text.split("\n\n") if p.strip()]
+    """The blocks of a caption, separated by a blank line. People count them the same way (the first line, the hook,
+    is paragraph 1): the Assistant's numbered captions and the Assistant page's Post tab use this."""
+    return [p.strip() for p in _PARAGRAPH_BREAK_RE.split(text or "") if p.strip()]
+
+
+def numbered_paragraphs(text: str) -> str:
+    """A caption with its paragraphs numbered as people count them: "[1] the hook", then one line per block."""
+    return "\n".join(f"[{n}] {' '.join(p.split())}" for n, p in enumerate(paragraphs(text), start=1))
+
+
+def numbered_caption(text: str, limit: int) -> str:
+    """A caption for the Assistant to read: a heading that says how paragraphs are counted, then the numbered
+    paragraphs, cut at `limit` characters."""
+    body = numbered_paragraphs(text)
+    if len(body) > limit:
+        body = body[: limit - 1].rstrip() + "…"
+    return "Caption, by paragraph ([1] is the first line; every block counts):\n" + (body or "(empty)")
+
+
+def replace_paragraph(caption: str, number: int, reply: str) -> str | None:
+    """`caption` with paragraph `number` (1 = the first line; every block counts) replaced by `reply`, the new text of
+    that paragraph (1 to PARAGRAPH_SPLIT_MAX blocks). The other paragraphs stay word for word. If the reply holds other
+    paragraphs of the caption too (the whole caption came back), only the part that differs is taken. None when the
+    reply can't be fitted in without changing another paragraph."""
+    old = paragraphs(caption)
+    new = paragraphs(reply)
+    k = number - 1
+    if not 0 <= k < len(old) or not new:
+        return None
+
+    def same(a: str, b: str) -> bool:
+        return normalize_for_match(a) == normalize_for_match(b)
+
+    others = [p for i, p in enumerate(old) if i != k]
+
+    def copies(blocks: list[str]) -> bool:
+        return any(same(p, o) for p in blocks for o in others)
+
+    if copies(new):
+        if len(new) == len(old):
+            new = [new[k]]  # the whole caption came back: take paragraph k (any drift elsewhere is dropped)
+        else:
+            # Context came back around the new text: the paragraphs just before k and just after it, copied.
+            before, after = old[:k], old[k + 1:]
+            m = next((m for m in range(min(k, len(new)), 0, -1)
+                      if all(same(a, b) for a, b in zip(new[:m], before[k - m:]))), 0)
+            rest = new[m:]
+            t = next((t for t in range(min(len(after), len(rest)), 0, -1)
+                      if all(same(a, b) for a, b in zip(rest[len(rest) - t:], after[:t]))), 0)
+            new = rest[: len(rest) - t]
+            if copies(new):
+                return None
+    if not new or len(new) > PARAGRAPH_SPLIT_MAX:
+        return None
+    return "\n\n".join(old[:k] + new + old[k + 1:])
 
 
 def normalize_hashtag(raw: str) -> str:

@@ -1,13 +1,20 @@
-import { useState } from "react";
-import { Button, Menu, Modal, Select, Skeleton, Switch, TextInput, Textarea } from "@mantine/core";
+import { useEffect, useState } from "react";
+import { Button, Menu, Modal, SegmentedControl, Select, Skeleton, TextInput, Textarea } from "@mantine/core";
 import {
   IconArchive,
   IconArrowBackUp,
+  IconBook2,
   IconCheck,
   IconDots,
+  IconGavel,
+  IconHeart,
+  IconHelpCircle,
+  IconInfoCircle,
   IconNotebook,
   IconPencil,
   IconPlus,
+  IconSignature,
+  type Icon,
 } from "@tabler/icons-react";
 import * as api from "../../api";
 import { useAuth } from "../../auth/AuthContext";
@@ -17,17 +24,20 @@ import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { EmptyPanel } from "../ui/EmptyPanel";
 import { IconButton } from "../ui/IconButton";
 import { Notice } from "../ui/Notice";
+import { SearchField } from "../ui/SearchField";
 import { StatusChip } from "../ui/StatusChip";
-import { Chip } from "../ui/Chip";
 
-const NOTE_KINDS: { value: api.AssistantNoteKind; label: string; plural: string; hint: string }[] = [
-  { value: "rule", label: "Rule", plural: "Rules", hint: "Something every post must or must not do" },
-  { value: "preference", label: "Preference", plural: "Preferences", hint: "How Marketing likes things written" },
-  { value: "decision", label: "Decision", plural: "Decisions", hint: "Something Marketing decided" },
-  { value: "fact", label: "Fact", plural: "Facts", hint: "A company fact the data doesn't hold" },
-  { value: "glossary", label: "Name or term", plural: "Names and terms", hint: "The right name or spelling of something" },
-  { value: "open_question", label: "Open question", plural: "Open questions", hint: "Something still to find out" },
+const NOTE_KINDS: { value: api.AssistantNoteKind; label: string; plural: string; hint: string; icon: Icon }[] = [
+  { value: "rule", label: "Rule", plural: "Rules", hint: "Something every post must or must not do", icon: IconGavel },
+  { value: "preference", label: "Preference", plural: "Preferences", hint: "How Marketing likes things written", icon: IconHeart },
+  { value: "decision", label: "Decision", plural: "Decisions", hint: "Something Marketing decided", icon: IconSignature },
+  { value: "fact", label: "Fact", plural: "Facts", hint: "A company fact the data doesn't hold", icon: IconInfoCircle },
+  { value: "glossary", label: "Name or term", plural: "Names and terms", hint: "The right name or spelling of something", icon: IconBook2 },
+  { value: "open_question", label: "Open question", plural: "Open questions", hint: "Something still to find out", icon: IconHelpCircle },
 ];
+
+// A note longer than this, or with more lines, is cut to 3 lines with Show more.
+const LONG_NOTE_CHARS = 160;
 
 function whoSaved(note: api.AssistantNote): string {
   const who = note.by_user_name ?? "someone";
@@ -36,10 +46,33 @@ function whoSaved(note: api.AssistantNote): string {
   return `${by} · ${formatRelative(note.created_at)}${changed}`;
 }
 
+function matches(note: api.AssistantNote, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  return !q || note.title.toLowerCase().includes(q) || note.content.toLowerCase().includes(q);
+}
+
 type Draft = { id: number | null; kind: api.AssistantNoteKind; title: string; content: string };
 
-// The Assistant's notebook: Marketing's lasting rules, preferences, decisions, facts, names and open questions,
-// shared by every chat. Anyone can add a note; a Marketing Head, Director or Admin can edit, resolve or archive one.
+function NoteContent({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const long = text.length > LONG_NOTE_CHARS || text.split("\n").length > 3;
+  return (
+    <>
+      <p className="ui-note-content" data-clamped={long && !open ? true : undefined}>
+        {text}
+      </p>
+      {long && (
+        <button type="button" className="ui-note-more" aria-expanded={open} onClick={() => setOpen((x) => !x)}>
+          {open ? "Show less" : "Show more"}
+        </button>
+      )}
+    </>
+  );
+}
+
+// The Assistant's notebook, in the work panel: Marketing's lasting rules, preferences, decisions, facts, names and
+// open questions, shared by every chat. Anyone can add a note; a Marketing Head, Director or Admin can edit, resolve
+// or archive one. Notes the Assistant saved during this reply are marked New.
 export function NotebookPanel({
   notebook,
   error,
@@ -47,6 +80,8 @@ export function NotebookPanel({
   onShowArchived,
   onRetry,
   onChanged,
+  newIds,
+  onEditingChange,
 }: {
   notebook: api.AssistantNotebook | null;
   error: string | null;
@@ -54,15 +89,26 @@ export function NotebookPanel({
   onShowArchived: (show: boolean) => void;
   onRetry: () => void;
   onChanged: () => void;
+  /** Notes saved or changed during the reply on screen. */
+  newIds?: ReadonlySet<number>;
+  /** Says when the note form opens and closes (the panel doesn't switch tabs under it). */
+  onEditingChange?: (editing: boolean) => void;
 }) {
   const { token } = useAuth();
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
   const [archiving, setArchiving] = useState<api.AssistantNote | null>(null);
+  const [query, setQuery] = useState("");
+
+  const editing = draft !== null || archiving !== null;
+  useEffect(() => {
+    onEditingChange?.(editing);
+  }, [editing, onEditingChange]);
 
   const notes = notebook?.notes ?? [];
   const canEdit = notebook?.can_edit ?? false;
   const live = notes.filter((n) => n.status !== "archived");
+  const shown = notes.filter((n) => matches(n, query));
 
   const save = async () => {
     if (!token || !draft) return;
@@ -96,21 +142,17 @@ export function NotebookPanel({
     }
   };
 
-  const groups = NOTE_KINDS.map((k) => ({ ...k, notes: notes.filter((n) => n.kind === k.value) })).filter(
+  const groups = NOTE_KINDS.map((k) => ({ ...k, notes: shown.filter((n) => n.kind === k.value) })).filter(
     (g) => g.notes.length > 0,
   );
 
   return (
-    <aside className="ui-notebook" aria-labelledby="notebook-title" aria-busy={!notebook && !error ? true : undefined}>
-      <div className="ui-notebook-head">
-        <div>
-          <h2 className="ui-notebook-title" id="notebook-title">
-            Notebook {notebook && <Chip>{live.length}</Chip>}
-          </h2>
-          <p className="ui-notebook-caption">What every chat follows. The Assistant adds notes when you tell it a rule.</p>
+    <div className="ui-notebook" aria-busy={!notebook && !error ? true : undefined}>
+      <div className="ui-notebook-toolbar">
+        <div className="ui-notebook-search">
+          <SearchField value={query} onChange={setQuery} placeholder="Search notes" />
         </div>
         <Button
-          className="ui-notebook-add"
           size="sm"
           variant="default"
           leftSection={<IconPlus size={16} stroke={1.75} aria-hidden="true" />}
@@ -119,16 +161,24 @@ export function NotebookPanel({
           Add note
         </Button>
       </div>
-
-      {canEdit && (
-        <Switch
-          className="ui-notebook-switch"
-          size="sm"
-          label="Show archived notes"
-          checked={showArchived}
-          onChange={(e) => onShowArchived(e.currentTarget.checked)}
-        />
-      )}
+      <div className="ui-notebook-bar">
+        <p className="ui-notebook-caption">
+          {notebook ? `${live.length} ${live.length === 1 ? "note" : "notes"} that` : "Notes that"} every chat
+          follows, shared by everyone.
+        </p>
+        {canEdit && (
+          <SegmentedControl
+            size="xs"
+            aria-label="Which notes"
+            value={showArchived ? "all" : "live"}
+            onChange={(v) => onShowArchived(v === "all")}
+            data={[
+              { value: "live", label: "In use" },
+              { value: "all", label: "With archived" },
+            ]}
+          />
+        )}
+      </div>
 
       {error && (
         <Notice tone="error" action={<Button size="compact-sm" variant="default" onClick={onRetry}>Retry</Button>}>
@@ -137,7 +187,7 @@ export function NotebookPanel({
       )}
       {!notebook && !error && (
         <div className="ui-notebook-groups">
-          {[0, 1].map((i) => (
+          {[0, 1, 2].map((i) => (
             <Skeleton key={i} height={84} radius={12} />
           ))}
         </div>
@@ -147,75 +197,93 @@ export function NotebookPanel({
           compact
           icon={IconNotebook}
           title="Nothing saved yet"
-          description="Tell the Assistant a rule (“never mention AWS or Google”), or add a note here."
+          description="Tell the Assistant a rule in any chat, such as “never mention AWS or Google”, and it saves it here. Or add a note yourself."
         />
+      )}
+      {notebook && notes.length > 0 && shown.length === 0 && (
+        <p className="ui-notebook-none" role="status">
+          No notes match “{query.trim()}”.
+        </p>
       )}
       {groups.length > 0 && (
         <div className="ui-notebook-groups">
-          {groups.map((g) => (
-            <section key={g.value} className="ui-notebook-group" aria-label={g.plural}>
-              <h3 className="ui-notebook-group-title">
-                {g.plural} <span className="ui-notebook-group-count">{g.notes.length}</span>
-              </h3>
-              <ul className="ui-notebook-notes">
-                {g.notes.map((note) => (
-                  <li key={note.id} className="ui-note" data-archived={note.status === "archived" || undefined}>
-                    <div className="ui-note-head">
-                      <span className="ui-note-title">{note.title}</span>
-                      {note.status === "open" && <StatusChip tone="warning" label="Open" withIcon={false} />}
-                      {note.status === "resolved" && <StatusChip tone="success" label="Resolved" withIcon={false} />}
-                      {note.status === "archived" && <StatusChip tone="neutral" label="Archived" withIcon={false} />}
-                      {canEdit && (
-                        <Menu position="bottom-end" width={200}>
-                          <Menu.Target>
-                            <IconButton label={`More for note “${note.title}”`} noTooltip className="ui-note-menu">
-                              <IconDots size={16} stroke={1.75} aria-hidden="true" />
-                            </IconButton>
-                          </Menu.Target>
-                          <Menu.Dropdown>
-                            <Menu.Item
-                              leftSection={<IconPencil size={16} stroke={1.75} aria-hidden="true" />}
-                              onClick={() => setDraft({ id: note.id, kind: note.kind, title: note.title, content: note.content })}
-                            >
-                              Edit
-                            </Menu.Item>
-                            {note.status === "open" && (
+          {groups.map((g) => {
+            const KindIcon = g.icon;
+            return (
+              <section key={g.value} className="ui-notebook-group" aria-label={g.plural}>
+                <h3 className="ui-notebook-group-title">
+                  <span className="ui-notebook-group-icon" aria-hidden="true">
+                    <KindIcon size={14} stroke={1.75} />
+                  </span>
+                  {g.plural}
+                  <span className="ui-notebook-group-count">{g.notes.length}</span>
+                </h3>
+                <ul className="ui-notebook-notes">
+                  {g.notes.map((note) => (
+                    <li
+                      key={note.id}
+                      className="ui-note"
+                      data-archived={note.status === "archived" || undefined}
+                      data-new={newIds?.has(note.id) || undefined}
+                    >
+                      <div className="ui-note-head">
+                        <span className="ui-note-title">{note.title}</span>
+                        {newIds?.has(note.id) && <StatusChip tone="info" label="New" withIcon={false} />}
+                        {note.status === "open" && <StatusChip tone="warning" label="Open" withIcon={false} />}
+                        {note.status === "resolved" && <StatusChip tone="success" label="Resolved" withIcon={false} />}
+                        {note.status === "archived" && <StatusChip tone="neutral" label="Archived" withIcon={false} />}
+                        {canEdit && (
+                          <Menu position="bottom-end" width={200}>
+                            <Menu.Target>
+                              <IconButton label={`More for note “${note.title}”`} noTooltip className="ui-note-menu">
+                                <IconDots size={16} stroke={1.75} aria-hidden="true" />
+                              </IconButton>
+                            </Menu.Target>
+                            <Menu.Dropdown>
                               <Menu.Item
-                                leftSection={<IconCheck size={16} stroke={1.75} aria-hidden="true" />}
-                                onClick={() => void setStatus(note, "resolved", "Marked as resolved.")}
+                                leftSection={<IconPencil size={16} stroke={1.75} aria-hidden="true" />}
+                                onClick={() => setDraft({ id: note.id, kind: note.kind, title: note.title, content: note.content })}
                               >
-                                Mark resolved
+                                Edit
                               </Menu.Item>
-                            )}
-                            {note.status === "archived" ? (
-                              <Menu.Item
-                                leftSection={<IconArrowBackUp size={16} stroke={1.75} aria-hidden="true" />}
-                                onClick={() =>
-                                  void setStatus(note, note.kind === "open_question" ? "open" : "active", "Note restored.")
-                                }
-                              >
-                                Restore
-                              </Menu.Item>
-                            ) : (
-                              <Menu.Item
-                                data-danger
-                                leftSection={<IconArchive size={16} stroke={1.75} aria-hidden="true" />}
-                                onClick={() => setArchiving(note)}
-                              >
-                                Archive
-                              </Menu.Item>
-                            )}
-                          </Menu.Dropdown>
-                        </Menu>
-                      )}
-                    </div>
-                    <p className="ui-note-content">{note.content}</p>
-                    <p className="ui-note-meta">{whoSaved(note)}</p>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          ))}
+                              {note.status === "open" && (
+                                <Menu.Item
+                                  leftSection={<IconCheck size={16} stroke={1.75} aria-hidden="true" />}
+                                  onClick={() => void setStatus(note, "resolved", "Marked as resolved.")}
+                                >
+                                  Mark resolved
+                                </Menu.Item>
+                              )}
+                              {note.status === "archived" ? (
+                                <Menu.Item
+                                  leftSection={<IconArrowBackUp size={16} stroke={1.75} aria-hidden="true" />}
+                                  onClick={() =>
+                                    void setStatus(note, note.kind === "open_question" ? "open" : "active", "Note restored.")
+                                  }
+                                >
+                                  Restore
+                                </Menu.Item>
+                              ) : (
+                                <Menu.Item
+                                  data-danger
+                                  leftSection={<IconArchive size={16} stroke={1.75} aria-hidden="true" />}
+                                  onClick={() => setArchiving(note)}
+                                >
+                                  Archive
+                                </Menu.Item>
+                              )}
+                            </Menu.Dropdown>
+                          </Menu>
+                        )}
+                      </div>
+                      <NoteContent text={note.content} />
+                      <p className="ui-note-meta">{whoSaved(note)}</p>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            );
+          })}
         </div>
       )}
       {notebook && !canEdit && (
@@ -297,6 +365,6 @@ export function NotebookPanel({
       >
         The Assistant will stop following “{archiving?.title}”. You can restore it from the archived notes.
       </ConfirmDialog>
-    </aside>
+    </div>
   );
 }

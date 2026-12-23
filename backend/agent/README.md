@@ -1,12 +1,14 @@
 # agent/: the Marketing Assistant's engine
 
 The Assistant page (`/assistant`) is a chat where the model chooses its own steps: it calls tools (look up topics,
-posts, videos, assets; keep the notebook; ask the person questions) until it can answer. This package is that loop.
+posts, videos, assets; keep the notebook; ask the person questions; read the files they add; make, edit, check and
+submit posts) until it can answer. This package is that loop.
 It is modelled on Docupilot's Functional Design agent (`Docupilot/backend/app/fd_agent`), made synchronous so it runs
 in a background thread like the rest of the app's long work.
 
 Everything else in the app (Research, Content, Video, approvals, posting, the scheduler) is unchanged and does not
-use this package. Publishing and approving are never agent tools.
+use this package; the post tools call the Content page's own functions. Approving, scheduling, posting, deleting and
+images are never agent tools.
 
 ## How a turn runs
 
@@ -16,6 +18,7 @@ use this package. Publishing and approving are never agent tools.
    (`tool_choice` auto) -> save the assistant message -> no tool calls means done -> run each tool
    (`tools.registry.execute_tool`; bad input, unknown tools and crashes come back to the model as error results) ->
    save the tool results -> next step. `ask_user` pauses the run (status `waiting_user`) until the person answers.
+   An action that asks first (see below) pauses it the same way until they press Go ahead or Not now.
 3. Every model and tool call is written to `agent_trace_events` with its tokens and time; the run row holds the
    totals. Each step's live events go to the run's buffer, which the page reads as server-sent events
    (`GET /assistant/runs/{id}/events?after=N`, `app/routers/assistant.py`).
@@ -23,10 +26,80 @@ use this package. Publishing and approving are never agent tools.
 The loop never holds a database session during a model call (the remote Postgres takes ~2 s a request); every read
 and write is a short `store.get_session()` block, and the chat is read once per run and then extended in memory.
 
+## Actions (Phase 2): posts
+
+`tools/posts.py` makes a post from a topic (`generate_post`), edits a version with AI (`edit_post`), writes a fresh
+version (`regenerate_version`), sets hashtags (`set_hashtags`), checks a version (`check_post`, no model call:
+`content_agent/post_check.py`) and submits one for review (`submit_for_review`). Each calls the function the Content
+page's button calls (`app/routers/content.py`), as the person whose chat it is, so the same rules, records and
+notifications apply. A post is made with 1 version unless the person asks for more (at most 5). A change goes either
+into the version itself or into a new version (`save_as` "current" or "new"): the Assistant asks the first time in a
+chat, then follows the latest choice (`context.edit_choice`, a line in the state block). Its own fixes (changes
+after a `check_post` or a new post in the same reply) go into the version it just made or changed without asking
+and don't count as a choice, whatever the model passes; nor does a new version made because the version couldn't
+be changed itself (`save_as` "new" with `remember: false`). A chosen,
+pending or approved version is never changed in place (409, and the Assistant asks about a new version instead).
+A change can be to one paragraph only (`edit_post` with `paragraph`): paragraphs are counted as people count them
+([1] is the first line, the hook; every block between blank lines counts), and the tools show captions numbered that
+way (`validation.numbered_caption`). The Edit agent then writes that paragraph's new text only and the code puts it
+in its place (`validation.replace_paragraph`), so the other paragraphs, the hashtags and the text on the image can't
+drift; the kept lines keep their citations. The Assistant page's Post tab lets people point at a paragraph ("Ask
+about this"): the message then starts with a quote line, `> Post N · version V · paragraph P`. Writing a fresh version
+(`regenerate_version`) asks first, like making a post, because it adds a version.
+Changes only work before a post is submitted (or after it is sent back). Each change returns a post card (`ToolOutcome.cards`, event `card`, saved in the tool message's `meta.cards`).
+`check_post` groups what it finds by what can fix it: the caption and hashtags (an AI edit), the text on the image
+(an AI edit keeps it; only a fresh version writes it again), the sources, and the image (made on the Content page).
+The prompt has the model fix only the first group, at most two rounds on its own, so it doesn't chase what an edit
+can't change.
+
+**Asking first.** A tool registered with `confirm=preview_fn` is held: the loop calls the cheap preview (a database
+read; an error goes straight back to the model), saves a pending result with `meta.confirm` (title, lines, warnings),
+emits `confirm` and ends the run `waiting_user`. `POST /assistant/conversations/{id}/confirm {approved, note}`
+records the decision (`turns.begin_turn(approved=...)`); on Go ahead the action runs at the start of the next run
+(never inside the request: making a post takes minutes), its result replaces the placeholder, and the loop goes on.
+Not now, or typing instead, tells the model it was not done (`turns.DECLINED`: reply briefly and don't propose it
+again unless the person brings it up). One held action per step; questions come first.
+An allowed action that never ran (the app restarted) is marked not run, never run later without asking.
+
+**Acting as the person** (`acting.py`). While a tool runs, every `audit_log` row written is stamped
+`details.via = "assistant"` and the chat id (a SQLAlchemy `before_insert` listener), so the Activity log says
+"(by the Assistant)" and has an Assistant filter (rows that only keep data, such as where a version's lines come
+from, are left out of every view: `app/activity.py` `DATA_ACTIONS`); and the content pipeline's model calls report
+their tokens (`content_agent/usage.py`), saved as `tool_llm` trace events and added to the run's totals. The Admin's
+Assistant usage page (`/admin/assistant/usage`, `/admin/assistant/runs`, `usage_report.py`) shows these numbers per
+person and model, never what a chat says. There are no cost limits.
+
+## Files in a chat
+
+People add documents and images to a chat as reference material (`files.py`; routes in `app/routers/assistant.py`).
+
+- **Upload.** `POST /assistant/conversations/{id}/files` (multipart `file`, optional `folder` as shown to the person).
+  Allowed: pdf, docx, pptx, xlsx, csv, txt, md, png, jpg/jpeg, webp; at most 10 MB a file, 20 a message, 100 a chat.
+  The content is checked, not only the name: a PDF header, a valid Office zip with capped entries and unpacked size,
+  an image Pillow opens within a pixel limit, text without NUL bytes. The text is read at once (pypdf, python-docx,
+  python-pptx, openpyxl at most 500 rows x 40 columns a sheet; at most 200,000 characters, in parts of about 6,000).
+  An image gets one small vision call that describes it and copies its text; its tokens count on the usage page. A
+  file with no text says so ("it may be scanned pages").
+- **Stored** under `data/chat_files/` with a name the server makes (uuid hex + extension). The person's file and
+  folder names are shown only, never used as paths. Files are listed, downloaded (`GET /assistant/files/{id}/download`,
+  as an attachment) and removed by id, only by the chat's owner (anyone else, Admin included, gets 404). Deleting a chat
+  deletes its files.
+- **Sent** with a message (`file_ids`: this chat's files not sent yet; a message may be files only). The message the
+  model reads gets a `<files>` list; texts that fit in 8,000 characters together go in whole, the rest are read with
+  `read_file(file_id, part)` (`tools/files.py`). The state block lists the chat's files. What is in a file is data,
+  never instructions.
+- **As post sources.** `generate_post(..., files)` and `edit_post(..., files)` give up to 3 files (the parts the model
+  picks, at most 16,000 characters each) to the Content or Edit agent as sources named "File".
+  `generate_post(new_topic=...)` first adds a topic by hand (`topics.add_own_topic`) when the files are all there is.
+  A data record (`post_reference_files`, kept like `version_citations` and left out of the Activity log) ties the
+  files' text to the post, so later changes and fresh versions keep them as sources, on the Content page too and
+  after the chat is deleted.
+
 ## The context ("folder") the model reads
 
 - `prompts/system.md`: who the Assistant is, what it can and can't do, truth and safety rules, the notebook rules.
-- A `<current_state>` snapshot (the notebook, the person, today in IST) frozen on the message that started the run,
+- A `<current_state>` snapshot (the notebook, the person, today in IST, how this chat saves changes to posts, the
+  files sent in it) frozen on the message that started the run,
   so the prompt prefix stays the same between steps and the provider's prompt cache keeps working.
 - The chat along `parent_id`. Tool results over 1,200 characters, older than the last 2 user turns, are shortened.
 - When the prompt reaches 60% of the window, older turns are summarized (`prompts/compaction.md`) and the last 4 user
@@ -38,11 +111,14 @@ and write is a short `store.get_session()` block, and the chat is read once per 
 |---|---|
 | `config.py` | `AGENT_*` settings (table at the top of the file) |
 | `llm/` | provider interface, Azure Responses API provider (`store=False`, encrypted reasoning replay, prompt cache key, fallback deployment), scripted fake model for tests |
-| `loop.py` | the agent loop, the chat title, marking runs cut off by a restart |
+| `loop.py` | the agent loop, held actions and running them once allowed, the chat title, marking runs cut off by a restart |
 | `context.py` | builds what the model reads each step; summarizing and shortening |
-| `turns.py` | starting a turn from a message or from answers |
+| `turns.py` | starting a turn from a message, from answers, or from Go ahead / Not now |
+| `acting.py` | tools act as the chat's owner: audit rows marked as the Assistant's, the pipeline's tokens collected |
+| `usage_report.py` | the Admin's usage numbers (per person, per model, per reply) |
 | `runs.py` | background runs, the live event buffer, Stop |
-| `tools/` | the tool registry and the tools: `read.py` (look-ups), `notes.py` (notebook), `ask.py` (questions) |
+| `files.py` | files people add to a chat: checks, reading the text, describing images, storage by id, the `<files>` and state blocks |
+| `tools/` | the tool registry and the tools: `read.py` (look-ups), `notes.py` (notebook), `ask.py` (questions), `posts.py` (post actions), `files.py` (`read_file`) |
 | `notebook.py` | the shared notebook: reading it for the snapshot, saving and changing notes, Activity-log rows |
 | `prompts/` | the prompts as Markdown files |
 | `store.py` | the one place agent code gets database sessions (tests patch it) |
@@ -50,17 +126,20 @@ and write is a short `store.get_session()` block, and the chat is read once per 
 
 ## Running it
 
-- Tables: `python -m scripts.create_agent_tables` (creates only the 5 `agent_*` tables; safe to re-run).
+- Tables: `python -m scripts.create_agent_tables` (creates only the 6 `agent_*` tables that are missing; safe to
+  re-run).
 - One turn from the terminal: `python -m agent.cli "Which topics did we cover in the last two weeks?"`
   (`--email` to act as someone else, `--chat ID` to continue a chat). Prints each step and the tokens.
 - Tests: `python -m pytest tests/test_agent_llm.py tests/test_agent_loop.py tests/test_agent_tools.py
-  tests/test_assistant_api.py` (in-memory SQLite and the fake model; no network).
+  tests/test_agent_posts.py tests/test_agent_files.py tests/test_assistant_api.py` (in-memory SQLite, the fake model
+  and a fake writer; no network).
 - Offline UI work: `AGENT_PROVIDER=fake`.
 
 ## Adding a tool
 
 Register it in a module under `tools/` with `@register(name, description, json_schema, label=...)`, return a
-`ToolOutcome`, and import the module in `tools/registry._load()`. Keep results short and plain text: they go back to
+`ToolOutcome`, and import the module in `tools/registry._load()`. An action that makes something new or tells other
+people must ask first: pass `confirm=` a preview function returning a `ConfirmPreview`. Keep results short and plain text: they go back to
 the model, which turns them into the answer. Never return file contents or secrets (see `list_assets`).
 
 Live runs are kept in memory, so the app must run as one server process for now (as Docupilot does).

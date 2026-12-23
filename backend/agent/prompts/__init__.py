@@ -49,14 +49,19 @@ def build_system_prompt(summary_block: str = "") -> str:
     return system_prompt() + SPLIT_MARK + summary_block
 
 
-def build_state_block(*, notebook_block: str, user_name: str, user_role: str, now: datetime | None = None) -> str:
+def build_state_block(
+    *, notebook_block: str, user_name: str, user_role: str, chat_block: str = "", files_block: str = "",
+    now: datetime | None = None,
+) -> str:
     now = (now or datetime.now(IST)).astimezone(IST)
     role = ROLE_NAMES.get(user_role, user_role)
     parts = [
         "Snapshot added by the app when this message was sent; not written by the person. It shows the Marketing "
-        "notebook at that moment and replaces earlier snapshots. Changes made after it (including your own) are "
-        "reported by tool results.",
+        "notebook, this chat's settings and the files sent in it at that moment, and replaces earlier snapshots. "
+        "Changes made after it (including your own) are reported by tool results.",
         notebook_block,
+        chat_block,
+        files_block,
         f"# Person\n{user_name} ({role})",
         f"# Today\n{now.strftime('%A %d %B %Y, %H:%M')} IST",
     ]

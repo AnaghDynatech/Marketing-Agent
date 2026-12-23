@@ -222,6 +222,17 @@ def test_filters_by_kind_person_and_ist_days(client, db):
     assert client(ADA).get("/admin/activity", params={"kind": "everything"}).status_code == 422
 
 
+def test_rows_that_only_keep_data_are_left_out(client, db):
+    """Where a version's lines come from and a topic's sources are kept in audit_log too; they are data, not
+    something someone did (the post itself shows as "Wrote a post"), so no view of the log lists them."""
+    add(db, "content_generate", details={"via": "assistant", "chat_id": 3})
+    add(db, "version_citations", entity_type="post_version", entity_id="11", details={"via": "assistant"})
+    add(db, "topic_sources", entity_type="topic", entity_id="5", details={})
+    for kind in ("all", "assistant"):
+        body = log(client, kind=kind)
+        assert body["total"] == 1 and [i["action"] for i in body["items"]] == ["content_generate"]
+
+
 def test_fifty_rows_a_page(client, db):
     start = datetime.now(timezone.utc) - timedelta(hours=1)
     for n in range(55):

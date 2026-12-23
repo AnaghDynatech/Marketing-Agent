@@ -1,6 +1,7 @@
 """The Assistant page's API (app/routers/assistant.py): chats are private to their owner, a message starts a run whose
-events stream live (and can be re-read from a later point), questions are answered, Stop, and the notebook's rules
-(anyone adds; Marketing Head, Director and Admin change) with its Activity-log rows.
+events stream live (and can be re-read from a later point), questions are answered, Go ahead / Not now on an action,
+Stop, the notebook's rules (anyone adds; Marketing Head, Director and Admin change) with its Activity-log rows, and the
+Admin's usage numbers (app/routers/admin.py), which never show what a chat says.
 """
 from __future__ import annotations
 
@@ -11,11 +12,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from agent.llm.fake import text_response, tool_response
+from agent.llm.types import ToolSpec
+from agent.outcome import ToolOutcome
 from agent.runs import run_manager
+from agent.tools import registry
 from app import activity
 from app.auth import CurrentUser, get_current_user
 from app.db.models import AgentMessage, AgentNote, AgentRun, AgentTraceEvent, AuditLog
-from app.routers import assistant
+from app.routers import admin, assistant
 from agent_fakes import ADA, JOY, MIA, agent_db, use_model  # noqa: F401
 
 QUESTION = {
@@ -27,9 +31,11 @@ QUESTION = {
 
 
 @pytest.fixture
-def api(agent_db):
+def api(agent_db, monkeypatch):
+    monkeypatch.setattr(admin, "get_session", agent_db)
     app = FastAPI()
     app.include_router(assistant.router)
+    app.include_router(admin.router)
     who = {"person": ADA}
 
     def current_user():
@@ -209,3 +215,104 @@ def test_a_note_saved_by_the_assistant_says_so_in_the_log(agent_db):
     assert len(items) == 1
     assert items[0]["summary"] == "Added a note to the Assistant's notebook (done by the Assistant in their chat)"
     assert items[0]["extra"] == ["Preference"]
+
+
+# ---------------------------------------------------------------------------
+# Go ahead / Not now
+
+
+def test_go_ahead_and_not_now(api, monkeypatch):
+    ran: list[dict] = []
+
+    def make(ctx, a):
+        ran.append(a)
+        return ToolOutcome.text(f"Made {a['what']}.")
+
+    registry._load()
+    monkeypatch.setitem(registry.TOOLS, "make_thing", registry.Tool(
+        ToolSpec("make_thing", "Make a thing.", registry.obj({"what": {"type": "string"}}, ["what"])),
+        make, None, lambda ctx, a: registry.ConfirmPreview(title=f"Make {a['what']}?", lines=["It takes a minute."]),
+    ))
+    use_model(
+        tool_response(("make_thing", {"what": "a post"})), text_response("Done."),
+        tool_response(("make_thing", {"what": "another"})), text_response("OK, not now."),
+    )
+    chat_id = api.post("/assistant/conversations", json={}).json()["id"]
+    confirm = f"/assistant/conversations/{chat_id}/confirm"
+    r = api.post(confirm, json={"approved": True})
+    assert r.status_code == 409 and r.json()["detail"] == "There is nothing waiting for your go-ahead in this chat."
+
+    run_id = send(api, chat_id, "Make a post")["run_id"]
+    events = events_of(api.get(f"/assistant/runs/{run_id}/events").text)
+    assert events[-1]["status"] == "waiting_user"
+    card = next(e for e in events if e["type"] == "confirm")
+    pending = api.get(f"/assistant/conversations/{chat_id}").json()["messages"][-1]
+    assert pending["id"] == card["message_id"] and pending["status"] == "pending"
+    assert pending["meta"]["confirm"]["title"] == "Make a post?"
+    assert api.post(f"/assistant/conversations/{chat_id}/answer", json={"answers": {}}).status_code == 409
+    assert api.as_(JOY).post(confirm, json={"approved": True}).status_code == 404  # not Joy's chat
+
+    r = api.as_(ADA).post(confirm, json={"approved": True})
+    assert r.status_code == 202 and r.json()["message"]["meta"]["confirm"]["decision"] == "approved"
+    run_manager.get(r.json()["run_id"]).join(10)
+    assert ran == [{"what": "a post"}]
+    messages = api.get(f"/assistant/conversations/{chat_id}").json()["messages"]
+    assert messages[-2]["meta"]["confirm"]["ran"] is True
+    assert messages[-1]["content"] == [{"type": "text", "text": "Done."}]
+
+    send(api, chat_id, "And another")
+    r = api.post(confirm, json={"approved": False, "note": "Next week"})
+    assert r.status_code == 202 and r.json()["message"]["status"] == "complete"
+    run_manager.get(r.json()["run_id"]).join(10)
+    assert ran == [{"what": "a post"}]
+    assert api.post(confirm, json={}).status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# the Admin's usage numbers
+
+
+def test_the_usage_pages_are_admin_only_and_show_numbers_not_chats(api, agent_db):
+    use_model(tool_response(("list_assets", {})), text_response("The secret launch is on Friday."))
+    chat_id = api.post("/assistant/conversations", json={"title": "Secret launch"}).json()["id"]
+    send(api, chat_id, "Secret: which logos do we have?")
+    with agent_db() as s:  # what a post action adds: the action and the writer's model call
+        run = s.query(AgentRun).one()
+        s.add(AgentTraceEvent(run_id=run.id, seq=90, type="tool_call", name="generate_post",
+                              data={"is_error": False, "input": {"topic_id": 1}, "output": "Secret draft"}))
+        s.add(AgentTraceEvent(run_id=run.id, seq=91, type="tool_llm", name="gpt-content", input_tokens=1000,
+                              output_tokens=200, data={"tool": "generate_post", "purpose": "content", "cached_tokens": 50}))
+        tokens_in = run.input_tokens
+
+    for person in (JOY, MIA):
+        assert api.as_(person).get("/admin/assistant/usage").status_code == 403
+        assert api.as_(person).get("/admin/assistant/runs").status_code == 403
+    ada = api.as_(ADA)
+    assert ada.get("/admin/assistant/usage?days=0").status_code == 422
+    assert ada.get("/admin/assistant/usage?days=91").status_code == 422
+
+    r = ada.get("/admin/assistant/usage?days=7")
+    assert r.status_code == 200 and "ecret" not in r.text and "logos" not in r.text
+    usage = r.json()
+    assert usage["days"] == 7
+    assert {k: usage["totals"][k] for k in ("people", "chats", "replies", "pipeline_calls", "posts_made", "errors")} == {
+        "people": 1, "chats": 1, "replies": 1, "pipeline_calls": 1, "posts_made": 1, "errors": 0,
+    }
+    person = usage["people"][0]
+    assert (person["name"], person["role"], person["input_tokens"]) == ("Ada", "admin", tokens_in)
+    assert person["model_calls"] >= 2 and person["last_used"]
+    models = {m["model"]: m for m in usage["models"]}
+    assert models["gpt-content"] == {"model": "gpt-content", "use": ["posts"], "calls": 1, "input_tokens": 1000,
+                                     "output_tokens": 200, "cached_tokens": 50}
+    assert "assistant" in models["fake-model"]["use"]
+
+    r = ada.get(f"/admin/assistant/runs?days=7&user_id={ADA.id}")
+    assert r.status_code == 200 and "ecret" not in r.text and "logos" not in r.text
+    replies = r.json()
+    assert replies["total"] == 1 and replies["page_size"] == 25
+    item = replies["items"][0]
+    assert (item["name"], item["status"], item["pipeline_calls"]) == ("Ada", "done", 1)
+    assert sorted((t["name"], t["count"], t["failed"]) for t in item["tools"]) == [
+        ("Looked at brand assets", 1, 0), ("Made a post", 1, 0),
+    ]
+    assert ada.get(f"/admin/assistant/runs?user_id={JOY.id}").json()["items"] == []

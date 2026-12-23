@@ -14,6 +14,7 @@ import VideoApprovals from "./pages/VideoApprovals";
 import Admin from "./pages/Admin";
 import ActivityLog from "./pages/ActivityLog";
 import Assistant from "./pages/Assistant";
+import AssistantUsage from "./pages/AssistantUsage";
 import CanvasEditPage from "./pages/CanvasEditPage";
 import ProtectedRoute from "./auth/ProtectedRoute";
 import AppLayout from "./layout/AppLayout";
@@ -80,6 +81,14 @@ function App() {
           element={
             <ProtectedRoute roles={["admin"]}>
               <ActivityLog />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/assistant-usage"
+          element={
+            <ProtectedRoute roles={["admin"]}>
+              <AssistantUsage />
             </ProtectedRoute>
           }
         />

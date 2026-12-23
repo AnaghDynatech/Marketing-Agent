@@ -4,7 +4,8 @@ The database is the record of a chat; this builds the model's input from it:
 - the instructions (+ the summary of the earlier part of a long chat) as the system prompt;
 - the chat from its first message to the newest, along parent_id;
 - the notebook snapshot frozen on the message that started each run (so every request extends the previous one and
-  the prompt cache keeps working);
+  the prompt cache keeps working), with the chat's settings and the files sent in it so far;
+- the files sent with a message, after it: their list, and their text when it is short (agent/files.py);
 - a stand-in result for any tool call that never got one (a run cut off by a restart);
 - old tool results shortened (older than the last 2 messages from the person, over 1,200 characters);
 - when the chat reaches 60% of the model's window, the older part replaced by a summary (the last 4 messages from the
@@ -22,16 +23,21 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from agent import files as chat_files
 from agent import prompts, store
 from agent.config import AgentConfig, load_config
 from agent.llm.base import LLMProvider, estimate_messages_tokens, estimate_tokens
 from agent.llm.types import ChatMessage, LLMResponse
 from agent.notebook import live_notes, notebook_block
-from app.db.models import AgentConversation, AgentMessage
+from app.db.models import AgentConversation, AgentFile, AgentMessage
 
 log = logging.getLogger(__name__)
 
 OLD_RESULT_CHAR_LIMIT = 1_200
+# The post tools whose calls carry the person's way of saving changes in a chat (save_as; agent/tools/posts.py).
+EDIT_TOOLS = ("edit_post", "set_hashtags")
+# After these, in the same reply, the Assistant's changes are its own fixes (check_post's findings, a new post's).
+FIX_AFTER = ("check_post", "generate_post")
 KEEP_FULL_RESULTS_TURNS = 2
 INTERRUPTED = "Not run: the reply was cut off before this tool ran."
 
@@ -108,13 +114,82 @@ def load_state(session, conversation: AgentConversation, leaf_id: int | None = N
     )
 
 
-def snapshot_state(session, message: AgentMessage, user_name: str, user_role: str) -> str:
-    """Freeze the notebook, the person and today's date onto the message that starts a run.
+def _person_spoke(m: PathMessage) -> bool:
+    """A message, an answer to the Assistant's questions (or a reply typed instead), or a reply typed instead of Go
+    ahead."""
+    meta = m.meta or {}
+    return m.role == "user" or "answers" in meta or (meta.get("confirm") or {}).get("decision") == "declined"
+
+
+def edit_choice(path: list[PathMessage]) -> str | None:
+    """How the person wants changes to posts saved in this chat: "current" (in the version itself), "new" (as a new
+    version), or None before they chose. The latest edit_post or set_hashtags call made for something they said gives
+    it: the answer to the Assistant's question, or what they said for a later change. Not the Assistant's own fixes:
+    its changes after a check_post or a new post in the same reply (the model can't be trusted to mark those itself),
+    nor a new version made because the version couldn't be changed itself (save_as "new" with remember false)."""
+    choice: str | None = None
+    fixing = False
+    for m in path:
+        if _person_spoke(m):
+            fixing = False
+        if m.role != "assistant":
+            continue
+        for b in m.content or []:
+            if b.get("type") != "tool_use":
+                continue
+            if b.get("name") in FIX_AFTER:
+                fixing = True
+            elif b.get("name") in EDIT_TOOLS and not fixing:
+                args = b.get("input") or {}
+                save_as = args.get("save_as")
+                if save_as in ("current", "new") and not (save_as == "new" and args.get("remember") is False):
+                    choice = save_as
+    return choice
+
+
+def edit_choice_block(choice: str | None) -> str:
+    head = "# Changing posts in this chat\n"
+    if choice == "current":
+        return head + (
+            'The person chose to have changes made in the version itself (save_as "current"). Do that without asking, '
+            "unless they say otherwise for a change."
+        )
+    if choice == "new":
+        return head + (
+            'The person chose to have changes saved as a new version (save_as "new"). Do that without asking, unless '
+            "they say otherwise for a change. It is for the changes they ask for: your own fixes after making, "
+            'changing or checking a version go into that version itself (save_as "current").'
+        )
+    return head + (
+        "Not chosen yet. Before you make the first change the person asks for, ask them once with ask_user whether to "
+        "change the version itself or save the change as a new version, unless their message already says. Your own "
+        "fixes after making or changing a version don't need this: they go into that version itself."
+    )
+
+
+def sent_files(session, conversation_id: int) -> list[AgentFile]:
+    """The files sent in a chat so far, the oldest first (files still waiting in the message box are not)."""
+    return (
+        session.query(AgentFile)
+        .filter(AgentFile.conversation_id == conversation_id, AgentFile.message_id.isnot(None))
+        .order_by(AgentFile.id)
+        .all()
+    )
+
+
+def snapshot_state(
+    session, message: AgentMessage, user_name: str, user_role: str, path: list[PathMessage] | None = None
+) -> str:
+    """Freeze the notebook, this chat's settings and files, the person and today's date onto the message that starts
+    a run.
 
     It is shown after that message from then on, so each model request is an exact extension of the one before
-    (prompt caches only match whole earlier prompts). Within a run, tool results report what changed."""
+    (prompt caches only match whole earlier prompts). Within a run, tool results report what changed. `path` is the
+    chat up to that message, for its settings."""
     state = prompts.build_state_block(
-        notebook_block=notebook_block(live_notes(session)), user_name=user_name, user_role=user_role
+        notebook_block=notebook_block(live_notes(session)), user_name=user_name, user_role=user_role,
+        chat_block=edit_choice_block(edit_choice(path or [])),
+        files_block=chat_files.state_block(sent_files(session, message.conversation_id)),
     )
     message.meta = {**(message.meta or {}), "context_state": state}
     return state
@@ -131,6 +206,9 @@ def _state_blocks(m: PathMessage) -> list[dict[str, Any]]:
 
 def _user_blocks(m: PathMessage) -> list[dict[str, Any]]:
     blocks = [copy.deepcopy(b) for b in m.content if b.get("type") == "text" and b.get("text")]
+    files = (m.meta or {}).get("files_block")  # the files sent with the message, frozen when it was sent
+    if files:
+        blocks.append({"type": "text", "text": files})
     return blocks or [{"type": "text", "text": "(empty message)"}]
 
 
@@ -222,7 +300,11 @@ def _transcript_for_summary(path: list[PathMessage]) -> str:
     lines = []
     for m in path:
         if m.role == "user":
-            lines.append("PERSON: " + " ".join(b.get("text", "") for b in m.content if b.get("type") == "text"))
+            sent = [f"{f.get('name')} (file {f.get('id')})" for f in (m.meta or {}).get("files") or []]
+            lines.append(
+                "PERSON: " + " ".join(b.get("text", "") for b in m.content if b.get("type") == "text")
+                + (f" [sent the files {', '.join(sent)}]" if sent else "")
+            )
         elif m.role == "assistant":
             for b in m.content:
                 if b.get("type") == "text" and b.get("text"):

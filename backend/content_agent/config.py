@@ -36,6 +36,7 @@ def load_config() -> ContentConfig:
     )
 
     return ContentConfig(
-        versions_per_post=int(os.getenv("CONTENT_VERSIONS_PER_POST", "3")),
+        # One version unless the person asks for more (23 Dec 2026); the Content page and the Assistant both start here.
+        versions_per_post=int(os.getenv("CONTENT_VERSIONS_PER_POST", "1")),
         azure=azure,
     )

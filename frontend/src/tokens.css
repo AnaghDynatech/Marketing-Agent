@@ -138,6 +138,18 @@
   --status-neutral-border: var(--border-default);
   --status-neutral-tile-bottom: var(--palette-slate-600);
 
+  /* An edit's before and after (the Assistant's change cards, the Post tab's "Changed" mark): what was taken out and
+     what was put in. They say what changed, not how anything is doing, so they are not status colours; they borrow
+     the status palette's tints and follow its dark values. */
+  --diff-removed-bg: var(--status-danger-bg);
+  --diff-removed-mark: var(--status-danger-bg-hover);
+  --diff-removed-sign: var(--status-danger-solid);
+  --diff-removed-text: var(--status-danger-text);
+  --diff-added-bg: var(--status-success-bg);
+  --diff-added-mark: var(--status-success-bg-hover);
+  --diff-added-sign: var(--status-success-solid);
+  --diff-added-text: var(--status-success-text);
+
   /* Data series. Data, not status. */
   --series-1: var(--palette-blue-500);
   --series-2: var(--palette-amber-500);

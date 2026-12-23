@@ -1,5 +1,6 @@
 """Creates the Assistant's tables (backend/agent; see the Agent* models at the end of app/db/models.py) in the database
-named in backend/.env: agent_conversations, agent_messages, agent_runs, agent_trace_events and agent_notes.
+named in backend/.env: agent_conversations, agent_messages, agent_runs, agent_trace_events, agent_notes and
+agent_files (the files people add to their chats, 23 Dec 2026).
 
 Only creates the new tables: no existing table or row is changed. A table that is already there is left as it is, so
 it is safe to run again.
@@ -10,11 +11,11 @@ from __future__ import annotations
 
 from sqlalchemy import inspect
 
-from app.db.models import AgentConversation, AgentMessage, AgentNote, AgentRun, AgentTraceEvent
+from app.db.models import AgentConversation, AgentFile, AgentMessage, AgentNote, AgentRun, AgentTraceEvent
 from app.db.session import engine
 
 # In order: later tables point at earlier ones.
-MODELS = (AgentConversation, AgentMessage, AgentRun, AgentTraceEvent, AgentNote)
+MODELS = (AgentConversation, AgentMessage, AgentRun, AgentTraceEvent, AgentNote, AgentFile)
 
 
 def main() -> None:

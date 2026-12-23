@@ -30,7 +30,8 @@ export default function GenerateContentModal({ topicIds, opened, onClose, onGene
   const { token } = useAuth();
   const navigate = useNavigate();
   const [platform, setPlatform] = useState(PLATFORMS[0]);
-  const [versionCount, setVersionCount] = useState<number | string>(3);
+  // One version unless the person asks for more (the server's default_versions_per_post).
+  const [versionCount, setVersionCount] = useState<number | string>(1);
   const [minVersions, setMinVersions] = useState(FALLBACK_MIN_VERSIONS);
   const [maxVersions, setMaxVersions] = useState(FALLBACK_MAX_VERSIONS);
   const [layout, setLayout] = useState("auto");
@@ -43,6 +44,7 @@ export default function GenerateContentModal({ topicIds, opened, onClose, onGene
       .then((cfg) => {
         setMinVersions(cfg.min_versions_per_post);
         setMaxVersions(cfg.max_versions_per_post);
+        if (cfg.default_versions_per_post) setVersionCount(cfg.default_versions_per_post);
         if (cfg.layouts?.length) setLayouts(cfg.layouts);
         if (cfg.layout_labels) setLayoutLabels(cfg.layout_labels);
       })

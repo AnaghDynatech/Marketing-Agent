@@ -1,5 +1,5 @@
-/* The Assistant page: chat list | chat | notebook, the thread (turns, Markdown, activity rows, question cards),
-   the composer. Tokens only. */
+/* The Assistant page: chat list | chat | work panel (post · topic · notebook), the thread (turns, Markdown, activity
+   rows, question cards), the composer. Tokens only. */
 
 /* ---- Layout: page header + body fill the window exactly (whatever the header's height once it wraps); the
    body takes what is left and each column scrolls on its own, so the composer is always in view ---- */
@@ -17,11 +17,16 @@
   min-height: 360px;
   padding: 14px 24px 18px;
 }
-.ui-assistant[data-medium] {
+/* What sits beside the chat is chosen in Assistant.tsx from the body's own width; the panel's width is set by its
+   drag handle (--panel-width). */
+.ui-assistant[data-list] {
   grid-template-columns: 264px minmax(0, 1fr);
 }
-.ui-assistant[data-wide] {
-  grid-template-columns: 264px minmax(0, 1fr) 340px;
+.ui-assistant[data-panel] {
+  grid-template-columns: minmax(0, 1fr) var(--panel-width, 440px);
+}
+.ui-assistant[data-list][data-panel] {
+  grid-template-columns: 264px minmax(0, 1fr) var(--panel-width, 440px);
 }
 @media (max-width: 780px) {
   .ui-page-body.ui-assistant {
@@ -35,7 +40,7 @@
 
 .ui-chat,
 .ui-chat-list,
-.ui-notebook {
+.ui-workpanel {
   min-width: 0;
   min-height: 0;
   border-radius: 16px;
@@ -45,14 +50,17 @@
 
 /* In a drawer the panels are not cards. */
 .ui-assistant-drawer .ui-chat-list,
-.ui-assistant-drawer .ui-notebook {
+.ui-assistant-drawer .ui-workpanel {
   padding: 0;
   overflow: visible;
   background: none;
   box-shadow: none;
 }
+.ui-assistant-drawer .ui-workpanel-body {
+  padding: 16px 0 0;
+  overflow: visible;
+}
 /* The drawer's own title already names the panel: keep the panel's heading for screen readers only. */
-.ui-assistant-drawer .ui-notebook-title,
 .ui-assistant-drawer .ui-chat-list-title {
   position: absolute;
   width: 1px;
@@ -115,6 +123,41 @@
   color: var(--text-primary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+/* A message about one paragraph of a post starts with it, quoted. */
+.ui-bubble-quote {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 0 8px;
+  padding: 6px 10px 7px 12px;
+  border-radius: 10px;
+  background-color: color-mix(in srgb, var(--surface-raised) 72%, transparent);
+  box-shadow: inset 3px 0 0 var(--action-primary);
+  white-space: normal;
+}
+.ui-bubble-quote:last-child {
+  margin-bottom: 0;
+}
+.ui-bubble-quote-where {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-accent);
+}
+.ui-bubble-quote-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
 }
 .ui-turn-time {
   font-size: 11px;
@@ -407,6 +450,67 @@
   color: var(--text-tertiary);
 }
 
+/* ---- An edit being written: its new words under its row as they come, as a reply is written ---- */
+.ui-draft {
+  margin: 0 10px 10px;
+  padding: 8px 12px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  background-color: var(--surface-raised);
+  box-shadow: var(--elevation-control);
+}
+.ui-draft-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+.ui-draft-head svg {
+  flex: none;
+  color: var(--action-primary);
+}
+.ui-draft[data-done] .ui-draft-head svg {
+  color: var(--status-success-solid);
+}
+.ui-draft-text {
+  max-height: 220px;
+  overflow-y: auto;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ui-draft-waiting {
+  display: grid;
+  gap: 8px;
+  padding: 5px 0;
+}
+.ui-draft-line {
+  display: block;
+  width: 92%;
+  height: 12px;
+}
+.ui-draft-line[data-short] {
+  width: 56%;
+}
+
+/* A blinking caret after words being written into a post (the draft box above, the Post tab) */
+.ui-write-caret {
+  display: inline-block;
+  width: 7px;
+  height: 15px;
+  margin-left: 3px;
+  border-radius: 2px;
+  background-color: var(--action-primary);
+  vertical-align: -2px;
+  animation: ui-caret 1s steps(2, start) infinite;
+}
+
 /* ---- Question card ---- */
 .ui-question-card {
   display: flex;
@@ -452,30 +556,21 @@
   line-height: 21px;
   color: var(--text-primary);
 }
-.ui-question-header {
-  display: block;
-  margin-bottom: 2px;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.13em;
-  text-transform: uppercase;
-  color: var(--text-tertiary);
-}
 .ui-question-hint {
   font-weight: 400;
   color: var(--text-secondary);
 }
 .ui-question-options {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
 }
 .ui-question-option {
   display: grid;
-  grid-template-columns: 18px minmax(0, 1fr);
+  grid-template-columns: 24px minmax(0, 1fr) 16px;
   align-items: start;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 12px;
+  padding: 10px 12px 10px 10px;
   border: 1px solid var(--border-default);
   border-radius: 10px;
   background-color: var(--surface-raised);
@@ -505,23 +600,39 @@
   opacity: 0.6;
   cursor: not-allowed;
 }
-.ui-question-check {
+/* The number to press for an option (1, 2, 3…), and the tick once it is picked. */
+.ui-question-key {
   display: grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
-  margin-top: 1px;
-  border: 1.5px solid var(--border-strong);
-  border-radius: 5px;
+  width: 24px;
+  height: 24px;
+  margin-top: -2px;
+  border-radius: 7px;
+  background-color: var(--surface-subtle);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  transition:
+    background-color 0.15s,
+    color 0.15s;
+}
+.ui-question-option:hover:not(:disabled) .ui-question-key {
   background-color: var(--surface-raised);
+  color: var(--text-primary);
+}
+.ui-question-option[data-selected] .ui-question-key {
+  background: var(--action-primary-gradient);
+  box-shadow: inset 0 1px 0 0 var(--on-accent-highlight);
   color: var(--text-on-accent);
 }
-.ui-question-option[role='radio'] .ui-question-check {
-  border-radius: 50%;
-}
-.ui-question-option[data-selected] .ui-question-check {
-  border-color: var(--action-primary);
-  background: var(--action-primary-gradient);
+.ui-question-tick {
+  display: grid;
+  place-items: center;
+  height: 20px;
+  color: var(--action-primary);
 }
 .ui-question-option-text {
   display: grid;
@@ -572,26 +683,819 @@
   overflow-wrap: anywhere;
 }
 
-/* ---- Composer ---- */
-.ui-composer {
+/* Several questions: one at a time, with a row of steps (one per question, then Submit) as in Claude. */
+.ui-qsteps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.ui-qstep {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  height: 28px;
+  padding: 0 10px 0 4px;
+  border: 1px solid var(--border-default);
+  border-radius: 999px;
+  background-color: var(--surface-raised);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s,
+    color 0.15s;
+}
+.ui-qstep:not(:has(.ui-qstep-mark)) {
+  padding-left: 10px;
+}
+.ui-qstep:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.ui-qstep:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+.ui-qstep:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.ui-qstep[aria-current='step'] {
+  border-color: var(--action-primary);
+  background-color: color-mix(in srgb, var(--action-primary) 9%, var(--surface-raised));
+  font-weight: 600;
+  color: var(--text-accent);
+}
+.ui-qstep-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background-color: var(--surface-field);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+.ui-qstep[aria-current='step'] .ui-qstep-mark {
+  background: var(--action-primary-gradient);
+  color: var(--text-on-accent);
+}
+.ui-qstep[data-done] .ui-qstep-mark {
+  background: var(--status-success-bg);
+  box-shadow: inset 0 0 0 1px var(--status-success-border);
+  color: var(--status-success-text);
+}
+.ui-qstep[aria-current='step'][data-done] .ui-qstep-mark {
+  background: var(--status-success-solid);
+  box-shadow: none;
+  color: var(--text-on-accent);
+}
+.ui-qstep-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The Submit step: every answer, to check and send. */
+.ui-question-review {
+  display: grid;
+  gap: 10px;
+}
+.ui-question-answer[data-reviewed] {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
-  gap: 8px 10px;
-  padding: 12px 16px 10px;
-  border-top: 1px solid var(--border-default);
-  background-color: var(--surface-raised);
+  grid-template-areas:
+    'question change'
+    'answer change';
+  align-items: center;
+  column-gap: 12px;
+  padding: 8px 8px 8px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
 }
-.ui-composer-input textarea {
+.ui-question-answer[data-reviewed] > dt {
+  grid-area: question;
+}
+.ui-question-answer[data-reviewed] > dd {
+  grid-area: answer;
+}
+.ui-question-answer[data-reviewed] > button {
+  grid-area: change;
+}
+.ui-question-none {
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+
+/* ---- Elapsed time on an activity row that is still running ("Making the post… 1:12") ---- */
+.ui-activity-elapsed {
+  flex: none;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- "Go ahead?" card: an action that waits for the person ---- */
+.ui-goahead-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(100%, 640px);
+  padding: 14px 16px;
+  border: 1px solid var(--status-info-border);
+  border-radius: 16px;
+  background-color: var(--surface-raised);
+  box-shadow: var(--elevation-card);
+}
+.ui-goahead-card[data-decided] {
+  gap: 4px;
+  padding: 10px 14px;
+  border-color: var(--border-default);
+  background-color: var(--surface-subtle);
+  box-shadow: none;
+}
+.ui-goahead-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.ui-goahead-head-text {
+  min-width: 0;
+}
+.ui-goahead-eyebrow {
+  display: block;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--text-accent);
+}
+.ui-goahead-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.ui-goahead-card[data-decided] .ui-goahead-title {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+}
+.ui-goahead-lines {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0 0 0 18px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.ui-goahead-warnings {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--status-warning-border);
+  border-radius: 12px;
+  background-color: var(--status-warning-bg);
+  list-style: none;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--status-warning-text);
+}
+.ui-goahead-warnings li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ui-goahead-warnings svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--status-warning-solid);
+}
+.ui-goahead-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-default);
+}
+.ui-goahead-hint {
+  flex: 1 1 120px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-tertiary);
+}
+/* The two buttons stay together: in a narrow chat the hint takes its own line above them. */
+.ui-goahead-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  margin-left: auto;
+}
+.ui-goahead-outcome {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+.ui-goahead-card[data-decided='yes'] .ui-goahead-outcome svg {
+  color: var(--status-success-solid);
+}
+.ui-goahead-card[data-decided='no'] .ui-goahead-outcome svg {
+  color: var(--text-tertiary);
+}
+.ui-goahead-detail {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.ui-goahead-note-label {
+  font-weight: 600;
+}
+
+/* ---- Post cards: what the Assistant made or changed ---- */
+.ui-post-cards {
+  display: grid;
+  gap: 8px;
+  width: min(100%, 640px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ui-post-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  background-color: var(--surface-raised);
+  box-shadow: var(--elevation-control);
+}
+.ui-post-card-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ui-post-card-action {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-post-card-title {
+  overflow: hidden;
   font-size: 14px;
-  line-height: 21px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-post-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 30em) {
+  .ui-post-card {
+    flex-wrap: wrap;
+  }
+  /* The text takes the first line beside the tile; the button goes under it */
+  .ui-post-card-text {
+    flex-basis: calc(100% - 44px);
+  }
+  .ui-post-card > .mantine-Button-root {
+    margin-left: 44px;
+  }
+}
+
+/* ---- An edit's before and after under its card, as Claude Code shows its edits: what was taken out on red with a
+   "−", what was put in on green with a "+", changed words marked; unchanged paragraphs are only counted ---- */
+.ui-post-card[data-change] {
+  flex-wrap: wrap;
+}
+.ui-change {
+  display: flex;
+  flex: 1 0 100%;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-default);
+}
+.ui-change-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+.ui-change-body {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.ui-change-body[data-folded] {
+  max-height: 232px;
+  overflow: hidden;
+}
+.ui-change-body[data-folded]::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 56px;
+  background: linear-gradient(to bottom, transparent, var(--surface-raised));
+  pointer-events: none;
+}
+.ui-change-line {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-primary);
+}
+.ui-change-line[data-kind='removed'] {
+  background-color: var(--diff-removed-bg);
+}
+.ui-change-line[data-kind='added'] {
+  background-color: var(--diff-added-bg);
+}
+.ui-change-sign {
+  padding: 4px 0 0 7px;
+  font-weight: 700;
+}
+.ui-change-line[data-kind='removed'] .ui-change-sign {
+  color: var(--diff-removed-sign);
+}
+.ui-change-line[data-kind='added'] .ui-change-sign {
+  color: var(--diff-added-sign);
+}
+.ui-change-text {
+  margin: 0;
+  padding: 4px 10px 4px 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ui-change-mark {
+  padding: 0 1px;
+  border-radius: 3px;
+  color: inherit;
+}
+.ui-change-line[data-kind='removed'] .ui-change-mark {
+  background-color: var(--diff-removed-mark);
+}
+.ui-change-line[data-kind='added'] .ui-change-mark {
+  background-color: var(--diff-added-mark);
+}
+.ui-change-same {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 1px 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-change-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+.ui-change-tags-label {
+  margin-right: 2px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.ui-change-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+.ui-change-tag[data-kind='removed'] {
+  background-color: var(--diff-removed-bg);
+  color: var(--diff-removed-text);
+  text-decoration: line-through;
+}
+.ui-change-tag[data-kind='added'] {
+  background-color: var(--diff-added-bg);
+  color: var(--diff-added-text);
+}
+.ui-change-more {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--text-link);
+  cursor: pointer;
+}
+.ui-change-more:hover {
+  text-decoration: underline;
+}
+.ui-change-more:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+.ui-change-more svg {
+  transition: transform 0.2s ease;
+}
+.ui-change-more[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+/* ---- Composer: one rounded box, as in Claude. In it: the paragraph pointed at, the files, the text, then a row of
+   tools ("+" adds files or a folder, "/" lists the commands) and the Send button at the right ---- */
+.ui-composer {
+  position: relative;
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 2px 28px 12px;
+}
+/* The thread fades out behind the top of the box instead of stopping at a line. */
+.ui-composer::before {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  left: 0;
+  height: 18px;
+  background: linear-gradient(to bottom, transparent, var(--surface-raised));
+  pointer-events: none;
+}
+@media (max-width: 780px) {
+  .ui-composer {
+    padding: 2px 10px 10px;
+  }
+}
+.ui-composer-box {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 10px 10px 14px;
+  border: 1px solid var(--border-default);
+  border-radius: 20px;
+  background-color: var(--surface-raised);
+  box-shadow: var(--elevation-card);
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.ui-composer-box:hover {
+  border-color: var(--border-strong);
+}
+.ui-composer-box:focus-within {
+  border-color: var(--border-strong);
+  box-shadow: var(--elevation-card-hover);
+}
+/* The box draws the frame: the text area in it has none (no border, ring or 72px minimum of the app's inputs). */
+.ui-composer-input textarea.ui-input,
+.ui-composer-input textarea.ui-input:hover,
+.ui-composer-input textarea.ui-input:focus {
+  --input-bd: transparent;
+  --input-bg: transparent;
+  min-height: 44px;
+  padding: 0 4px 0 2px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 15px;
+  line-height: 22px;
+  color: var(--text-primary);
+}
+.ui-composer-input textarea::placeholder {
+  color: var(--text-tertiary);
+}
+.ui-composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ui-composer-bar .ui-composer-tool {
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  min-height: 32px;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  background-color: transparent;
+  color: var(--text-secondary);
+}
+.ui-composer-bar .ui-composer-tool:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background-color: var(--surface-hover-strong);
+  color: var(--text-primary);
+}
+.ui-composer-bar .ui-composer-tool[data-on],
+.ui-composer-bar .ui-composer-tool[aria-expanded='true'] {
+  border-color: var(--border-strong);
+  background-color: var(--surface-field);
+  color: var(--text-primary);
+}
+.ui-composer-send {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: var(--action-primary-gradient);
+  box-shadow:
+    0 0 0 1px var(--action-primary),
+    inset 0 1px 0 0 var(--on-accent-highlight);
+  color: var(--text-on-accent);
+  cursor: pointer;
+  transition:
+    filter 0.15s ease,
+    opacity 0.15s ease;
+}
+.ui-composer-send:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+.ui-composer-send:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+.ui-composer-send:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+/* While the Assistant answers, the same place stops it. */
+.ui-composer-send[data-stop] {
+  background: var(--surface-raised);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+  color: var(--text-primary);
+}
+.ui-composer-send[data-stop]:hover:not(:disabled) {
+  background: var(--surface-hover-strong);
+  filter: none;
 }
 .ui-composer-hint {
-  grid-column: 1 / -1;
   margin: 0;
+  padding: 0 14px;
   font-size: 11px;
   line-height: 16px;
   color: var(--text-tertiary);
+  text-align: center;
+}
+
+/* The paragraph pointed at in the Post tab ("Ask about this"): the message is about it. */
+.ui-composer-quote {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  padding: 8px 6px 8px 12px;
+  border-radius: 12px;
+  background-color: var(--surface-subtle);
+  box-shadow:
+    inset 3px 0 0 var(--action-primary),
+    var(--ring-hairline);
+  animation: ui-pop 0.16s ease-out;
+}
+.ui-composer-quote > svg {
+  margin-top: 1px;
+  color: var(--text-accent);
+}
+.ui-composer-quote-text {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.ui-composer-quote-where {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-accent);
+}
+.ui-composer-quote-body {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.ui-composer-quote .ui-icon-button {
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  min-height: 24px;
+  margin: -3px 0;
+}
+
+/* ---- The "/" commands, above the message box as in Claude ---- */
+.ui-slash {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  max-height: min(380px, 56vh);
+  overflow: hidden;
+  border-radius: 14px;
+  background-color: var(--surface-raised);
+  box-shadow:
+    var(--elevation-popover),
+    var(--ring-hairline);
+  transform-origin: bottom left;
+  animation: ui-pop 0.14s ease-out;
+}
+.ui-slash-list {
+  flex: 1;
+  min-height: 0;
+  padding: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 6px;
+}
+.ui-slash-section + .ui-slash-section {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-default);
+}
+.ui-slash-group {
+  padding: 6px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+.ui-slash-item {
+  display: grid;
+  grid-template-columns: 28px 92px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 10px 6px 6px;
+  border-radius: 8px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.ui-slash-item[data-active] {
+  background-color: var(--surface-hover-strong);
+}
+.ui-slash-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background-color: var(--surface-subtle);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+  color: var(--text-secondary);
+}
+.ui-slash-item[data-active] .ui-slash-icon {
+  background-color: var(--surface-raised);
+  color: var(--text-primary);
+}
+.ui-slash-name {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-slash-text {
+  display: grid;
+  min-width: 0;
+}
+.ui-slash-title {
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.ui-slash-item[data-active] .ui-slash-title {
+  color: var(--text-primary);
+}
+.ui-slash-hint {
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+}
+.ui-slash-empty {
+  margin: 0;
+  padding: 10px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-secondary);
+}
+.ui-slash-keys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 7px 12px;
+  border-top: 1px solid var(--border-default);
+  background-color: var(--surface-subtle);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+.ui-slash-keys kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background-color: var(--surface-raised);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+@media (hover: none) {
+  .ui-slash-keys {
+    display: none;
+  }
+}
+@media (max-width: 30em) {
+  .ui-slash-item {
+    grid-template-columns: 28px minmax(0, 1fr);
+    row-gap: 0;
+  }
+  .ui-slash-name {
+    grid-column: 2;
+  }
+  .ui-slash-text {
+    grid-column: 2;
+  }
+  .ui-slash-icon {
+    grid-row: span 2;
+  }
 }
 
 /* ---- Welcome: a chat with nothing in it yet ---- */
@@ -753,57 +1657,288 @@
   }
 }
 
-/* ---- Notebook ---- */
-.ui-notebook {
+/* ---- Work panel: the post and the topic the chat is working on, and the notebook ---- */
+.ui-workpanel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.ui-workpanel-tabs {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.ui-workpanel-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px 0 4px;
+  border-bottom: 1px solid var(--border-default);
+}
+.ui-workpanel-tablist {
+  flex: 1;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.ui-workpanel-tablist .ui-tab {
+  height: 44px;
+  padding: 0 12px;
+}
+.ui-workpanel-count {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-workpanel-close {
+  flex: none;
+}
+.ui-workpanel-body {
+  flex: 1;
+  min-height: 0;
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* The drag handle sits in the gap on the panel's left edge; a blue bar shows on hover and focus. */
+.ui-workpanel-handle {
+  position: absolute;
+  top: 16px;
+  bottom: 16px;
+  left: -11px;
+  z-index: 1;
+  width: 8px;
+  border-radius: 999px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.ui-workpanel-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2.5px;
+  width: 3px;
+  border-radius: 999px;
+  background-color: transparent;
+  transition: background-color 0.15s ease;
+}
+.ui-workpanel-handle:hover::after,
+.ui-workpanel-handle:focus-visible::after {
+  background-color: var(--action-primary);
+}
+.ui-workpanel-handle:focus-visible {
+  outline: none;
+}
+
+/* ---- Post and Topic tabs ---- */
+.ui-wp-post,
+.ui-wp-topic {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 16px;
-  overflow-y: auto;
 }
-.ui-notebook-head {
+.ui-wp-head {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
   gap: 10px;
 }
-.ui-notebook-title {
+.ui-wp-head-text {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+.ui-wp-eyebrow {
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+.ui-wp-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 21px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.ui-wp-versions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px 10px;
+}
+.ui-wp-version-name {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-wp-making {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
   line-height: 20px;
   color: var(--text-primary);
 }
-.ui-notebook-add {
-  flex: none; /* the caption beside it wraps instead */
+.ui-wp-clock {
+  margin-left: 4px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-wp-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text-tertiary);
+}
+.ui-wp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+.ui-wp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.ui-wp-date {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-wp-section {
+  display: grid;
+  gap: 4px;
+}
+.ui-wp-section-title {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+.ui-wp-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.ui-wp-sources {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ui-wp-sources li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.ui-wp-source-text {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.ui-wp-source-name {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+.ui-wp-source-link {
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text-link);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+a.ui-wp-source-link:hover {
+  text-decoration: underline;
+}
+span.ui-wp-source-link {
+  color: var(--text-primary);
+}
+.ui-wp-sk-block {
+  display: block;
+  height: 64px;
+  border-radius: 12px;
+}
+
+/* ---- Notebook (the panel's Notebook tab) ---- */
+.ui-notebook {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ui-notebook-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ui-notebook-search {
+  flex: 1;
+  min-width: 0;
+}
+.ui-notebook-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
 }
 .ui-notebook-caption {
-  margin: 2px 0 0;
+  flex: 1 1 160px;
+  margin: 0;
   font-size: 12px;
   line-height: 17px;
   color: var(--text-secondary);
 }
-.ui-notebook-switch {
+.ui-notebook-none {
+  margin: 0;
+  padding: 12px 0;
   font-size: 13px;
+  text-align: center;
+  color: var(--text-secondary);
 }
 .ui-notebook-groups {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 .ui-notebook-group-title {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin: 0 0 6px;
+  gap: 8px;
+  margin: 0 0 8px;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--text-tertiary);
+}
+.ui-notebook-group-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background-color: color-mix(in srgb, var(--action-primary) 10%, var(--surface-raised));
+  color: var(--action-primary-strong);
 }
 .ui-notebook-group-count {
   font-variant-numeric: tabular-nums;
@@ -824,6 +1959,11 @@
 }
 .ui-note[data-archived] {
   background-color: var(--surface-subtle);
+}
+/* Saved or changed during this reply: a blue bar on its left edge and a New chip. */
+.ui-note[data-new] {
+  border-color: var(--status-info-border);
+  box-shadow: inset 3px 0 0 var(--status-info-solid);
 }
 .ui-note[data-archived] .ui-note-title,
 .ui-note[data-archived] .ui-note-content {
@@ -856,6 +1996,33 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.ui-note-content[data-clamped] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+.ui-note-more {
+  margin: 2px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--text-link);
+  cursor: pointer;
+}
+.ui-note-more:hover {
+  text-decoration: underline;
+}
+.ui-note-more:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
 .ui-note-meta {
   margin: 6px 0 0;
   font-size: 11px;
@@ -878,13 +2045,328 @@
   color: var(--text-tertiary);
 }
 
+/* ---- Assistant usage page (Admin): figures right-aligned, tabular ---- */
+.ui-usage-table .ui-usage-num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ui-usage-table .ui-usage-num[data-alert] {
+  font-weight: 600;
+  color: var(--status-danger-text);
+}
+.ui-usage-sub {
+  color: var(--text-tertiary);
+}
+.ui-usage-table .ui-usage-person {
+  white-space: nowrap;
+}
+.ui-usage-model {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ui-usage-tools {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ui-usage-failed {
+  color: var(--status-danger-text);
+}
+.ui-usage-result {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+.ui-usage-error {
+  display: -webkit-box;
+  max-width: 280px;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--status-danger-text);
+  overflow-wrap: anywhere;
+}
+
+/* ---- Files: in the message box, under the person's messages, and in the work panel ---- */
+.ui-chat {
+  position: relative;
+}
+.ui-file-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ui-turn[data-role='user'] .ui-file-chips {
+  justify-content: flex-end;
+  max-width: min(80%, 620px);
+}
+.ui-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 260px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 5px 6px 5px 8px;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  background-color: var(--surface-raised);
+  font: inherit;
+  text-align: left;
+  color: var(--text-primary);
+}
+.ui-file-chips[data-sent] .ui-file-chip {
+  padding-right: 10px;
+}
+button.ui-file-chip {
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+button.ui-file-chip:hover {
+  border-color: var(--border-strong);
+  background-color: var(--surface-subtle);
+}
+.ui-file-chip[data-status='error'] {
+  max-width: 100%;
+  border-color: var(--status-danger-border);
+  background-color: var(--status-danger-bg);
+}
+.ui-file-chip-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background-color: var(--surface-subtle);
+  color: var(--text-secondary);
+}
+.ui-file-chip[data-status='error'] .ui-file-chip-icon {
+  background-color: transparent;
+  color: var(--status-danger-solid);
+}
+.ui-file-chip-text {
+  display: grid;
+  min-width: 0;
+}
+.ui-file-chip-name {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-file-chip-meta {
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-file-chip[data-status='error'] .ui-file-chip-meta {
+  color: var(--status-danger-text);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ui-file-chip-remove {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+.ui-file-chip-remove:hover {
+  background-color: var(--surface-field);
+  color: var(--text-primary);
+}
+.ui-file-chip-remove:focus-visible,
+button.ui-file-chip:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+.ui-composer-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--status-warning-text);
+}
+.ui-composer-note > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ui-reply-files {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+}
+.ui-reply-files .ui-file-chips {
+  justify-content: flex-end;
+}
+.ui-reply-files-label {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+
+/* Dropping files on the chat */
+.ui-chat-drop {
+  position: absolute;
+  inset: 8px;
+  z-index: 5;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  border: 2px dashed var(--action-primary);
+  border-radius: 12px;
+  background-color: color-mix(in srgb, var(--action-primary) 8%, var(--surface-raised));
+  color: var(--text-primary);
+  text-align: center;
+  pointer-events: none;
+}
+.ui-chat-drop-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+.ui-chat-drop-text {
+  margin: 0;
+  max-width: 360px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text-secondary);
+}
+
+/* The Files tab */
+.ui-wp-files {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ui-wp-files-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ui-wp-files-count {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-wp-files-count strong {
+  color: var(--text-primary);
+}
+.ui-files-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.ui-file-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 8px 10px 12px;
+  background-color: var(--surface-raised);
+}
+.ui-file-row + .ui-file-row {
+  border-top: 1px solid var(--border-default);
+}
+.ui-file-row-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background-color: var(--surface-subtle);
+  color: var(--text-secondary);
+}
+.ui-file-row-text {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.ui-file-row-name {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+.ui-file-row-meta,
+.ui-file-row-folder {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-file-row-folder {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-file-row-side {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.ui-file-row-side .ui-status-chip {
+  margin-right: 4px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ui-thinking-dots span,
-  .ui-turn-text[data-streaming] .ui-md > :last-child::after {
+  .ui-turn-text[data-streaming] .ui-md > :last-child::after,
+  .ui-write-caret,
+  .ui-slash,
+  .ui-composer-quote {
     animation: none;
   }
+  .ui-change-more svg,
   .ui-activity-chevron,
-  .ui-chat-menu {
+  .ui-chat-menu,
+  .ui-composer-box,
+  .ui-composer-send,
+  .ui-qstep,
+  .ui-question-key {
     transition: none;
   }
 }

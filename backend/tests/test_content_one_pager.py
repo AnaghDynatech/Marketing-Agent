@@ -43,8 +43,9 @@ TOPIC = dict(
 CAPTION = (
     "Fake login pages now get caught before your customers see them.\n\n"
     "Power Pages adds a built-in security agent that scans public sites around the clock and acts the moment it "
-    "finds a phishing page.\n\n"
-    "Admins get clear alerts and can restore a site flagged by mistake.\n\n"
+    "finds a phishing page. Visitors are protected before they ever type a password into a fake form.\n\n"
+    "Admins get clear alerts that name the page and the reason, and they can restore a site flagged by mistake in "
+    "one step.\n\n"
     "At DynaTech Systems, we help teams secure their Power Pages sites. Connect with us to get started."
 )
 GRAPHIC = {
@@ -132,6 +133,16 @@ def test_the_api_offers_only_one_pagers():
         GenerateContentRequest(topic_ids=[1], layout="carousel")
 
 
+def test_posts_have_one_version_unless_more_are_asked_for(monkeypatch):
+    from app.routers.content import get_content_config
+    from content_agent.config import load_config
+
+    monkeypatch.delenv("CONTENT_VERSIONS_PER_POST", raising=False)
+    assert load_config().versions_per_post == 1 and get_content_config()["default_versions_per_post"] == 1
+    monkeypatch.setenv("CONTENT_VERSIONS_PER_POST", "9")
+    assert get_content_config()["default_versions_per_post"] == 5  # kept within what Generate allows
+
+
 # ---- the prompt's examples obey the code's own checks ---------------------------------------------------------------
 def _example_graphics(text: str) -> list[dict]:
     graphics: list[dict] = []
@@ -181,7 +192,9 @@ def test_marketings_one_pager_captions_pass_the_caption_checks():
     assert len(captions) == 4
     assert captions[0].startswith("The most expensive repair is the one you didn't see coming.")
     for caption in captions:
-        assert check_caption_house(caption, "one_pager") == []
+        # Their captions are shorter than the 80 words asked since 23 Dec 2026 (the prompt says they show the shape
+        # and style only); everything else passes.
+        assert [p for p in check_caption_house(caption, "one_pager") if "it needs at least 80" not in p] == []
         assert validation.check_single_caption(caption) == []
 
 
@@ -338,9 +351,17 @@ def test_a_long_caption_or_a_long_sentence_is_sent_back():
                                    "it, so nobody has to dig through logs to see what happened and what to do next") \
         + "\n\nThere is much more, and we could keep going about every other detail the source names here."
     problems = check_caption_house(long_caption, "one_pager")
-    assert any("characters; aim for 200 to 450" in p for p in problems)
+    assert any("words; keep it to 130 at most (aim for 85 to 110)" in p for p in problems)
     assert any("a caption sentence has" in p and "about 22 words" in p for p in problems)
     assert check_caption_house(CAPTION, "one_pager") == []
+
+
+def test_a_caption_under_80_words_is_sent_back():
+    """At least 80 words (the user, 23 Dec 2026), the hook and the close included."""
+    short = "\n\n".join(CAPTION.split("\n\n")[:1] + CAPTION.split("\n\n")[2:])
+    assert lc._wc(short) < 80 <= lc._wc(CAPTION)
+    problems = check_caption_house(short, "one_pager")
+    assert any(f"caption is {lc._wc(short)} words; it needs at least 80 (aim for 85 to 110)" in p for p in problems)
 
 
 def test_the_title_or_subtitle_names_the_product_as_the_sources_do():

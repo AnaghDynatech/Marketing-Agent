@@ -348,3 +348,184 @@ def test_runs_cut_off_by_a_restart_are_marked(agent_db):
     assert loop.fail_interrupted_runs() == 1
     with agent_db() as s:
         assert sorted(r.status for r in s.query(AgentRun)) == ["done", "error"]
+
+
+# ---------------------------------------------------------------------------
+# actions that wait for the person's go-ahead (the "Go ahead?" card)
+
+
+@pytest.fixture
+def gated(monkeypatch):
+    """A test action that asks first ('make_thing'), and a plain tool that presses Stop while it runs."""
+    from agent.llm.types import ToolSpec
+    from agent.outcome import ToolOutcome
+
+    ran: list[dict] = []
+
+    def make(ctx, a):
+        ran.append(a)
+        return ToolOutcome.text(f"Made {a['what']}.", summary="Made it", cards=[{"kind": "post", "post_id": 5}])
+
+    def preview(ctx, a):
+        if a["what"] == "nothing":
+            return ToolOutcome.error("There is nothing to make.")
+        return registry.ConfirmPreview(title=f"Make {a['what']}?", lines=["One line"], warnings=["Careful"])
+
+    def presses_stop(ctx, a):
+        run_manager.cancel(ctx.conversation_id)
+        return ToolOutcome.text("Looked.")
+
+    registry._load()
+    monkeypatch.setitem(registry.TOOLS, "make_thing", registry.Tool(
+        ToolSpec("make_thing", "Make a thing.", registry.obj({"what": {"type": "string"}}, ["what"])),
+        make, lambda a: f"Making {a.get('what') or 'it'}", preview,
+    ))
+    monkeypatch.setitem(registry.TOOLS, "look_and_stop", registry.Tool(
+        ToolSpec("look_and_stop", "Look.", registry.obj({}, [])), presses_stop,
+    ))
+    return ran
+
+
+def test_an_action_waits_for_go_ahead_and_runs_in_the_next_reply(agent_db, gated):
+    add_topic(agent_db)
+    model = use_model(
+        tool_response(("list_topics", {}), ("make_thing", {"what": "a post"})), text_response("Made it for you."),
+    )
+    chat = new_chat(agent_db)
+
+    events = turn(chat, text="Make a post")
+    assert of_type(events, "run_completed")[0]["status"] == "waiting_user"
+    assert [e["name"] for e in of_type(events, "tool_result")] == ["list_topics"]  # the other tool ran
+    asked = of_type(events, "confirm")[0]
+    card = asked["confirm"]
+    assert (card["title"], card["lines"], card["warnings"], card["decision"]) == ("Make a post?", ["One line"], ["Careful"], None)
+    assert (card["name"], card["input"], card["label"]) == ("make_thing", {"what": "a post"}, "Making a post")
+    pending = messages(agent_db, chat)[-1]
+    assert (pending.role, pending.status, pending.id) == ("tool", "pending", asked["message_id"])
+    assert [b.get("pending", False) for b in pending.content] == [False, True]
+    assert pending.content[1]["content"][0]["text"] == loop.WAITING_FOR_GO_AHEAD
+    assert gated == []
+
+    events = turn(chat, approved=True)
+    assert gated == [{"what": "a post"}]
+    kinds = [e["type"] for e in events]
+    action_key = f"r{events[0]['run_id']}a"
+    assert kinds[:7] == ["run_started", "message_started", "tool_started", "tool_call", "card", "tool_result", "message_started"]
+    assert all(e["key"] == action_key for e in events[1:6])
+    assert of_type(events, "card")[0]["card"] == {"kind": "post", "post_id": 5}
+    assert of_type(events, "run_completed")[0]["status"] == "done"
+    sent = model.calls[1]["messages"][-1]
+    assert [b["content"][0]["text"] for b in sent.content if b["type"] == "tool_result"][1] == "Made a post."
+    rows = messages(agent_db, chat)
+    assert [m.role for m in rows] == ["user", "assistant", "tool", "assistant"]
+    done = rows[2]
+    assert done.status == "complete" and all("pending" not in b for b in done.content)
+    assert done.meta["confirm"]["decision"] == "approved" and done.meta["confirm"]["ran"] is True
+    assert done.meta["cards"] == [{"kind": "post", "post_id": 5}]
+    assert sorted(a["name"] for a in done.meta["tools"].values()) == ["list_topics", "make_thing"]
+
+
+def test_not_now_tells_the_model_and_runs_nothing(agent_db, gated):
+    model = use_model(tool_response(("make_thing", {"what": "a post"})), text_response("Fine."))
+    chat = new_chat(agent_db)
+    turn(chat, text="Make a post")
+    events = turn(chat, approved=False, note="Not this week")
+    assert gated == [] and of_type(events, "tool_call") == []
+    told = model.calls[1]["messages"][-1].content[0]
+    assert told["content"][0]["text"] == (
+        "The person did not go ahead with this action, so it was not done. They wrote instead: Not this week"
+    )
+    row = [m for m in messages(agent_db, chat) if m.role == "tool"][0]
+    assert row.meta["confirm"]["decision"] == "declined" and row.meta["confirm"]["note"] == "Not this week"
+
+
+def test_typing_while_an_action_waits_means_not_that(agent_db, gated):
+    model = use_model(tool_response(("make_thing", {"what": "a post"})), text_response("A video then."))
+    chat = new_chat(agent_db)
+    turn(chat, text="Make a post")
+    turn(chat, text="make a video instead")
+    assert gated == []
+    rows = messages(agent_db, chat)
+    assert [m.role for m in rows] == ["user", "assistant", "tool", "assistant"]  # no extra user message
+    assert model.calls[1]["messages"][-1].content[0]["content"][0]["text"].endswith("They wrote instead: make a video instead")
+
+
+def test_go_ahead_and_answers_need_the_right_thing_waiting(agent_db, gated):
+    use_model(text_response("Hello"), tool_response(("make_thing", {"what": "a post"})))
+    chat = new_chat(agent_db)
+    turn(chat, text="Hi")
+    with pytest.raises(TurnError) as e:
+        begin_turn(chat, ADA, approved=True)
+    assert e.value.status_code == 409 and "nothing waiting for your go-ahead" in e.value.message
+    turn(chat, text="Make a post")
+    with pytest.raises(TurnError) as e:
+        begin_turn(chat, ADA, answers={"q": "a"})
+    assert e.value.status_code == 409
+
+
+def test_one_action_at_a_time(agent_db, gated):
+    model = use_model(
+        tool_response(("make_thing", {"what": "a post"}), ("make_thing", {"what": "another"})), text_response("Done."),
+    )
+    chat = new_chat(agent_db)
+    events = turn(chat, text="Make two")
+    assert [e["confirm"]["title"] for e in of_type(events, "confirm")] == ["Make a post?"]
+    second = of_type(events, "tool_result")[0]
+    assert second["ok"] is False and second["summary"] == loop.ONE_ACTION[:160]
+    turn(chat, approved=True)
+    assert gated == [{"what": "a post"}]
+    calls = [b for b in model.calls[1]["messages"][-2].content if b["type"] == "tool_use"]
+    results = {b["tool_use_id"]: b for b in model.calls[1]["messages"][-1].content if b["type"] == "tool_result"}
+    assert [results[c["id"]]["is_error"] for c in calls] == [False, True]  # matched by id, not by order
+    assert results[calls[0]["id"]]["content"][0]["text"] == "Made a post."
+
+
+def test_questions_come_before_actions(agent_db, gated):
+    use_model(tool_response(("ask_user", QUESTION), ("make_thing", {"what": "a post"})))
+    chat = new_chat(agent_db)
+    events = turn(chat, text="Make a post")
+    assert of_type(events, "confirm") == [] and len(of_type(events, "questions")) == 1
+    refused = of_type(events, "tool_result")[0]
+    assert refused["name"] == "make_thing" and refused["summary"] == loop.QUESTIONS_FIRST[:160]
+    pending = messages(agent_db, chat)[-1]
+    assert "confirm" not in pending.meta and pending.meta["questions"]
+
+
+def test_an_action_that_cannot_be_done_returns_at_once(agent_db, gated):
+    model = use_model(tool_response(("make_thing", {"what": "nothing"})), text_response("There's nothing to make."))
+    events = turn(new_chat(agent_db), text="Make nothing")
+    assert of_type(events, "confirm") == [] and of_type(events, "run_completed")[0]["status"] == "done"
+    sent = model.calls[1]["messages"][-1].content[0]
+    assert sent["is_error"] is True and sent["content"][0]["text"] == "There is nothing to make."
+    assert gated == []
+
+
+def test_stop_between_tools_skips_the_rest(agent_db, gated):
+    add_topic(agent_db)
+    use_model(tool_response(("look_and_stop", {}), ("list_topics", {}), ("make_thing", {"what": "a post"})))
+    chat = new_chat(agent_db)
+    events = turn(chat, text="Look, list and make")
+    assert of_type(events, "run_completed")[0]["status"] == "stopped"
+    assert of_type(events, "confirm") == [] and gated == []
+    saved = messages(agent_db, chat)[-1]
+    texts = [b["content"][0]["text"] for b in saved.content]
+    assert texts == ["Looked.", loop.STOPPED_TOOL, loop.STOPPED_TOOL]
+    assert saved.status == "complete"
+
+
+def test_an_allowed_action_that_never_ran_is_not_run_later_without_asking(agent_db, gated):
+    from agent.turns import NOT_RUN_INTERRUPTED, decide_pending_action
+
+    model = use_model(tool_response(("make_thing", {"what": "a post"})), text_response("Shall I try again?"))
+    chat = new_chat(agent_db)
+    turn(chat, text="Make a post")
+    with agent_db() as s:  # Go ahead was recorded, then the app restarted before the run could do it
+        pending = s.get(AgentConversation, chat).current_leaf_id
+        decide_pending_action(s.get(AgentMessage, pending), True, None)
+    turn(chat, text="Did it work?")
+    assert gated == []
+    rows = messages(agent_db, chat)
+    assert [m.role for m in rows] == ["user", "assistant", "tool", "user", "assistant"]
+    assert rows[2].status == "complete" and rows[2].meta["confirm"]["interrupted"] is True
+    history = model.calls[1]["messages"]
+    assert any(NOT_RUN_INTERRUPTED in text_of(m) for m in history)

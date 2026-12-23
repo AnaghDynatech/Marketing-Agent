@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from agent.llm.types import ToolSpec
@@ -28,14 +28,28 @@ class ToolContext:
     user_role: str
     run: RunHandle | None = None
     run_id: int | None = None
+    user_email: str = ""
+    # Set while one tool call runs (agent/loop.py): the call's id and its step, for events about it (a live draft).
+    tool_use_id: str | None = None
+    step_key: str | None = None
 
     def emit(self, type_: str, **data: Any) -> None:
         if self.run is not None:
             self.run.emit(type_, **data)
 
 
+@dataclass
+class ConfirmPreview:
+    """What the "Go ahead?" card says before a gated tool runs: a question, plain lines, and things to know."""
+
+    title: str
+    lines: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
 Impl = Callable[[ToolContext, dict[str, Any]], ToolOutcome]
 Label = Callable[[dict[str, Any]], str]
+Preview = Callable[[ToolContext, dict[str, Any]], "ConfirmPreview | ToolOutcome"]
 
 
 @dataclass(frozen=True)
@@ -43,19 +57,45 @@ class Tool:
     spec: ToolSpec
     impl: Impl | None  # None: handled by the loop itself (ask_user)
     label: Label | None = None
+    # Set for tools the person must allow first (making a post, submitting it): what the card says. The loop holds
+    # the call until they press Go ahead (agent/loop.py).
+    confirm: Preview | None = None
 
 
 TOOLS: dict[str, Tool] = {}
 
 
-def register(name: str, description: str, parameters: dict[str, Any], label: Label | None = None):
-    """Decorator: register the function as the tool `name`."""
+def register(
+    name: str, description: str, parameters: dict[str, Any], label: Label | None = None, confirm: Preview | None = None
+):
+    """Decorator: register the function as the tool `name` (`confirm`: ask the person before it runs)."""
 
     def wrap(fn: Impl | None) -> Impl | None:
-        TOOLS[name] = Tool(ToolSpec(name, description, parameters), fn, label)
+        TOOLS[name] = Tool(ToolSpec(name, description, parameters), fn, label, confirm)
         return fn
 
     return wrap
+
+
+def needs_confirmation(name: str) -> bool:
+    _load()
+    tool = TOOLS.get(name)
+    return tool is not None and tool.confirm is not None
+
+
+def confirm_preview(ctx: ToolContext, tool_use: dict[str, Any]) -> ConfirmPreview | ToolOutcome:
+    """The card for a gated call, or an error the model reads at once (bad input, unknown post, nothing to do)."""
+    name = tool_use.get("name", "")
+    args = tool_use.get("input") or {}
+    problem = validate_tool_input(name, args)
+    if problem:
+        return ToolOutcome.error(problem)
+    tool = TOOLS[name]
+    try:
+        return tool.confirm(ctx, args)  # type: ignore[misc]
+    except Exception as e:  # a bug here must not end the run either
+        log.exception("Assistant tool %s preview failed", name)
+        return ToolOutcome.error(f"{name} failed: {type(e).__name__}: {e}")
 
 
 def obj(props: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -73,7 +113,7 @@ def tool_specs() -> list[ToolSpec]:
 
 def _load() -> None:
     # Importing the tool modules registers their tools.
-    from agent.tools import ask, notes, read  # noqa: F401
+    from agent.tools import ask, files, notes, posts, read  # noqa: F401
 
 
 # ---------------------------------------------------------------------------

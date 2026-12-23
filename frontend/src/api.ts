@@ -445,6 +445,8 @@ export interface ContentConfig {
   max_caption_chars: number;
   min_versions_per_post: number;
   max_versions_per_post: number;
+  /** How many versions Generate writes when nobody says (1 unless the server is set otherwise). */
+  default_versions_per_post?: number;
   layouts: string[]; // the layouts offered today (one-pagers only, Dec 2026)
   default_layout?: string;
   layout_labels: Record<string, string>;
@@ -1073,6 +1075,11 @@ export function submitOwnTopic(
   );
 }
 
+/** One topic, shaped like the items of listTopics (the Assistant's work panel shows the topic a chat is on). */
+export function getTopic(token: string, topicId: number): Promise<TopicListItem> {
+  return request<TopicListItem>(`/topics/${topicId}`, {}, token);
+}
+
 export function listTopics(filters: TopicListFilters): Promise<TopicListResponse> {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) {
@@ -1351,7 +1358,7 @@ export interface ActivityPage {
   items: ActivityItem[];
 }
 
-export type ActivityKind = "all" | "sign_ins" | "posting" | "notes";
+export type ActivityKind = "all" | "sign_ins" | "posting" | "notes" | "assistant";
 
 export function listActivity(
   token: string,
@@ -1765,7 +1772,7 @@ export type AssistantBlock =
       tool_use_id: string;
       content: { type: "text"; text: string }[];
       is_error?: boolean;
-      /** The Assistant's questions, waiting for answers. */
+      /** Waiting: for the person's answers, or for their go-ahead on an action. */
       pending?: boolean;
     };
 
@@ -1785,12 +1792,61 @@ export interface AssistantToolActivity {
   ok: boolean;
 }
 
+/** An action the Assistant wants to take that waits for the person's Go ahead (making a post, submitting it). */
+export interface AssistantConfirm {
+  tool_use_id: string;
+  name: string;
+  input: Record<string, unknown>;
+  /** The activity row's words for the action ("Making a post from topic 258"). */
+  label: string;
+  title: string;
+  lines: string[];
+  warnings: string[];
+  decision: "approved" | "declined" | null;
+  /** What the person typed instead of pressing a button, or with Not now. */
+  note?: string;
+  /** Go ahead was pressed and the action has run (its result is in the message). */
+  ran?: boolean;
+  /** Go ahead was pressed but the reply stopped before the action could run. */
+  interrupted?: boolean;
+}
+
+/** A post the Assistant made or changed, shown as a card in the chat with a link to the Content page. */
+export interface AssistantPostCard {
+  kind: "post";
+  /** made: a new post · changed: a new version from an edit · edited: a change made in the version itself ·
+   * hashtags: a version's hashtags · submitted: sent for review */
+  action: "made" | "changed" | "edited" | "hashtags" | "submitted";
+  post_id: number;
+  title: string;
+  status: string;
+  /** The version made or changed; null when a whole post was made. */
+  version_number: number | null;
+  versions: number;
+  /** An edit's before and after (edited and changed cards; none on cards saved before 23 Dec 2026). */
+  change?: AssistantPostChange;
+}
+
+/** One piece of an edit's before and after: a run of unchanged paragraphs (counted only), or a paragraph taken out or
+ * put in. */
+export type AssistantChangePart = { kind: "same"; count: number } | { kind: "removed" | "added"; text: string };
+
+/** What an edit changed in a version's caption (backend/agent/tools/posts.py caption_change). */
+export interface AssistantPostChange {
+  /** The paragraph the change was asked for (1 = the first line), or null for a change to the whole caption. */
+  paragraph: number | null;
+  /** The caption in order, paragraph by paragraph. */
+  parts: AssistantChangePart[];
+  /** Only when the hashtags changed. */
+  hashtags?: { before: string[]; after: string[] };
+}
+
 export interface AssistantMessage {
   id: number;
   parent_id: number | null;
   role: "user" | "assistant" | "tool";
   content: AssistantBlock[];
-  /** pending: a tool message with questions waiting for answers; stopped: a reply cut off by Stop. */
+  /** pending: a tool message waiting for answers or a go-ahead; stopped: a reply cut off by Stop. */
   status: "complete" | "pending" | "stopped";
   meta: {
     run_id?: number;
@@ -1800,7 +1856,40 @@ export interface AssistantMessage {
     tool_use_id?: string;
     answers?: Record<string, string>;
     answer_note?: string;
+    confirm?: AssistantConfirm;
+    cards?: AssistantPostCard[];
+    /** The files sent with this message (or with the reply to a question or a "Go ahead?" card). */
+    files?: AssistantFileRef[];
   };
+  created_at: string | null;
+}
+
+/** A file as a message lists it (backend/agent/files.py file_ref). */
+export interface AssistantFileRef {
+  id: number;
+  name: string;
+  /** The folder it came from, when a folder was added ("Q4/specs"); shown only. */
+  folder: string | null;
+  kind: "document" | "image";
+  ext: string;
+  /** "PDF", "Word document", "PNG image"… */
+  type_name: string;
+  size_bytes: number;
+  /** How many parts of about 6,000 characters the Assistant reads it in. */
+  parts: number;
+}
+
+/** A file someone added to their chat, as reference material for the Assistant (backend/agent/files.py file_dict). */
+export interface AssistantFile extends AssistantFileRef {
+  conversation_id: number;
+  /** The message it was sent with; null while it waits in the message box. */
+  message_id: number | null;
+  status: "ready";
+  error: string | null;
+  /** Characters of text read from it (an image: its description). */
+  chars: number;
+  /** Only its first 200,000 characters were read. */
+  cut: boolean;
   created_at: string | null;
 }
 
@@ -1810,7 +1899,7 @@ export interface AssistantChatDetail extends AssistantChat {
 
 export interface AssistantTurnStart {
   run_id: number;
-  /** The new message, or the question message the answers completed. */
+  /** The new message, or the waiting message the answers or the go-ahead completed. */
   message: AssistantMessage;
 }
 
@@ -1864,12 +1953,72 @@ export function deleteAssistantChat(token: string, chatId: number): Promise<void
   return request<void>(`/assistant/conversations/${chatId}`, { method: "DELETE" }, token);
 }
 
-export function sendAssistantMessage(token: string, chatId: number, text: string): Promise<AssistantTurnStart> {
+/** Sends a message with the chat's files in fileIds (added with uploadAssistantFile and not sent yet); a message can
+ * be files alone. */
+export function sendAssistantMessage(
+  token: string,
+  chatId: number,
+  text: string,
+  fileIds: number[] = [],
+): Promise<AssistantTurnStart> {
   return request<AssistantTurnStart>(
     `/assistant/conversations/${chatId}/messages`,
-    { method: "POST", body: JSON.stringify({ text }) },
+    { method: "POST", body: JSON.stringify({ text, file_ids: fileIds }) },
     token,
   );
+}
+
+/** Adds a file to the chat (sent with the next message). The server checks it and reads its text, or describes an
+ * image (a few seconds); a file it can't use is refused with the reason (400). `folder`: the folder it came from. */
+export function uploadAssistantFile(
+  token: string,
+  chatId: number,
+  file: File,
+  folder: string | null,
+  signal?: AbortSignal,
+): Promise<AssistantFile> {
+  const form = new FormData();
+  form.append("file", file);
+  if (folder) form.append("folder", folder);
+  return request<AssistantFile>(
+    `/assistant/conversations/${chatId}/files`,
+    { method: "POST", body: form, signal },
+    token,
+  );
+}
+
+/** The chat's files, the oldest first: sent ones and ones waiting for the next message. */
+export function listAssistantFiles(token: string, chatId: number): Promise<AssistantFile[]> {
+  return request<AssistantFile[]>(`/assistant/conversations/${chatId}/files`, {}, token);
+}
+
+/** Removes a file from its chat (and from the server). Posts made with it keep what they took from it. */
+export function deleteAssistantFile(token: string, fileId: number): Promise<void> {
+  return request<void>(`/assistant/files/${fileId}`, { method: "DELETE" }, token);
+}
+
+/** The file as it was added (the chat's owner only). */
+export async function downloadAssistantFile(token: string, fileId: number): Promise<Blob> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE_URL}/assistant/files/${fileId}/download`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {
+    throw new ApiError(0, NETWORK_ERROR_MESSAGE);
+  }
+  if (!res.ok) {
+    let detail: unknown = undefined;
+    try {
+      detail = (await res.json())?.detail;
+    } catch {
+      // not JSON
+    }
+    const message = detailToMessage(detail) ?? (res.statusText || `Request failed (${res.status}).`);
+    if (res.status === 401) unauthorizedHandler?.();
+    throw new ApiError(res.status, res.status === 401 ? SESSION_EXPIRED_MESSAGE : message);
+  }
+  return res.blob();
 }
 
 export function answerAssistantQuestions(
@@ -1881,6 +2030,20 @@ export function answerAssistantQuestions(
   return request<AssistantTurnStart>(
     `/assistant/conversations/${chatId}/answer`,
     { method: "POST", body: JSON.stringify({ answers, note: note || null }) },
+    token,
+  );
+}
+
+/** Go ahead (approved) or Not now on the action waiting in the chat; Go ahead runs it in the reply this starts. */
+export function confirmAssistantAction(
+  token: string,
+  chatId: number,
+  approved: boolean,
+  note?: string,
+): Promise<AssistantTurnStart> {
+  return request<AssistantTurnStart>(
+    `/assistant/conversations/${chatId}/confirm`,
+    { method: "POST", body: JSON.stringify({ approved, note: note || null }) },
     token,
   );
 }
@@ -1911,4 +2074,87 @@ export function updateAssistantNote(
   changes: Partial<{ kind: AssistantNoteKind; title: string; content: string; status: AssistantNoteStatus }>,
 ): Promise<AssistantNote> {
   return request<AssistantNote>(`/assistant/notes/${noteId}`, { method: "PATCH", body: JSON.stringify(changes) }, token);
+}
+
+// ---------------------------------------------------------------------------
+// The Assistant's usage, for Admin (backend/agent/usage_report.py): numbers only, never what a chat says
+// ---------------------------------------------------------------------------
+
+export interface AssistantUsageCounts {
+  chats: number;
+  replies: number;
+  /** The Assistant's own model calls (its steps, chat titles, summaries). */
+  model_calls: number;
+  /** The content pipeline's model calls while the Assistant made or edited posts. */
+  pipeline_calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  posts_made: number;
+  edits: number;
+  submits: number;
+  errors: number;
+}
+
+export interface AssistantUsagePerson extends AssistantUsageCounts {
+  user_id: number;
+  name: string;
+  role: string;
+  last_used: string | null;
+}
+
+export interface AssistantUsageModel {
+  model: string;
+  /** "assistant" (the chat itself), "posts" (the content pipeline inside an action) and/or "files" (describing the
+   * images people add to their chats). */
+  use: ("assistant" | "posts" | "files")[];
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+}
+
+export interface AssistantUsage {
+  days: number;
+  since: string;
+  totals: AssistantUsageCounts & { people: number };
+  people: AssistantUsagePerson[];
+  models: AssistantUsageModel[];
+}
+
+export interface AssistantRunRow {
+  id: number;
+  user_id: number;
+  name: string;
+  started_at: string | null;
+  seconds: number | null;
+  status: "running" | "done" | "waiting_user" | "stopped" | "error";
+  steps: number;
+  pipeline_calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  /** What it did, in plain words ("Looked up topics"), with how many times and how many failed. */
+  tools: { name: string; count: number; failed: number }[];
+  error: string | null;
+}
+
+export interface AssistantRunsPage {
+  total: number;
+  page: number;
+  page_size: number;
+  items: AssistantRunRow[];
+}
+
+export function getAssistantUsage(token: string, days: number): Promise<AssistantUsage> {
+  return request<AssistantUsage>(`/admin/assistant/usage?days=${days}`, {}, token);
+}
+
+export function getAssistantRuns(
+  token: string,
+  { days, userId, page }: { days: number; userId: number | null; page: number },
+): Promise<AssistantRunsPage> {
+  const params = new URLSearchParams({ days: String(days), page: String(page) });
+  if (userId !== null) params.set("user_id", String(userId));
+  return request<AssistantRunsPage>(`/admin/assistant/runs?${params}`, {}, token);
 }

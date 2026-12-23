@@ -1,5 +1,7 @@
 """Unit tests for content_agent.validation's pure structural-validation and
 evidence-check (grounding) functions - no network, no DB, no mocking needed."""
+import pytest
+
 from content_agent import validation
 
 
@@ -230,3 +232,45 @@ def test_check_versions_allows_a_single_version():
     kept, problems = validation.check_versions(_GOOD_VERSIONS[:1], 1, _SOURCE_TEXT, is_first_attempt=True)
     assert problems == []
     assert len(kept) == 1
+
+
+# ---- paragraphs, as people count them (the Assistant's "change only paragraph 3", 23 Dec 2026) ----------------------
+CAP = "Hook line.\n\nFirst body. Second sentence.\n \nSecond body.\n\n\nClose?"
+
+
+def test_paragraphs_are_the_blocks_between_blank_lines_counted_from_the_first_line():
+    assert validation.paragraphs(CAP) == ["Hook line.", "First body. Second sentence.", "Second body.", "Close?"]
+    assert validation.paragraphs("") == [] and validation.paragraphs(None) == []
+    assert validation.numbered_paragraphs(CAP) == (
+        "[1] Hook line.\n[2] First body. Second sentence.\n[3] Second body.\n[4] Close?"
+    )
+    assert validation.numbered_caption(CAP, 30) == (
+        "Caption, by paragraph ([1] is the first line; every block counts):\n[1] Hook line.\n[2] First body…"
+    )
+
+
+@pytest.mark.parametrize("number, reply, after", [
+    (3, "Simpler body.", ["Hook line.", "First body. Second sentence.", "Simpler body.", "Close?"]),
+    (3, "Part one.\n\nPart two.", ["Hook line.", "First body. Second sentence.", "Part one.", "Part two.", "Close?"]),
+    (1, "A new hook.", ["A new hook.", "First body. Second sentence.", "Second body.", "Close?"]),
+    # the whole caption came back with paragraph 3 changed (and the hook touched too: that is dropped)
+    (3, "Hook CHANGED.\n\nFirst body. Second sentence.\n\nSimpler body.\n\nClose?",
+     ["Hook line.", "First body. Second sentence.", "Simpler body.", "Close?"]),
+    # some context around the new text
+    (3, "First body. Second sentence.\n\nSimpler body.", ["Hook line.", "First body. Second sentence.", "Simpler body.",
+                                                          "Close?"]),
+    (3, "Simpler body.\n\nClose?", ["Hook line.", "First body. Second sentence.", "Simpler body.", "Close?"]),
+])
+def test_one_paragraph_is_replaced_and_the_others_stay_word_for_word(number, reply, after):
+    assert validation.paragraphs(validation.replace_paragraph(CAP, number, reply)) == after
+
+
+@pytest.mark.parametrize("number, reply", [
+    (5, "Out of range."),
+    (0, "Out of range."),
+    (3, ""),
+    (3, "One.\n\nTwo.\n\nThree."),  # more than one paragraph may become
+    (3, "Hook CHANGED.\n\nFirst body. Second sentence.\n\nSimpler.\n\nMore.\n\nClose?"),  # can't tell which is new
+])
+def test_a_reply_that_does_not_fit_one_paragraph_is_refused(number, reply):
+    assert validation.replace_paragraph(CAP, number, reply) is None

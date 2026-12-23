@@ -26,6 +26,7 @@ const KIND_PHRASE: Record<api.ActivityKind, string | null> = {
   sign_ins: "sign-ins",
   posting: "posting",
   notes: "notebook changes",
+  assistant: "done by the Assistant",
 };
 const WHEN_PHRASE: Record<Exclude<DayRangeChoice, "custom">, string | null> = {
   any: null,
@@ -283,6 +284,7 @@ export default function ActivityLog() {
             { value: "sign_ins", label: "Sign-ins" },
             { value: "posting", label: "Posting" },
             { value: "notes", label: "Notebook" },
+            { value: "assistant", label: "Assistant" },
           ]}
         />
       </div>
@@ -344,7 +346,7 @@ export default function ActivityLog() {
         icon={IconHistory}
         eyebrow="Admin"
         title="Activity log"
-        description="Who signed in, who posted, scheduled, removed or deleted what and when, and changes to the Assistant's notebook. A failed sign-in shows the email typed and where it came from, never the password."
+        description="Who signed in, who posted, scheduled, removed or deleted what and when, changes to the Assistant's notebook, and what the Assistant did for people. A failed sign-in shows the email typed and where it came from, never the password."
         refresh={{ label: "Refresh the activity log", onClick: refresh, loading: loading && !showSkeleton }}
       />
       <PageBody>

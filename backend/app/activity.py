@@ -10,12 +10,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 
+from sqlalchemy import and_, or_
+
 from app.db.models import AuditLog, Post, SavedVideo, User
 from app.db.models import Topic as TopicRow
 from app.db.models import Video as VideoRow
 from app.workflow import IST
+from content_agent.citations import FILES_RECORD_ACTION as POST_FILES
+from content_agent.citations import RECORD_ACTION as VERSION_CITATIONS
+from research_agent.cache import TOPIC_SOURCES_ACTION
 
 PAGE_SIZE = 50
+
+# Rows that keep data rather than record something someone did: where each line of a version comes from, the
+# sources a topic is built from, and the files from an Assistant chat a post is made from. They are written alongside
+# "Wrote a post", "Edited a post with AI" or a research run, which the log shows, so the log leaves them out.
+DATA_ACTIONS = (VERSION_CITATIONS, TOPIC_SOURCES_ACTION, POST_FILES)
 
 SIGN_IN_ACTIONS = ("sign_in", "microsoft_sign_in", "sign_in_failed")
 POSTING_ACTIONS = (
@@ -26,7 +36,9 @@ POSTING_ACTIONS = (
 )
 # Changes to the Assistant's notebook (agent/notebook.py), by a person or by the Assistant in someone's chat.
 NOTE_ACTIONS = ("assistant_note_added", "assistant_note_changed", "assistant_note_archived")
-KINDS = {"all": None, "sign_ins": SIGN_IN_ACTIONS, "posting": POSTING_ACTIONS, "notes": NOTE_ACTIONS}
+# "assistant": everything the Assistant did in someone's chat (rows stamped by agent/acting.py, and its notes).
+KINDS = {"all": None, "sign_ins": SIGN_IN_ACTIONS, "posting": POSTING_ACTIONS, "notes": NOTE_ACTIONS, "assistant": None}
+BY_ASSISTANT = " (by the Assistant)"
 NOTE_KIND_NAMES = {
     "rule": "Rule", "preference": "Preference", "decision": "Decision", "fact": "Fact", "glossary": "Name or term",
     "open_question": "Open question",
@@ -42,6 +54,7 @@ _PLAIN = {
     "unschedule_video": "Took the video's schedule off",
     "publish_video_unknown": "Published the video on LinkedIn, but LinkedIn didn't confirm it",
     "choose_version": "Asked for a version to be approved",
+    "unchoose_version": "Took back a version's approval request",
     "submit_for_review": "Sent a post for review",
     "approve_marketing": "Approved a post at Marketing",
     "approve_director": "Approved a post as Director",
@@ -128,7 +141,19 @@ def _ist_text(iso: str | None) -> str | None:
 
 
 def describe(action: str, details: dict | None) -> str:
-    """The row as one plain line ("Published on LinkedIn")."""
+    """The row as one plain line ("Published on LinkedIn"); "(by the Assistant)" when it acted in someone's chat."""
+    line = _describe(action, details)
+    if (details or {}).get("via") == "assistant" and action not in NOTE_ACTIONS:  # note lines say it themselves
+        line += BY_ASSISTANT
+    return line
+
+
+def by_assistant(details: dict | None) -> bool:
+    d = details or {}
+    return d.get("via") == "assistant" or d.get("by") == "assistant"
+
+
+def _describe(action: str, details: dict | None) -> str:
     d = details or {}
     if action == "microsoft_sign_in":
         return "Signed in with Microsoft" + (" for the first time (account added)" if d.get("created") else "")
@@ -173,6 +198,10 @@ def describe(action: str, details: dict | None) -> str:
                 "assistant_note_archived": "Archived"}[action]
         line = f"{verb} a note {'to' if verb == 'Added' else 'in'} the Assistant's notebook"
         return line + (" (done by the Assistant in their chat)" if d.get("by") == "assistant" else "")
+    if action == "content_edit_ai" and (d.get("in_place") or d.get("paragraph")):
+        where = [f"paragraph {d['paragraph']}"] if d.get("paragraph") else []
+        where += ["in the same version"] if d.get("in_place") else []
+        return f"Edited a post with AI ({', '.join(where)})"
     if action in _PLAIN:
         return _PLAIN[action]
     return action.replace("_", " ").strip().capitalize() or "Something happened"
@@ -233,10 +262,17 @@ def _ist_midnight_utc(day: date) -> datetime:
 
 
 def _query(session, filters: Filters):
-    query = session.query(AuditLog)
+    query = session.query(AuditLog).filter(AuditLog.action.notin_(DATA_ACTIONS))
     actions = KINDS.get(filters.kind)
     if actions:
         query = query.filter(AuditLog.action.in_(actions))
+    if filters.kind == "assistant":
+        query = query.filter(
+            or_(
+                AuditLog.details["via"].as_string() == "assistant",
+                and_(AuditLog.action.in_(NOTE_ACTIONS), AuditLog.details["by"].as_string() == "assistant"),
+            )
+        )
     if filters.user_id is not None:
         query = query.filter(AuditLog.user_id == filters.user_id)
     if filters.date_from is not None:

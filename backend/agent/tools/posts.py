@@ -1,0 +1,804 @@
+"""Post actions (Phase 2): the Assistant makes, edits, checks and submits LinkedIn posts the way the Content page does.
+
+Each tool calls the Content page's own functions (app/routers/content.py) as the person whose chat this is
+(agent/acting.py), so the same rules, records and notifications apply. Making a post, writing a fresh version of one
+and submitting one wait for the person's go-ahead (the "Go ahead?" card, agent/loop.py). A change either goes into the version itself or is saved as a
+new version (save_as), as the person chooses once per chat (agent/context.py edit_choice; the first time, the
+Assistant asks them); a change can be to one paragraph only (edit_post's paragraph). Files from the chat (agent/files.py) can be extra sources of a post: they stay its sources, and
+a post can be made from files alone (a topic added by hand from them). Approving, scheduling, posting, deleting and
+images are not tools: people do them on their pages.
+"""
+from __future__ import annotations
+
+import difflib
+from typing import Any
+
+from fastapi import HTTPException
+
+from agent import files as chat_files
+from agent import store
+from agent.acting import current_user
+from agent.outcome import ToolOutcome
+from agent.tools.registry import STR, ConfirmPreview, ToolContext, obj, register
+from app.db.models import AgentFile, Platform, Post, PostPlatform, PostVersion, Topic
+from app.workflow import AWAITING, DRAFTING
+from content_agent import citations as cites
+from content_agent import post_check, validation
+from content_agent.config import MAX_VERSIONS_PER_POST, MIN_VERSIONS_PER_POST
+from content_agent.config import load_config as content_config
+
+PLATFORM = "LinkedIn"
+EDITABLE = (DRAFTING, AWAITING)  # not yet submitted; later a reviewer has to send the post back first
+CAPTION_SHOWN = 1500
+WARNINGS_ON_CARD = 5
+NO_IMAGE_HINT = "The image is made on the Content page (Generate image)."
+
+SAVE_AS = {
+    "type": "string", "enum": ["current", "new"],
+    "description": "current: change this version itself, no new version. new: save the change as a new version and "
+                   "keep this one as it was. Use the way the person chose for this chat.",
+}
+REMEMBER = {
+    "type": "boolean",
+    "description": "Leave it out. false only with save_as \"new\" when the version can't be changed itself and "
+                   "the person agreed to a new version instead: the chat keeps the way they chose before.",
+}
+FILES = {
+    "type": "array",
+    "maxItems": cites.MAX_FILE_SOURCES,
+    "description": "Files from this chat to use as sources too, when the person wants them used (at most "
+                   f"{cites.MAX_FILE_SOURCES}). They stay the post's sources for later changes.",
+    "items": obj(
+        {
+            "file_id": {"type": "integer"},
+            "parts": {
+                "type": "array", "items": {"type": "integer", "minimum": 1},
+                "description": "The parts that matter, for a long file (leave it out to use it from the start)",
+            },
+        },
+        ["file_id"],
+    ),
+}
+NEW_TOPIC = {
+    **obj(
+        {
+            "title": {"type": "string", "description": "A short, specific topic name"},
+            "caption": {"type": "string", "description": "2 or 3 sentences on what the files say, from the files only"},
+            "brief": {"type": "string", "description": "Why it matters to the readers, from the files only"},
+            "industry": {"type": "string", "description": "Leave it out for IT"},
+        },
+        ["title", "caption", "brief"],
+    ),
+    "description": "Instead of topic_id, for a post made from files only: the topic to add by hand (the Topics page "
+                   "shows it as added by the person), from what the files say. Needs files.",
+}
+DEFAULT_INDUSTRY = "IT"
+NEW_TOPIC_LIMITS = {"title": 200, "caption": 1_500, "brief": 3_000}
+
+
+def _content():
+    """The Content page's functions (imported when used: the router module is large)."""
+    from app.routers import content
+
+    return content
+
+
+def _http(e: HTTPException) -> ToolOutcome:
+    detail = e.detail if isinstance(e.detail, str) else str(e.detail)
+    return ToolOutcome.error(detail)
+
+
+def _short(text: Any, limit: int) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _view(post_id: int) -> dict[str, Any] | ToolOutcome:
+    """The post as the Content page shows it, or an error the model can act on."""
+    try:
+        return _content().get_post(post_id)
+    except HTTPException as e:
+        if e.status_code == 404:
+            return ToolOutcome.error(f"There is no post {post_id}. Use search_posts to find its id.")
+        raise
+
+
+def _linkedin(view: dict[str, Any]) -> dict[str, Any] | None:
+    return next((pf for pf in view.get("platforms", []) if pf.get("platform") == PLATFORM), None)
+
+
+def _version(pf: dict[str, Any], number: int) -> dict[str, Any] | None:
+    return next((v for v in pf.get("versions", []) if v.get("version_number") == number), None)
+
+
+def _newest(pf: dict[str, Any]) -> dict[str, Any] | None:
+    versions = pf.get("versions") or []
+    return max(versions, key=lambda v: v["version_number"]) if versions else None
+
+
+def _title(view: dict[str, Any]) -> str:
+    return view.get("topic_name") or f"Post {view['id']}"
+
+
+def _card(view: dict[str, Any], pf: dict[str, Any], version_number: int | None, action: str) -> dict[str, Any]:
+    """A post card in the chat: what was made or changed, where the post is now, and the way to open it."""
+    return {
+        "kind": "post", "action": action, "post_id": view["id"], "title": _title(view), "status": pf.get("status", ""),
+        "version_number": version_number, "versions": len(pf.get("versions") or []),
+    }
+
+
+def _version_text(v: dict[str, Any]) -> str:
+    lines = [f"Version {v['version_number']} ({v.get('status', '')}):", validation.numbered_caption(v.get("caption") or "", CAPTION_SHOWN)]
+    if v.get("hashtags"):
+        lines.append("Hashtags: " + " ".join(v["hashtags"]))
+    headline = (v.get("graphic") or {}).get("headline")
+    if headline:
+        lines.append(f"Headline on the image: {headline}")
+    warnings = v.get("validation_warnings") or []
+    if warnings:
+        lines.append(f"{len(warnings)} warning(s) from the writer's checks; run check_post for the full list.")
+    return "\n".join(lines)
+
+
+def _editable(post_id: int) -> tuple[dict[str, Any], dict[str, Any]] | ToolOutcome:
+    view = _view(post_id)
+    if isinstance(view, ToolOutcome):
+        return view
+    pf = _linkedin(view)
+    if pf is None:
+        return ToolOutcome.error(f"Post {post_id} has no {PLATFORM} version.")
+    if pf.get("status") not in EDITABLE:
+        return ToolOutcome.error(
+            f"Post {post_id} is in {pf.get('status')}: it can be changed only before it is submitted for review, or "
+            "after a reviewer sends it back. Tell the person; changes after that happen on the Content page."
+        )
+    return view, pf
+
+
+def _paragraph_now(before: dict[str, Any] | None, after: dict[str, Any] | None, number: int) -> str:
+    """The new text of paragraph `number` after a change to it alone (it may have become two blocks)."""
+    now = validation.paragraphs((after or {}).get("caption") or "")
+    was = validation.paragraphs((before or {}).get("caption") or "")
+    return " ".join(now[number - 1: number + max(0, len(now) - len(was))])
+
+
+def _locked(e: HTTPException, a: dict[str, Any]) -> ToolOutcome:
+    """A change in the version itself that the Content page refused (409: chosen, in review or approved)."""
+    detail = e.detail if isinstance(e.detail, str) else str(e.detail)
+    return ToolOutcome.error(
+        f"Version {a['version_number']} of post {a['post_id']} can't be changed itself: {detail} Tell the person and "
+        "ask whether to save the change as a new version instead (then use save_as \"new\" with remember false). Don't "
+        "make a new version without asking."
+    )
+
+
+def caption_change(
+    before: dict[str, Any] | None, after: dict[str, Any] | None, paragraph: int | None = None
+) -> dict[str, Any] | None:
+    """What an edit changed, for its card's before and after: the caption paragraph by paragraph (a run of unchanged
+    ones is only counted), and the hashtags when they changed. None when there is nothing to compare or no change."""
+    if not before or not after:
+        return None
+    was = validation.paragraphs(before.get("caption") or "")
+    now = validation.paragraphs(after.get("caption") or "")
+    parts: list[dict[str, Any]] = []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(a=was, b=now, autojunk=False).get_opcodes():
+        if op == "equal":
+            parts.append({"kind": "same", "count": i2 - i1})
+            continue
+        parts += [{"kind": "removed", "text": text} for text in was[i1:i2]]
+        parts += [{"kind": "added", "text": text} for text in now[j1:j2]]
+    change: dict[str, Any] = {"paragraph": paragraph, "parts": parts}
+    tags_was, tags_now = list(before.get("hashtags") or []), list(after.get("hashtags") or [])
+    if tags_was != tags_now:
+        change["hashtags"] = {"before": tags_was, "after": tags_now}
+    if "hashtags" not in change and all(p["kind"] == "same" for p in parts):
+        return None
+    return change
+
+
+def _with_change(card: dict[str, Any], change: dict[str, Any] | None) -> dict[str, Any]:
+    return {**card, "change": change} if change else card
+
+
+def _edited(
+    view: dict[str, Any], pf: dict[str, Any], number: int, what: str, before: dict[str, Any] | None = None,
+    paragraph: int | None = None,
+) -> ToolOutcome:
+    """The result of a change made in the version itself; `before`: the version as it was, for the card's before and
+    after."""
+    v = _version(pf, number)
+    if v is None:
+        return ToolOutcome.error("The edit returned no version.")
+    return ToolOutcome.text(
+        f"{what} Version {number} of post {view['id']} was changed itself; no new version was made (the post has "
+        f"{len(pf.get('versions') or [])}). Open: /content/posts/{view['id']}\n\n"
+        + _version_text(v)
+        + "\n\nRun check_post on it before you tell the person it is ready.",
+        summary=f"Changed version {number} of post {view['id']}",
+        cards=[_with_change(_card(view, pf, number, "edited"), caption_change(before, v, paragraph))],
+    )
+
+
+def _changed(
+    view: dict[str, Any], pf: dict[str, Any], what: str, before: dict[str, Any] | None = None,
+    paragraph: int | None = None,
+) -> ToolOutcome:
+    """The result of an edit that made a new version (the newest); `before`: the version it was made from, for the
+    card's before and after."""
+    new = _newest(pf)
+    if new is None:
+        return ToolOutcome.error("The edit returned no version.")
+    return ToolOutcome.text(
+        f"{what} Post {view['id']} now has {len(pf['versions'])} versions; the new one is version "
+        f"{new['version_number']} (the older ones stay as they were). Open: /content/posts/{view['id']}\n\n"
+        + _version_text(new)
+        + "\n\nRun check_post on it before you tell the person it is ready.",
+        summary=f"Made version {new['version_number']} of post {view['id']}",
+        cards=[_with_change(_card(view, pf, new["version_number"], "changed"), caption_change(before, new, paragraph))],
+    )
+
+
+# ---------------------------------------------------------------------------
+# checking a version (also used by the submit card)
+
+
+def _check(post_id: int, version_number: int | None) -> tuple[int, post_check.Findings] | ToolOutcome:
+    """(version checked, findings) for the post's LinkedIn version: the one asked for, else the chosen, else newest."""
+    with store.get_session() as s:
+        post = s.get(Post, post_id)
+        if post is None:
+            return ToolOutcome.error(f"There is no post {post_id}. Use search_posts to find its id.")
+        platform = s.query(Platform).filter_by(name=PLATFORM).one_or_none()
+        versions = (
+            s.query(PostVersion)
+            .filter(PostVersion.post_id == post_id, PostVersion.platform_id == (platform.id if platform else -1))
+            .order_by(PostVersion.version_number)
+            .all()
+        )
+        if not versions:
+            return ToolOutcome.error(f"Post {post_id} has no {PLATFORM} versions.")
+        if version_number is not None:
+            v = next((x for x in versions if x.version_number == version_number), None)
+            if v is None:
+                numbers = ", ".join(str(x.version_number) for x in versions)
+                return ToolOutcome.error(f"Post {post_id} has no version {version_number} (it has {numbers}).")
+        else:
+            v = next((x for x in versions if x.is_chosen), None) or versions[-1]
+        topic = s.get(Topic, post.topic_id) if post.topic_id else None
+        cited = _content()._citation_records(s, [v.id]).get(v.id) or {}
+        found = post_check.findings(
+            caption=v.caption or "", hashtags=v.hashtags, graphic=v.graphic, layout=v.layout,
+            missing_info=v.missing_info, topic_name=topic.topic_name if topic else "",
+            grounding_warning=bool(v.grounding_warning),
+            unsupported_snippets=v.unsupported_snippets, source_status=v.source_status,
+            citations=list(cited.get("citations") or []), has_image=bool(v.image_link),
+        )
+        return v.version_number, found
+
+
+CHECK_GROUPS = (
+    ("caption", "Caption and hashtags (edit_post fixes these; set_hashtags replaces the hashtags)"),
+    ("image_text", "Text on the image (edit_post leaves it as it is; only regenerate_version writes new image text, "
+                   "with a new caption too, so tell the person rather than editing for these)"),
+    ("sources", "Sources (compare with the topic's sources in read_topic; edit_post can drop or soften a caption line "
+                "that no source backs)"),
+)
+
+
+def _bullets(items: list[str]) -> str:
+    return "\n".join(f"- {p}" for p in items)
+
+
+@register(
+    "check_post",
+    "Check one version of a post against the Content Agent's rules: the caption (length, structure, hook, closing, "
+    "plain language), the hashtags, the text on the image, lines not confirmed by a source, and whether it has an "
+    "image. Without version_number it checks the chosen version, else the newest. The result groups what it finds by "
+    "what can fix it.",
+    obj({"post_id": {"type": "integer"}, "version_number": {"type": "integer"}}, ["post_id"]),
+    label=lambda a: f"Checking post {a['post_id']}" if a.get("post_id") else "Checking the post",
+)
+def t_check_post(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
+    checked = _check(a["post_id"], a.get("version_number"))
+    if isinstance(checked, ToolOutcome):
+        return checked
+    number, found = checked
+    where = f"Post {a['post_id']}, version {number}"
+    notebook = "The checks can't see the notebook's rules: compare the draft with them yourself."
+    fixes = (
+        f"If you just made or changed version {number}, fix what you can in version {number} itself (save_as "
+        "\"current\") without asking, whatever this chat's way of saving changes: your own fixes never make a new "
+        "version. After a change to one paragraph, fix only that paragraph (the same paragraph number) and tell the "
+        "person about the rest. If they only asked for a check, tell them what you found and offer to fix it."
+    )
+    count = len(found.lines())
+    if not count:
+        return ToolOutcome.text(f"{where}: the checks found nothing to fix. {notebook}", summary="No problems found")
+    parts = [f"{where}: {count} thing(s) to fix or check."]
+    for group, heading in CHECK_GROUPS:
+        items = getattr(found, group)
+        if items:
+            parts.append(f"{heading}:\n{_bullets(items)}")
+    if found.no_image:
+        parts.append(f"Image:\n- {post_check.NO_IMAGE}, not by you")
+    parts.append(fixes)
+    parts.append(notebook)
+    return ToolOutcome.text("\n\n".join(parts), summary=f"Found {count} thing{'s' if count != 1 else ''} to look at")
+
+
+# ---------------------------------------------------------------------------
+# making a post (asks first)
+
+
+def _names(files: list[dict[str, Any]]) -> str:
+    names = [f"“{f['name']}”" for f in files]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _reference_files(ctx: ToolContext, given: list[dict[str, Any]] | None) -> list[dict[str, Any]] | ToolOutcome:
+    """The files to use as a post's sources, as the writer reads them: {file_id, name, text}, the text taken from the
+    parts asked for (else from the start), at most FILE_SOURCE_CHARS. Only this chat's files."""
+    wanted: dict[int, list[int]] = {}
+    for g in given or []:
+        wanted.setdefault(g["file_id"], []).extend(g.get("parts") or [])
+    if not wanted:
+        return []
+    with store.get_session() as s:
+        rows = {
+            f.id: f for f in s.query(AgentFile).filter(
+                AgentFile.id.in_(list(wanted)), AgentFile.conversation_id == ctx.conversation_id,
+                AgentFile.user_id == ctx.user_id,
+            )
+        }
+        found = {i: (f.name, f.text or "") for i, f in rows.items()}
+    out: list[dict[str, Any]] = []
+    for file_id, parts_wanted in wanted.items():
+        if file_id not in found:
+            return ToolOutcome.error(f"There is no file {file_id} in this chat.")
+        name, text = found[file_id]
+        parts = chat_files.split_parts(text)
+        beyond = [p for p in parts_wanted if p > len(parts)]
+        if beyond:
+            return ToolOutcome.error(f"“{name}” has {len(parts)} part(s): there is no part {beyond[0]}.")
+        chosen = sorted(set(parts_wanted)) or list(range(1, len(parts) + 1))
+        picked = "\n\n".join(parts[p - 1] for p in chosen)[: cites.FILE_SOURCE_CHARS].strip()
+        if not picked:
+            return ToolOutcome.error(f"“{name}” has no text to use.")
+        out.append({"file_id": file_id, "name": name, "text": picked})
+    return out
+
+
+def _new_topic(a: dict[str, Any]) -> dict[str, str] | ToolOutcome | None:
+    """generate_post's new_topic, tidied, or what is wrong with it."""
+    given = a.get("new_topic")
+    if not given:
+        return None
+    topic = {k: " ".join(str(given.get(k) or "").split()) for k in ("title", "caption", "brief")}
+    for key, limit in NEW_TOPIC_LIMITS.items():
+        if not topic[key]:
+            return ToolOutcome.error(f"new_topic.{key} is empty.")
+        if len(topic[key]) > limit:
+            return ToolOutcome.error(f"new_topic.{key} is too long (at most {limit} characters).")
+    topic["industry"] = (given.get("industry") or "").strip() or DEFAULT_INDUSTRY
+    return topic
+
+
+def _generate_plan(ctx: ToolContext, a: dict[str, Any]):
+    """(files, new topic or None) for generate_post, or what is wrong: checked for the card and again when it runs
+    (a file may have been removed in between)."""
+    if (a.get("topic_id") is not None) == bool(a.get("new_topic")):
+        return ToolOutcome.error("Give one of topic_id and new_topic (new_topic is for a post made from files only).")
+    new = _new_topic(a)
+    if isinstance(new, ToolOutcome):
+        return new
+    files = _reference_files(ctx, a.get("files"))
+    if isinstance(files, ToolOutcome):
+        return files
+    if new is not None and not files:
+        return ToolOutcome.error("new_topic is for a post made from files: give the files too.")
+    return files, new
+
+
+def _preview_generate(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | ToolOutcome:
+    count = a.get("version_count") or content_config().versions_per_post
+    plan = _generate_plan(ctx, a)
+    if isinstance(plan, ToolOutcome):
+        return plan
+    files, new = plan
+    what = f"A one-page explainer post for {PLATFORM}, " + ("1 version" if count == 1 else f"{count} versions to choose from")
+    wait = "Takes 1–3 minutes. The image is made afterwards on the Content page."
+    from_files = f"From the {'file' if len(files) == 1 else 'files'} {_names(files)}" if files else ""
+    if new is not None:
+        return ConfirmPreview(
+            title="Add a topic and make a post from it?",
+            lines=[
+                f"New topic: “{new['title']}” ({new['industry']}), added by hand by {ctx.user_name}",
+                f"Caption: “{_short(new['caption'], 160)}”",
+                from_files,
+                what,
+                wait,
+            ],
+        )
+    with store.get_session() as s:
+        topic = s.get(Topic, a["topic_id"])
+        if topic is None:
+            return ToolOutcome.error(f"There is no topic {a['topic_id']}. Use list_topics to find its id.")
+        name = topic.topic_name
+        existing = [
+            (pid, status)
+            for pid, status in s.query(Post.id, PostPlatform.status)
+            .join(PostPlatform, PostPlatform.post_id == Post.id)
+            .filter(Post.topic_id == topic.id)
+            .order_by(Post.id)
+        ]
+    warnings = [f"This topic already has post {pid} ({status}); this makes another one." for pid, status in existing]
+    return ConfirmPreview(
+        title="Make a post from this topic?",
+        lines=[
+            f"Topic: “{name}” (topic {a['topic_id']})",
+            *([f"Also {from_files[0].lower()}{from_files[1:]}"] if files else []),
+            what,
+            wait,
+        ],
+        warnings=warnings,
+    )
+
+
+@register(
+    "generate_post",
+    "Make a new LinkedIn post (a one-page explainer) from a topic, as the Content page's Generate does: the Content "
+    "Agent writes the caption, the text on the image and hashtags from the topic's sources, and from files of this "
+    "chat when you give them (files). For a post from files only, give new_topic instead of topic_id: it adds a topic "
+    "by hand from what the files say. It writes 1 version unless the person asks for more (version_count, at most 5). "
+    "The app asks the person to go ahead first, so call it only when they want a post. Check with search_posts first "
+    "whether the topic already has one. It takes 1-3 minutes and makes no image.",
+    obj(
+        {
+            "topic_id": {"type": "integer"},
+            "new_topic": NEW_TOPIC,
+            "files": FILES,
+            "version_count": {
+                "type": "integer", "minimum": MIN_VERSIONS_PER_POST, "maximum": MAX_VERSIONS_PER_POST,
+                "description": "How many versions to write; leave it out for 1, unless the person asked for more",
+            },
+        },
+        [],
+    ),
+    label=lambda a: (
+        f"Making a post from topic {a['topic_id']}" if a.get("topic_id")
+        else "Making a post from the files" if a.get("new_topic") else "Making a post"
+    ),
+    confirm=_preview_generate,
+)
+def t_generate_post(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
+    content = _content()
+    cfg = content_config()
+    count = a.get("version_count") or cfg.versions_per_post
+    plan = _generate_plan(ctx, a)
+    if isinstance(plan, ToolOutcome):
+        return plan
+    files, new = plan
+    user = current_user(ctx)
+    topic_id = a.get("topic_id")
+    added = ""
+    if new is not None:
+        from app.routers import topics as topics_router
+
+        try:
+            topic = topics_router.add_own_topic(
+                topics_router.OwnTopicRequest(
+                    industry=new["industry"], topic_name=new["title"], caption=new["caption"],
+                    short_brief=new["brief"],
+                ),
+                user,
+                new_industry=False,
+            )
+        except HTTPException as e:
+            return _http(e)
+        topic_id = topic["id"]
+        added = f"Added topic {topic_id} “{topic['topic_name']}” by hand, from the files. "
+    try:
+        made = content._generate_for_topic(
+            topic_id, PLATFORM, count, cfg, user, layout="auto", reference_files=files or None
+        )
+    except content._ContentGenerationError as e:
+        return ToolOutcome.error(f"{added}The post could not be made: {e}")
+    view = content.get_post(made["post_id"])
+    pf = _linkedin(view) or {"versions": [], "status": DRAFTING}
+    versions = pf.get("versions") or []
+    sources = f" Its sources include {_names(files)}; they stay its sources for later changes." if files else ""
+    return ToolOutcome.text(
+        f"{added}Made post {view['id']} from topic “{_title(view)}” with {len(versions)} version(s). It is in "
+        f"{pf.get('status')}; no image yet.{sources} Open: /content/posts/{view['id']}\n\n"
+        + "\n\n".join(_version_text(v) for v in versions)
+        + "\n\nNext: run check_post on the version you would recommend and fix the caption and hashtag items it finds "
+        "in that version itself (save_as \"current\"; no need to ask), then tell the person briefly "
+        "what you made" + (" and which version you recommend and why." if len(versions) > 1 else "."),
+        summary=f"Made post {view['id']} with {len(versions)} versions",
+        cards=[_card(view, pf, None, "made")],
+    )
+
+
+# ---------------------------------------------------------------------------
+# changing a version (no card: the person chose how changes are saved, in the version itself or as a new one)
+
+
+@register(
+    "edit_post",
+    "Change one version of a post by describing the change in plain words ('make the hook shorter', 'mention the "
+    "release date from the source', 'drop the second section'), as the Content page's Edit with AI does. For a "
+    "change to one paragraph only (the person names it or points at it), give its number in paragraph: the rest of "
+    "the caption then stays word for word. save_as "
+    "\"current\" changes that version itself (it keeps its image); \"new\" saves the change as a new version and "
+    "leaves the old one as it was. To use facts from a file of this chat, give it in files: the editor can only use "
+    "what its sources say. Only for posts not yet submitted for review (or sent back).",
+    obj(
+        {
+            "post_id": {"type": "integer"},
+            "version_number": {"type": "integer", "description": "The version to change"},
+            "change_request": {"type": "string", "description": "What to change, in plain words"},
+            "paragraph": {
+                "type": "integer", "minimum": 1,
+                "description": "Change only this paragraph of the caption, as numbered in the captions you are shown "
+                               "([1] is the first line; every block counts). The other paragraphs, the hashtags and "
+                               "the text on the image stay exactly as they are. Leave it out to change the whole "
+                               "caption.",
+            },
+            "save_as": SAVE_AS,
+            "remember": REMEMBER,
+            "files": FILES,
+        },
+        ["post_id", "version_number", "change_request", "save_as"],
+    ),
+    label=lambda a: (
+        f"Editing paragraph {a['paragraph']} of version {a['version_number']} (post {a['post_id']})"
+        if a.get("paragraph") and a.get("post_id") and a.get("version_number")
+        else f"Editing version {a['version_number']} of post {a['post_id']}"
+        if a.get("post_id") and a.get("version_number") else "Editing the post"
+    ),
+)
+def t_edit_post(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
+    request = " ".join(str(a.get("change_request") or "").split())
+    if not request:
+        return ToolOutcome.error("Say what to change in change_request.")
+    ready = _editable(a["post_id"])
+    if isinstance(ready, ToolOutcome):
+        return ready
+    paragraph = a.get("paragraph")
+    before = _version(ready[1], a["version_number"])
+    if paragraph is not None and before is not None:
+        count = len(validation.paragraphs(before.get("caption") or ""))
+        if not 1 <= paragraph <= count:
+            return ToolOutcome.error(
+                f"Version {a['version_number']} of post {a['post_id']} has {count} paragraphs ([1] is the first line): "
+                f"there is no paragraph {paragraph}. read_post shows them numbered."
+            )
+    files = _reference_files(ctx, a.get("files"))
+    if isinstance(files, ToolOutcome):
+        return files
+    content = _content()
+    in_place = a["save_as"] == "current"
+
+    def draft(text: str, done: bool) -> None:
+        # The words so far, for the chat's live view of this call (its row, and the paragraph in the Post tab).
+        ctx.emit(
+            "draft", key=ctx.step_key, tool_use_id=ctx.tool_use_id, post_id=a["post_id"],
+            version_number=a["version_number"], paragraph=paragraph, new_version=not in_place, text=text, done=done,
+        )
+
+    draft("", False)
+    try:
+        view = content.edit_version(
+            a["post_id"],
+            content.EditVersionAIRequest(
+                platform=PLATFORM, version_number=a["version_number"], change_request=request, in_place=in_place,
+                paragraph=paragraph,
+            ),
+            current_user(ctx),
+            reference_files=files or None,
+            on_draft=draft,
+        )
+    except HTTPException as e:
+        return _locked(e, a) if in_place and e.status_code == 409 else _http(e)
+    pf = _linkedin(view) or {}
+    what = f"Edited version {a['version_number']}: “{_short(request, 200)}”."
+    if paragraph is not None:
+        after = _version(pf, a["version_number"]) if in_place else _newest(pf)
+        what = (
+            f"Changed paragraph {paragraph} of version {a['version_number']} only: “{_short(request, 200)}”. The other "
+            f"paragraphs, the hashtags and the text on the image are as they were. Paragraph {paragraph} now reads: "
+            f"“{_short(_paragraph_now(before, after, paragraph), 600)}”. When you check it, fix only this paragraph "
+            "and tell the person about anything else."
+        )
+    if files:
+        what += f" {_names(files)} {'was' if len(files) == 1 else 'were'} used as sources too, and stay the post's sources."
+    if in_place:
+        return _edited(view, pf, a["version_number"], what, before, paragraph)
+    return _changed(view, pf, what, before, paragraph)
+
+
+def versions_kept(count: int) -> str:
+    """What a fresh version leaves as it is, on its card: the post's versions so far."""
+    if count == 1:
+        return "version 1 stays as it is"
+    if count == 2:
+        return "versions 1 and 2 stay as they are"
+    return f"versions 1 to {count} stay as they are"
+
+
+def _preview_regenerate(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | ToolOutcome:
+    ready = _editable(a["post_id"])
+    if isinstance(ready, ToolOutcome):
+        return ready
+    view, pf = ready
+    if _version(pf, a["version_number"]) is None:
+        return ToolOutcome.error(f"Post {a['post_id']} has no version {a['version_number']}.")
+    count = len(pf.get("versions") or [])
+    return ConfirmPreview(
+        title="Write a fresh version of this post?",
+        lines=[
+            f"Post {view['id']}: “{_title(view)}”",
+            f"Adds version {count + 1}, written again from the topic and its sources; {versions_kept(count)}",
+            "Takes 1–2 minutes. The image is made afterwards on the Content page.",
+        ],
+    )
+
+
+@register(
+    "regenerate_version",
+    "Write one fresh version of a post from scratch (the Content Agent tries again from the same topic and "
+    "sources), as the Content page's Regenerate does. It adds a new version and keeps the others, so use it only "
+    "when the person asks for a fresh or new version, or agrees to one you offered - never to fix or change a "
+    "version (edit_post does that, in the version itself or as the person chose). The app asks the person to go "
+    "ahead first.",
+    obj(
+        {"post_id": {"type": "integer"}, "version_number": {"type": "integer", "description": "The version to replace"}},
+        ["post_id", "version_number"],
+    ),
+    label=lambda a: f"Writing a fresh version of post {a['post_id']}" if a.get("post_id") else "Writing a fresh version",
+    confirm=_preview_regenerate,
+)
+def t_regenerate_version(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
+    ready = _editable(a["post_id"])
+    if isinstance(ready, ToolOutcome):
+        return ready
+    content = _content()
+    try:
+        view = content.regenerate_version(
+            a["post_id"],
+            content.RegenerateVersionRequest(platform=PLATFORM, version_number=a["version_number"]),
+            current_user(ctx),
+        )
+    except HTTPException as e:
+        return _http(e)
+    pf = _linkedin(view) or {}
+    return _changed(view, pf, f"Wrote a fresh version in place of version {a['version_number']}.")
+
+
+@register(
+    "set_hashtags",
+    "Replace the hashtags of one version (3 to 5 tags tied to the topic; the # is optional). save_as \"current\" "
+    "changes that version itself (only while it is not chosen or in review); \"new\" saves a new version with the same "
+    "caption and the new hashtags.",
+    obj(
+        {
+            "post_id": {"type": "integer"},
+            "version_number": {"type": "integer"},
+            "hashtags": {"type": "array", "items": STR, "minItems": 1, "maxItems": 10},
+            "save_as": SAVE_AS,
+            "remember": REMEMBER,
+        },
+        ["post_id", "version_number", "hashtags", "save_as"],
+    ),
+    label=lambda a: f"Changing the hashtags of post {a['post_id']}" if a.get("post_id") else "Changing hashtags",
+)
+def t_set_hashtags(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
+    ready = _editable(a["post_id"])
+    if isinstance(ready, ToolOutcome):
+        return ready
+    content = _content()
+    user = current_user(ctx)
+    if a["save_as"] == "new":
+        try:
+            view = content.edit_version_manual(
+                a["post_id"],
+                content.EditVersionManualRequest(platform=PLATFORM, version_number=a["version_number"], hashtags=a["hashtags"]),
+                user,
+            )
+        except HTTPException as e:
+            return _http(e)
+        return _changed(view, _linkedin(view) or {}, f"Saved version {a['version_number']} with new hashtags as a new version.")
+    try:
+        view = content.update_version_hashtags(
+            a["post_id"],
+            content.UpdateVersionHashtagsRequest(platform=PLATFORM, version_number=a["version_number"], hashtags=a["hashtags"]),
+            user,
+        )
+    except HTTPException as e:
+        return _locked(e, a) if e.status_code == 409 else _http(e)
+    pf = _linkedin(view) or {}
+    v = _version(pf, a["version_number"]) or {}
+    tags = " ".join(v.get("hashtags") or [])
+    return ToolOutcome.text(
+        f"Version {a['version_number']} of post {view['id']} now has these hashtags: {tags or '(none)'}.",
+        summary="Hashtags changed",
+        cards=[_card(view, pf, a["version_number"], "hashtags")],
+    )
+
+
+# ---------------------------------------------------------------------------
+# submitting for review (asks first)
+
+
+def _preview_submit(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | ToolOutcome:
+    view = _view(a["post_id"])
+    if isinstance(view, ToolOutcome):
+        return view
+    pf = _linkedin(view)
+    v = _version(pf, a["version_number"]) if pf else None
+    if pf is None or v is None:
+        return ToolOutcome.error(f"Post {a['post_id']} has no version {a['version_number']}. Use read_post to see its versions.")
+    if pf.get("approved_version"):
+        return ToolOutcome.error(f"Post {a['post_id']} already has an approved version ({pf['approved_version']}).")
+    if v.get("status") not in EDITABLE:
+        return ToolOutcome.error(f"Version {a['version_number']} of post {a['post_id']} is already in {v.get('status')}.")
+    checked = _check(a["post_id"], a["version_number"])
+    found = [*checked[1].caption, *checked[1].image_text, *checked[1].sources] if isinstance(checked, tuple) else []
+    # No image matters most to a reviewer, so it comes first and is never cut off.
+    warnings = [f"No image yet: reviewers will see the text only. {NO_IMAGE_HINT}"] if not v.get("image_url") else []
+    warnings += [f"The check found: {p}" for p in found[:WARNINGS_ON_CARD]]
+    if len(found) > WARNINGS_ON_CARD:
+        warnings.append(f"…and {len(found) - WARNINGS_ON_CARD} more from the check.")
+    return ConfirmPreview(
+        title="Send this version for review?",
+        lines=[
+            f"Post {view['id']} · “{_title(view)}”",
+            f"Version {a['version_number']}: “{_short(v.get('caption'), 160)}”",
+            "Marketing Heads and Admins are told to review it. Nothing is posted: Marketing reviews it, then the "
+            "Director.",
+        ],
+        warnings=warnings,
+    )
+
+
+@register(
+    "submit_for_review",
+    "Send one version of a post to Marketing review, as the Content page does (it requests the version for approval "
+    "and submits it). Marketing Heads and Admins are notified; nothing is posted. The app asks the person to go ahead "
+    "first. Propose it only when the person asks for it or agrees, after check_post.",
+    obj({"post_id": {"type": "integer"}, "version_number": {"type": "integer"}}, ["post_id", "version_number"]),
+    label=lambda a: (
+        f"Submitting version {a['version_number']} of post {a['post_id']}"
+        if a.get("post_id") and a.get("version_number") else "Submitting for review"
+    ),
+    confirm=_preview_submit,
+)
+def t_submit_for_review(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
+    view = _view(a["post_id"])
+    if isinstance(view, ToolOutcome):
+        return view
+    pf = _linkedin(view)
+    v = _version(pf, a["version_number"]) if pf else None
+    if pf is None or v is None:
+        return ToolOutcome.error(f"Post {a['post_id']} has no version {a['version_number']}.")
+    content = _content()
+    user = current_user(ctx)
+    try:
+        if not v.get("is_chosen"):
+            content.choose_version(
+                a["post_id"], content.ChooseVersionRequest(platform=PLATFORM, version_number=a["version_number"]), user
+            )
+        view = content.submit_for_review(
+            a["post_id"], content.SubmitForReviewRequest(platform=PLATFORM, version_number=a["version_number"]), user
+        )
+    except HTTPException as e:
+        return _http(e)
+    pf = _linkedin(view) or {}
+    return ToolOutcome.text(
+        f"Sent version {a['version_number']} of post {view['id']} to Marketing review; Marketing Heads and Admins were "
+        f"notified. It is now in {pf.get('status')} and waits on the Approvals page. Open: /content/posts/{view['id']}",
+        summary=f"Sent post {view['id']} for review",
+        cards=[_card(view, pf, a["version_number"], "submitted")],
+    )

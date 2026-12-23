@@ -1,30 +1,151 @@
-import { forwardRef, useState } from "react";
-import { Button, Textarea } from "@mantine/core";
-import { IconPlayerStopFilled, IconSend2 } from "@tabler/icons-react";
+import { forwardRef, useId, useMemo, useRef, useState } from "react";
+import { Loader, Textarea, Tooltip } from "@mantine/core";
+import { useMergedRef } from "@mantine/hooks";
+import { IconArrowUp, IconPlayerStopFilled, IconPlus, IconQuote, IconSlash, IconX } from "@tabler/icons-react";
+import type { ComposerFile } from "../../lib/useChatFiles";
+import { IconButton } from "../ui/IconButton";
+import { commandList, matchCommands, type Command, type CommandContext } from "./commands";
+import { ComposerFiles } from "./FileChips";
+import { AddFilesMenu, type FilePickers } from "./FilesTab";
+import { type Picked } from "./files";
+import type { ParagraphQuote } from "./quote";
+import { SlashMenu } from "./SlashMenu";
 
 const MAX_CHARS = 20_000;
+// "/" at the start of the message, and what is typed after it up to the first space: the commands list is open.
+const TYPED_COMMAND_RE = /^\/(\S*)$/;
 
-// Where the person writes. Enter sends, Shift+Enter starts a new line. While the Assistant is answering, Stop
-// takes the place of Send; while it waits for answers, what is typed here is taken as the answer.
+// Where the person writes, as in Claude: one rounded box with the paragraph they pointed at, the files, the text, and
+// a row of tools under it ("+" adds files or a folder, "/" lists the commands, the round button sends). Enter sends,
+// Shift+Enter starts a new line; typing "/" at the start lists the commands. Send waits until the files are uploaded,
+// and a message can be files alone. While the Assistant is answering, Stop takes the place of Send; while it waits for
+// answers, what is sent here is taken as the answer; while it waits for a go-ahead, it means "not that, do this".
 export const Composer = forwardRef<
   HTMLTextAreaElement,
   {
     streaming: boolean;
     sending: boolean;
     waitingForAnswers: boolean;
+    waitingForGoAhead: boolean;
     stopping: boolean;
+    /** Stop was pressed while a post is being made or changed: that step finishes first. */
+    stoppingAfterAction: boolean;
+    /** The files in the message box. */
+    files: ComposerFile[];
+    /** Some files are still uploading. */
+    filesBusy: boolean;
+    /** Why some picked files were not added. */
+    fileNote: string | null;
+    /** The paragraph the person pointed at in the Post tab: the message is about it. */
+    quote: ParagraphQuote | null;
+    /** What the "/" commands may name (the post shown in the work panel). */
+    commandContext: CommandContext;
+    onDismissFileNote: () => void;
+    onAddFiles: (picked: Picked[]) => void;
+    onRemoveFile: (file: ComposerFile) => void;
+    onClearQuote: () => void;
+    onNewChat: () => void;
     onSend: (text: string) => Promise<boolean>;
     onStop: () => void;
   }
->(function Composer({ streaming, sending, waitingForAnswers, stopping, onSend, onStop }, ref) {
+>(function Composer(
+  {
+    streaming,
+    sending,
+    waitingForAnswers,
+    waitingForGoAhead,
+    stopping,
+    stoppingAfterAction,
+    files,
+    filesBusy,
+    fileNote,
+    quote,
+    commandContext,
+    onDismissFileNote,
+    onAddFiles,
+    onRemoveFile,
+    onClearQuote,
+    onNewChat,
+    onSend,
+    onStop,
+  },
+  ref,
+) {
   const [text, setText] = useState("");
+  const [focused, setFocused] = useState(false);
+  // The commands list opened with the "/" button over a message that doesn't start with "/".
+  const [byButton, setByButton] = useState(false);
+  // Esc closed the list over this text: it stays closed while the person goes on typing the same thing.
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const [active, setActive] = useState(0);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const merged = useMergedRef(ref, input);
+  const pickers = useRef<FilePickers>(null);
+  const menuId = useId();
+
+  const typed = TYPED_COMMAND_RE.exec(text);
+  const query = typed ? typed[1] : "";
+  const all = useMemo(() => commandList(commandContext), [commandContext]);
+  const items = useMemo(() => matchCommands(all, query), [all, query]);
+  const menuOpen =
+    focused && (byButton || (typed !== null && !(dismissed !== null && text.startsWith(dismissed))));
+  const activeIndex = Math.min(active, Math.max(items.length - 1, 0));
+
   const blocked = streaming || sending;
-  const canSend = !blocked && text.trim().length > 0 && text.length <= MAX_CHARS;
+  const ready = files.filter((f) => f.status === "ready").length;
+  const canSend = !blocked && !filesBusy && (text.trim().length > 0 || ready > 0) && text.length <= MAX_CHARS;
+
+  // The caret goes after the command's words (where the post number or the request goes), or to the end.
+  const caretAt = (at: number | null) =>
+    requestAnimationFrame(() => {
+      const el = input.current;
+      if (!el) return;
+      el.focus();
+      const pos = at ?? el.value.length;
+      el.setSelectionRange(pos, pos);
+    });
+
+  const closeMenu = () => {
+    setByButton(false);
+    if (typed) setDismissed(text);
+  };
+
+  const choose = (command: Command) => {
+    setByButton(false);
+    setDismissed(null);
+    setActive(0);
+    if (command.action) {
+      if (typed) setText("");
+      if (command.action === "files") pickers.current?.files();
+      else if (command.action === "folder") pickers.current?.folder();
+      else onNewChat();
+      return;
+    }
+    // Opened with the button over a message: the command's words go first and the message moves to the next line.
+    const words = command.text ?? "";
+    const rest = typed ? "" : text.trim();
+    setText(rest ? `${words}\n${rest}` : words);
+    caretAt(rest ? words.length : null);
+  };
 
   const send = async () => {
     if (!canSend) return;
     if (await onSend(text.trim())) setText("");
   };
+
+  const hint = stoppingAfterAction
+    ? "Stopping after the current step: a post being made or changed always finishes first."
+    : filesBusy
+      ? "Uploading the files: Send waits until they are ready."
+      : "Enter to send · Shift+Enter for a new line · / for commands · It asks before it makes, rewrites or submits a post, and can't approve, schedule or post.";
+
+  const placeholder = waitingForGoAhead
+    ? "Press Go ahead above, or type what to do instead…"
+    : waitingForAnswers
+      ? "Answer above, or type your answer here…"
+      : quote
+        ? `What should change in paragraph ${quote.paragraph}? Or ask about it…`
+        : "Ask anything, or type / for commands";
 
   return (
     <form
@@ -34,51 +155,157 @@ export const Composer = forwardRef<
         void send();
       }}
     >
-      <Textarea
-        ref={ref}
-        className="ui-composer-input"
-        aria-label="Message to the Assistant"
-        placeholder={
-          waitingForAnswers
-            ? "Answer above, or type your answer here…"
-            : "Ask about topics, posts, videos or brand assets…"
-        }
-        autosize
-        minRows={1}
-        maxRows={8}
-        value={text}
-        onChange={(e) => setText(e.currentTarget.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            void send();
-          }
-        }}
-        error={text.length > MAX_CHARS ? `At most ${MAX_CHARS.toLocaleString()} characters.` : undefined}
-      />
-      {streaming ? (
-        <Button
-          type="button"
-          variant="danger"
-          leftSection={<IconPlayerStopFilled size={16} aria-hidden="true" />}
-          onClick={onStop}
-          loading={stopping}
-        >
-          Stop
-        </Button>
-      ) : (
-        <Button
-          type="submit"
-          leftSection={<IconSend2 size={18} stroke={1.75} aria-hidden="true" />}
-          disabled={!canSend}
-          loading={sending}
-        >
-          Send
-        </Button>
-      )}
-      <p className="ui-composer-hint">
-        Enter to send · Shift+Enter for a new line · The Assistant only looks things up; it can't change, approve or
-        post anything.
+      <div className="ui-composer-box" data-focused={focused || undefined}>
+        {menuOpen && (
+          <SlashMenu
+            id={menuId}
+            items={items}
+            active={activeIndex}
+            query={query}
+            grouped={!query}
+            onChoose={choose}
+            onHover={setActive}
+          />
+        )}
+        {quote && (
+          <div className="ui-composer-quote">
+            <IconQuote size={16} stroke={1.75} aria-hidden="true" />
+            <div className="ui-composer-quote-text">
+              <span className="ui-composer-quote-where">
+                Post {quote.postId} · Version {quote.version} · Paragraph {quote.paragraph}
+              </span>
+              <span className="ui-composer-quote-body">{quote.text}</span>
+            </div>
+            <IconButton label="Remove the paragraph" onClick={onClearQuote}>
+              <IconX size={14} stroke={2} aria-hidden="true" />
+            </IconButton>
+          </div>
+        )}
+        <ComposerFiles files={files} onRemove={onRemoveFile} />
+        {fileNote && (
+          <p className="ui-composer-note" role="status">
+            <span>{fileNote}</span>
+            <IconButton label="Dismiss" onClick={onDismissFileNote}>
+              <IconX size={14} stroke={2} aria-hidden="true" />
+            </IconButton>
+          </p>
+        )}
+        <Textarea
+          ref={merged}
+          variant="unstyled"
+          className="ui-composer-input"
+          aria-label="Message to the Assistant"
+          aria-controls={menuOpen ? menuId : undefined}
+          aria-expanded={menuOpen}
+          aria-haspopup="listbox"
+          aria-autocomplete="list"
+          aria-activedescendant={menuOpen && items.length ? `${menuId}-${activeIndex}` : undefined}
+          role="combobox"
+          placeholder={placeholder}
+          autosize
+          minRows={1}
+          maxRows={10}
+          value={text}
+          onFocus={() => setFocused(true)}
+          onBlur={() => {
+            setFocused(false);
+            setByButton(false);
+          }}
+          onChange={(e) => {
+            const value = e.currentTarget.value;
+            setText(value);
+            setActive(0);
+            if (dismissed !== null && !value.startsWith(dismissed)) setDismissed(null);
+          }}
+          onPaste={(e) => {
+            // A pasted screenshot or copied files (not text) are added as files.
+            const pasted = [...e.clipboardData.files];
+            if (pasted.length && !e.clipboardData.getData("text/plain")) {
+              e.preventDefault();
+              onAddFiles(pasted.map((file) => ({ file, folder: null })));
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (menuOpen) {
+              const n = items.length;
+              if (e.key === "ArrowDown" && n) {
+                e.preventDefault();
+                setActive((activeIndex + 1) % n);
+                return;
+              }
+              if (e.key === "ArrowUp" && n) {
+                e.preventDefault();
+                setActive((activeIndex - 1 + n) % n);
+                return;
+              }
+              if (((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") && n) {
+                e.preventDefault();
+                choose(items[activeIndex]);
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                closeMenu();
+                return;
+              }
+            }
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              void send();
+            }
+          }}
+          error={text.length > MAX_CHARS ? `At most ${MAX_CHARS.toLocaleString()} characters.` : undefined}
+        />
+        <div className="ui-composer-bar">
+          <AddFilesMenu onAdd={onAddFiles} pickers={pickers}>
+            <IconButton label="Add files or a folder" noTooltip className="ui-composer-tool">
+              <IconPlus size={18} stroke={1.75} aria-hidden="true" />
+            </IconButton>
+          </AddFilesMenu>
+          <IconButton
+            label="Commands (/)"
+            className="ui-composer-tool"
+            data-on={menuOpen || undefined}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              if (menuOpen) {
+                closeMenu();
+                return;
+              }
+              setDismissed(null);
+              setActive(0);
+              if (!text.trim()) setText("/");
+              else if (!typed) setByButton(true);
+              input.current?.focus();
+            }}
+          >
+            <IconSlash size={18} stroke={1.75} aria-hidden="true" />
+          </IconButton>
+          {streaming ? (
+            <Tooltip label={stopping ? "Stopping…" : "Stop"} openDelay={400} withinPortal>
+              <button
+                type="button"
+                className="ui-composer-send"
+                data-stop
+                aria-label={stopping ? "Stopping" : "Stop"}
+                disabled={stopping}
+                onClick={onStop}
+              >
+                {stopping ? <Loader size={14} color="var(--text-primary)" /> : <IconPlayerStopFilled size={14} aria-hidden="true" />}
+              </button>
+            </Tooltip>
+          ) : (
+            <Tooltip label="Send (Enter)" openDelay={400} withinPortal>
+              <button type="submit" className="ui-composer-send" aria-label="Send" disabled={!canSend}>
+                {sending ? <Loader size={14} color="var(--text-on-accent)" /> : <IconArrowUp size={18} stroke={2.25} aria-hidden="true" />}
+              </button>
+            </Tooltip>
+          )}
+        </div>
+      </div>
+      <p className="ui-composer-hint" aria-live="polite">
+        {hint}
       </p>
     </form>
   );

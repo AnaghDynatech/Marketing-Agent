@@ -85,6 +85,10 @@ def to_responses_input(messages: list[ChatMessage], provider: str, model: str) -
                 outputs.append({"type": "function_call_output", "call_id": b["tool_use_id"], "output": _output_value(content)})
             elif t == "text" and b.get("text"):
                 parts.append({"type": "input_text", "text": b["text"]})
+            elif t == "image" and b.get("data"):
+                # An image a person added to their chat, described once by the small model (agent/files.py).
+                media = b.get("media_type") or "image/jpeg"
+                parts.append({"type": "input_image", "image_url": f"data:{media};base64,{b['data']}"})
         if outputs:
             if parts:
                 # Text after tool results (the <current_state> snapshot) rides inside the last tool output: a new user

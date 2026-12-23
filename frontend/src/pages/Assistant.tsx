@@ -1,30 +1,56 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type DragEvent,
+} from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Button, Drawer, Modal, TextInput } from "@mantine/core";
-import { useMediaQuery } from "@mantine/hooks";
-import { IconMessageChatbot, IconMessages, IconNotebook } from "@tabler/icons-react";
+import { useElementSize, useLocalStorage, useMediaQuery } from "@mantine/hooks";
+import { IconFileUpload, IconLayoutSidebarRightExpand, IconMessageChatbot, IconMessages } from "@tabler/icons-react";
 import * as api from "../api";
 import { useAuth } from "../auth/AuthContext";
 import { ChatList } from "../components/assistant/ChatList";
+import type { CommandContext } from "../components/assistant/commands";
 import { Composer } from "../components/assistant/Composer";
+import { dragHasFiles, fromDrop, TYPES_TEXT } from "../components/assistant/files";
+import { FilesTab } from "../components/assistant/FilesTab";
+import { chatFocus, touchKey } from "../components/assistant/focus";
 import { NotebookPanel } from "../components/assistant/NotebookPanel";
+import { PostTab, type PostTabChange, type PostTabDraft } from "../components/assistant/PostTab";
+import { quoteBlock, type ParagraphQuote } from "../components/assistant/quote";
 import { Thread, ThreadWelcome } from "../components/assistant/Thread";
+import { TopicTab } from "../components/assistant/TopicTab";
 import { buildTurns } from "../components/assistant/turns";
+import { WorkPanel, type PanelTab } from "../components/assistant/WorkPanel";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { EmptyPanel } from "../components/ui/EmptyPanel";
 import { Notice } from "../components/ui/Notice";
 import { PageHeader } from "../components/ui/PageHeader";
-import type { AgentEvent, LiveRun } from "../lib/agentStream";
+import { ACTION_TOOLS, type AgentEvent, type LiveRun } from "../lib/agentStream";
 import { notify } from "../lib/notify";
 import { useAssistantRun } from "../lib/useAssistantRun";
+import { useChatFiles } from "../lib/useChatFiles";
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-// Panels beside the chat: the chat list from 900px up, the notebook from 1280px up; below that each opens in a
-// drawer from the page header.
-const WIDE_QUERY = "(min-width: 80em)";
-const MEDIUM_QUERY = "(min-width: 56.25em)";
-// On a phone the notebook drawer takes the whole width (the 320px chats drawer already fits).
+// What sits beside the chat follows the page's own width (folding the app's menu gives more room): the work panel
+// (post · topic · files · notebook) from PANEL_AT, the chat list too from BOTH_AT, the chat list alone (panel closed) from
+// LIST_AT. What doesn't fit opens in a drawer from the page header.
+const LIST_AT = 720;
+const PANEL_AT = 980;
+const BOTH_AT = 1300;
+const LIST_WIDTH = 264;
+const GAP = 14;
+const GUTTERS = 48; // the page body's padding, left and right
+const CHAT_MIN = 420; // the panel never squeezes the chat below this
+const PANEL_MIN = 360;
+const PANEL_DEFAULT = 440;
+// On a phone the panel's drawer takes the whole width (the 320px chats drawer already fits).
 const PHONE_QUERY = "(max-width: 30em)";
 
 export default function Assistant() {
@@ -32,9 +58,8 @@ export default function Assistant() {
   const navigate = useNavigate();
   const params = useParams();
   const chatId = params.chatId ? Number(params.chatId) : null;
-  const wide = useMediaQuery(WIDE_QUERY);
-  const medium = useMediaQuery(MEDIUM_QUERY);
   const phone = useMediaQuery(PHONE_QUERY);
+  const { ref: bodyRef, width: measured } = useElementSize<HTMLDivElement>();
 
   const [chats, setChats] = useState<api.AssistantChat[] | null>(null);
   const [chatsError, setChatsError] = useState<string | null>(null);
@@ -50,10 +75,29 @@ export default function Assistant() {
   const [deleting, setDeleting] = useState<api.AssistantChat | null>(null);
   const [busyDialog, setBusyDialog] = useState(false);
   const [chatsOpen, setChatsOpen] = useState(false);
-  const [notebookOpen, setNotebookOpen] = useState(false);
+  const [panelDrawer, setPanelDrawer] = useState(false);
+  const [panelOpen, setPanelOpen] = useLocalStorage({ key: "assistant-panel-open", defaultValue: true });
+  const [panelWidth, setPanelWidth] = useLocalStorage({ key: "assistant-panel-width", defaultValue: PANEL_DEFAULT });
+  // What the person picked in the panel; it holds until the Assistant works on something else (the key changes).
+  const [tabPick, setTabPick] = useState<{ chat: number | null; key: string; tab: PanelTab } | null>(null);
+  const [pick, setPick] = useState<{ chat: number | null; key: string; post?: number; topic?: number } | null>(null);
+  const [postTopic, setPostTopic] = useState<{ postId: number; topicId: number | null } | null>(null);
+  const [noteEditing, setNoteEditing] = useState(false);
+  // Notes the Assistant saved or changed while this chat is open, marked New in the notebook.
+  const [newNotes, setNewNotes] = useState<{ chat: number | null; ids: Set<number> }>({ chat: null, ids: new Set() });
+  // The paragraph the person pointed at in the Post tab ("Ask about this"): their next message in that chat is about it.
+  const [quote, setQuote] = useState<{ chat: number | null; quote: ParagraphQuote } | null>(null);
+  // The post and version the Post tab shows, for the message box's "/" commands.
+  const [shownVersion, setShownVersion] = useState<{ postId: number; version: number } | null>(null);
 
   const chatIdRef = useRef(chatId);
   const started = useRef<{ chat: api.AssistantChatDetail; runId: number } | null>(null);
+  // A chat made for the first file added in a new chat: opened without loading it.
+  const drafted = useRef<api.AssistantChat | null>(null);
+  const creating = useRef<Promise<number> | null>(null);
+  const [creatingChat, setCreatingChat] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0);
   const scroller = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const stickToBottom = useRef(true);
@@ -93,6 +137,8 @@ export default function Assistant() {
         setChats((prev) => prev?.map((c) => (c.id === event.conversation_id ? { ...c, title: event.title } : c)) ?? prev);
         setChat((prev) => (prev && prev.id === event.conversation_id ? { ...prev, title: event.title } : prev));
       } else if (event.type === "notebook_updated") {
+        const chat = chatIdRef.current;
+        setNewNotes((prev) => ({ chat, ids: new Set([...(prev.chat === chat ? prev.ids : []), event.note_id]) }));
         void loadNotebook();
       }
     },
@@ -134,9 +180,16 @@ export default function Assistant() {
     setChatError(null);
     setStopping(false);
     setChatsOpen(false);
+    setPanelDrawer(false);
     stickToBottom.current = true;
     if (chatId === null || !token) {
       setChat(null);
+      return;
+    }
+    const draft = drafted.current;
+    if (draft && draft.id === chatId) {
+      drafted.current = null;
+      setChat({ ...draft, messages: [] });
       return;
     }
     const fresh = started.current;
@@ -163,9 +216,40 @@ export default function Assistant() {
     };
   }, [chatId, token, follow, stopFollowing, clear]);
 
+  // ---- files ---------------------------------------------------------------
+
+  // Files belong to a chat: the first file added in a new chat makes the chat (and opens it).
+  const ensureChat = useCallback(async (): Promise<number> => {
+    if (chatIdRef.current !== null) return chatIdRef.current;
+    if (!token) throw new Error("Sign in again to add files.");
+    if (!creating.current) {
+      setCreatingChat(true);
+      creating.current = api
+        .createAssistantChat(token)
+        .then((created) => {
+          drafted.current = created;
+          chatIdRef.current = created.id;
+          setChats((prev) => [created, ...(prev ?? []).filter((c) => c.id !== created.id)]);
+          navigate(`/assistant/${created.id}`);
+          return created.id;
+        })
+        .finally(() => {
+          creating.current = null;
+          setCreatingChat(false);
+        });
+    }
+    return creating.current;
+  }, [token, navigate]);
+
+  const chatFiles = useChatFiles({ token, chatId, ensureChat });
+  const filesBusy = chatFiles.busy || creatingChat;
+
   // ---- sending -------------------------------------------------------------
 
-  const startTurn = async (send: (id: number) => Promise<api.AssistantTurnStart>): Promise<boolean> => {
+  const startTurn = async (
+    send: (id: number) => Promise<api.AssistantTurnStart>,
+    onStarted?: (turn: api.AssistantTurnStart) => void,
+  ): Promise<boolean> => {
     if (!token) return false;
     setSending(true);
     setLastNotices([]);
@@ -174,6 +258,7 @@ export default function Assistant() {
         // A new chat is made with its first message.
         const created = await api.createAssistantChat(token);
         const turn = await send(created.id);
+        onStarted?.(turn);
         started.current = { chat: { ...created, messages: [turn.message] }, runId: turn.run_id };
         // The list may already hold it, when its first load came back after the chat was made.
         setChats((prev) => [created, ...(prev ?? []).filter((c) => c.id !== created.id)]);
@@ -181,6 +266,7 @@ export default function Assistant() {
         return true;
       }
       const turn = await send(chat.id);
+      onStarted?.(turn);
       setChat((prev) => {
         if (!prev) return prev;
         const known = prev.messages.some((m) => m.id === turn.message.id);
@@ -201,9 +287,27 @@ export default function Assistant() {
     }
   };
 
-  const sendText = (text: string) => startTurn((id) => api.sendAssistantMessage(token!, id, text));
+  const activeQuote = quote && quote.chat === chatId ? quote.quote : null;
+  const sendText = (text: string) => {
+    const fileIds = chatFiles.pendingIds;
+    // A message about a paragraph the person pointed at starts with it, quoted (the Assistant changes only that one).
+    const about = activeQuote;
+    const body = about ? quoteBlock(about) + text : text;
+    return startTurn(
+      (id) => api.sendAssistantMessage(token!, id, body, fileIds),
+      (turn) => {
+        if (fileIds.length) chatFiles.markSent(turn.message.id, fileIds);
+      },
+    ).then((ok) => {
+      if (ok && about) setQuote(null);
+      // Refused (a file was removed or sent in another tab): show the chat's files as they are now.
+      if (!ok && fileIds.length) void chatFiles.reload();
+      return ok;
+    });
+  };
   const sendAnswers = (answers: Record<string, string>) =>
     void startTurn((id) => api.answerAssistantQuestions(token!, id, answers));
+  const decide = (approved: boolean) => void startTurn((id) => api.confirmAssistantAction(token!, id, approved));
 
   const stop = async () => {
     if (!token || !chat) return;
@@ -252,8 +356,97 @@ export default function Assistant() {
   const streaming = live?.status === "streaming";
   const turns = useMemo(() => buildTurns(chat?.messages ?? [], live, lastNotices), [chat, live, lastNotices]);
   const leaf = chat?.messages[chat.messages.length - 1];
-  const pendingQuestionId =
-    !streaming && leaf?.role === "tool" && leaf.status === "pending" && leaf.meta.questions?.length ? leaf.id : null;
+  const waiting = !streaming && leaf?.role === "tool" && leaf.status === "pending" ? leaf : null;
+  const pendingQuestionId = waiting?.meta.questions?.length ? waiting.id : null;
+  const pendingConfirmId = waiting?.meta.confirm && !waiting.meta.confirm.decision ? waiting.id : null;
+  // A post being made or changed can't be cut off halfway: Stop takes effect after it.
+  const actionRunning = Boolean(
+    live?.steps.some((s) => s.tools.some((t) => t.status === "running" && ACTION_TOOLS.has(t.name))),
+  );
+
+  // ---- the work panel: what the chat is working on --------------------------
+
+  const focus = useMemo(() => chatFocus(chat?.messages ?? [], live), [chat, live]);
+  const making = live?.steps.flatMap((s) => s.tools).find((t) => t.name === "generate_post" && t.status === "running");
+  const makingSince = making?.startedAt ?? null;
+  // The edit written last in this reply: the Post tab shows its words in place while they come (and until the post is
+  // read again), and the tab follows each new edit.
+  const editTool = live?.steps
+    .flatMap((s) => s.tools)
+    .filter((t) => t.draft)
+    .pop();
+  const editDraft: PostTabDraft | null = editTool?.draft
+    ? { ...editTool.draft, finished: editTool.status !== "running" }
+    : null;
+  // The latest before-and-after in this reply: the Post tab marks the paragraphs it put in.
+  const lastChange = useMemo(() => {
+    let found: PostTabChange | null = null;
+    for (const step of live?.steps ?? []) {
+      for (const [i, card] of step.cards.entries()) {
+        if (!card.change) continue;
+        const key = `${live?.runId}:${step.key}:${i}`;
+        found = { key, postId: card.post_id, version: card.version_number, parts: card.change.parts };
+      }
+    }
+    return found;
+  }, [live]);
+  const lastKey =
+    touchKey(focus.last) + (makingSince !== null ? "|making" : "") + (editTool ? `|edit:${editTool.id}` : "");
+  const picked = pick && pick.chat === chatId && pick.key === lastKey ? pick : null;
+  const shownPost =
+    focus.posts.find((p) => p.postId === picked?.post) ?? focus.posts[focus.posts.length - 1] ?? null;
+  const shownPostTopic = postTopic && shownPost && postTopic.postId === shownPost.postId ? postTopic.topicId : null;
+  const topicIds = [...focus.topics];
+  if (shownPostTopic !== null && !topicIds.includes(shownPostTopic)) topicIds.push(shownPostTopic);
+  const shownTopicId =
+    picked?.topic ??
+    (focus.last?.kind === "topic" ? focus.last.topicId : null) ??
+    shownPostTopic ??
+    focus.topics[focus.topics.length - 1] ??
+    null;
+  const autoTab: PanelTab =
+    makingSince !== null || focus.last?.kind === "post" ? "post" : focus.last?.kind === "topic" ? "topic" : "notebook";
+  const tab: PanelTab = noteEditing
+    ? "notebook"
+    : tabPick && tabPick.chat === chatId && tabPick.key === lastKey
+      ? tabPick.tab
+      : autoTab;
+  const noteCount = notebook ? notebook.notes.filter((n) => n.status !== "archived").length : undefined;
+  const newNoteIds = newNotes.chat === chatId ? newNotes.ids : undefined;
+  const onPostTopic = useCallback((postId: number, topicId: number | null) => setPostTopic({ postId, topicId }), []);
+  const onShownVersion = useCallback((postId: number, version: number) => setShownVersion({ postId, version }), []);
+  const askAbout = useCallback((q: ParagraphQuote) => {
+    setQuote({ chat: chatIdRef.current, quote: q });
+    setPanelDrawer(false);
+    requestAnimationFrame(() => composer.current?.focus());
+  }, []);
+  const commandPostId = shownPost?.postId ?? null;
+  const commandVersion = shownPost
+    ? shownVersion?.postId === shownPost.postId
+      ? shownVersion.version
+      : shownPost.versionNumber
+    : null;
+  const chatHasFiles = Boolean(chatFiles.files?.length);
+  const commandContext = useMemo<CommandContext>(
+    () => ({ post: commandPostId === null ? null : { id: commandPostId, version: commandVersion }, hasFiles: chatHasFiles }),
+    [commandPostId, commandVersion, chatHasFiles],
+  );
+
+  // Layout, from the page's own width (a guess from the window until it is measured).
+  const bodyWidth = measured || (typeof window === "undefined" ? 1200 : window.innerWidth - 300);
+  const panelFits = bodyWidth >= PANEL_AT;
+  const panelBeside = panelFits && panelOpen;
+  const listBeside = bodyWidth >= LIST_AT && (!panelBeside || bodyWidth >= BOTH_AT);
+  const room = bodyWidth - GUTTERS - GAP - (listBeside ? LIST_WIDTH + GAP : 0) - CHAT_MIN;
+  const panelMax = Math.max(PANEL_MIN, Math.min(Math.round(bodyWidth * 0.6), room));
+  const clampWidth = (w: number) => Math.round(Math.min(panelMax, Math.max(PANEL_MIN, w)));
+  const width = clampWidth(panelWidth);
+
+  // A new post opens the panel beside the chat, if it was closed.
+  const madeKey = live?.steps.flatMap((s) => s.cards).filter((c) => c.action === "made").map((c) => c.post_id).join(",");
+  useEffect(() => {
+    if (madeKey) setPanelOpen(true);
+  }, [madeKey, setPanelOpen]);
 
   // Keep the newest words in view while the reply is written, unless the person scrolled up to read.
   useLayoutEffect(() => {
@@ -272,9 +465,10 @@ export default function Assistant() {
     return () => observer.disconnect();
   }, []);
 
+  // Back to the message box after a reply, unless a question card is waiting: it takes the keys then.
   useEffect(() => {
-    if (!streaming && !sending) composer.current?.focus();
-  }, [streaming, sending, chatId]);
+    if (!streaming && !sending && pendingQuestionId === null) composer.current?.focus();
+  }, [streaming, sending, chatId, pendingQuestionId]);
 
   const chatList = (
     <ChatList
@@ -291,14 +485,58 @@ export default function Assistant() {
       onDelete={(c) => setDeleting(c)}
     />
   );
-  const notebookPanel = (
-    <NotebookPanel
-      notebook={notebook}
-      error={notebookError}
-      showArchived={showArchived}
-      onShowArchived={setShowArchived}
-      onRetry={() => void loadNotebook()}
-      onChanged={() => void loadNotebook()}
+  const workPanel = (beside: boolean) => (
+    <WorkPanel
+      tab={tab}
+      onTab={(t) => setTabPick({ chat: chatId, key: lastKey, tab: t })}
+      counts={{ files: chatFiles.files?.length || undefined, notebook: noteCount }}
+      post={
+        <PostTab
+          posts={focus.posts}
+          postId={shownPost?.postId ?? null}
+          versionNumber={shownPost?.versionNumber ?? null}
+          reloadKey={`${shownPost?.postId ?? ""}:${shownPost?.cards ?? 0}`}
+          makingSince={makingSince}
+          draft={editDraft}
+          change={lastChange}
+          onSelectPost={(id) => setPick({ chat: chatId, key: lastKey, post: id })}
+          onTopic={onPostTopic}
+          onShown={onShownVersion}
+          onAskAbout={askAbout}
+        />
+      }
+      topic={
+        <TopicTab
+          topics={topicIds}
+          topicId={shownTopicId}
+          onSelectTopic={(id) => setPick({ chat: chatId, key: lastKey, post: picked?.post, topic: id })}
+        />
+      }
+      files={
+        <FilesTab
+          files={chatFiles.files}
+          hasChat={chatId !== null}
+          error={chatFiles.error}
+          onRetry={() => void chatFiles.reload()}
+          onAdd={(picked) => void chatFiles.add(picked)}
+          onDownload={(file) => void chatFiles.download(file)}
+          onRemove={chatFiles.remove}
+        />
+      }
+      notebook={
+        <NotebookPanel
+          notebook={notebook}
+          error={notebookError}
+          showArchived={showArchived}
+          onShowArchived={setShowArchived}
+          onRetry={() => void loadNotebook()}
+          onChanged={() => void loadNotebook()}
+          newIds={newNoteIds}
+          onEditingChange={setNoteEditing}
+        />
+      }
+      onClose={beside ? () => setPanelOpen(false) : undefined}
+      resize={beside ? { width, min: PANEL_MIN, max: panelMax, onWidth: (w) => setPanelWidth(clampWidth(w)) } : undefined}
     />
   );
 
@@ -325,17 +563,49 @@ export default function Assistant() {
       </div>
     );
   } else if (turns.length === 0) {
-    main = <ThreadWelcome onPick={(text) => void sendText(text)} disabled={sending} />;
+    main = <ThreadWelcome onPick={(text) => void sendText(text)} disabled={sending || filesBusy} />;
   } else {
     main = (
       <Thread
         turns={turns}
         interactiveQuestionId={pendingQuestionId}
+        interactiveConfirmId={pendingConfirmId}
         answering={sending}
         onAnswer={sendAnswers}
+        onDecide={decide}
+        onOpenFile={(file) => void chatFiles.download(file)}
       />
     );
   }
+
+  // Files dropped on the chat (a folder's files too) go into the message box.
+  const canDrop = chatError !== "404";
+  const dropHandlers = canDrop
+    ? {
+        onDragEnter: (e: DragEvent) => {
+          if (!dragHasFiles(e.dataTransfer)) return;
+          e.preventDefault();
+          dragDepth.current += 1;
+          setDragging(true);
+        },
+        onDragOver: (e: DragEvent) => {
+          if (!dragHasFiles(e.dataTransfer)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+        },
+        onDragLeave: () => {
+          dragDepth.current = Math.max(0, dragDepth.current - 1);
+          if (dragDepth.current === 0) setDragging(false);
+        },
+        onDrop: (e: DragEvent) => {
+          if (!dragHasFiles(e.dataTransfer)) return;
+          e.preventDefault();
+          dragDepth.current = 0;
+          setDragging(false);
+          void fromDrop(e.dataTransfer).then((picked) => chatFiles.add(picked));
+        },
+      }
+    : {};
 
   const title = chat?.title ?? (chatId === null ? "New chat" : "Assistant");
   return (
@@ -344,10 +614,10 @@ export default function Assistant() {
         icon={IconMessageChatbot}
         eyebrow="Assistant"
         title={title}
-        description="Ask about topics, posts, videos and brand assets. Your chats are private; the notebook is shared."
+        description="Ask about topics, posts, videos and your own files, or have it make and edit posts. Your chats and files are private; the notebook is shared."
         actions={
           <>
-            {!medium && (
+            {!listBeside && (
               <Button
                 variant="default"
                 leftSection={<IconMessages size={18} stroke={1.75} aria-hidden="true" />}
@@ -356,21 +626,34 @@ export default function Assistant() {
                 Chats
               </Button>
             )}
-            {!wide && (
+            {!panelBeside && (
               <Button
                 variant="default"
-                leftSection={<IconNotebook size={18} stroke={1.75} aria-hidden="true" />}
-                onClick={() => setNotebookOpen(true)}
+                leftSection={<IconLayoutSidebarRightExpand size={18} stroke={1.75} aria-hidden="true" />}
+                onClick={() => (panelFits ? setPanelOpen(true) : setPanelDrawer(true))}
               >
-                Notebook
+                Show panel
               </Button>
             )}
           </>
         }
       />
-      <div className="ui-page-body ui-assistant" data-wide={wide || undefined} data-medium={medium || undefined}>
-        {medium && chatList}
-        <section className="ui-chat" aria-label="Chat">
+      <div
+        ref={bodyRef}
+        className="ui-page-body ui-assistant"
+        data-list={listBeside || undefined}
+        data-panel={panelBeside || undefined}
+        style={{ "--panel-width": `${width}px` } as CSSProperties}
+      >
+        {listBeside && chatList}
+        <section className="ui-chat" aria-label="Chat" {...dropHandlers}>
+          {dragging && (
+            <div className="ui-chat-drop" aria-hidden="true">
+              <IconFileUpload size={28} stroke={1.75} />
+              <p className="ui-chat-drop-title">Drop files or folders to add them</p>
+              <p className="ui-chat-drop-text">{TYPES_TEXT}, up to 10 MB each. They go with your next message.</p>
+            </div>
+          )}
           <div
             className="ui-chat-scroll"
             ref={scroller}
@@ -388,25 +671,37 @@ export default function Assistant() {
               sending={sending}
               stopping={stopping}
               waitingForAnswers={pendingQuestionId !== null}
+              waitingForGoAhead={pendingConfirmId !== null}
+              stoppingAfterAction={stopping && actionRunning}
+              files={chatFiles.chips}
+              filesBusy={filesBusy}
+              fileNote={chatFiles.note}
+              quote={activeQuote}
+              commandContext={commandContext}
+              onDismissFileNote={chatFiles.dismissNote}
+              onAddFiles={(picked) => void chatFiles.add(picked)}
+              onRemoveFile={(file) => void chatFiles.removeChip(file)}
+              onClearQuote={() => setQuote(null)}
+              onNewChat={() => navigate("/assistant")}
               onSend={sendText}
               onStop={() => void stop()}
             />
           )}
         </section>
-        {wide && notebookPanel}
+        {panelBeside && workPanel(true)}
       </div>
 
-      <Drawer opened={chatsOpen && !medium} onClose={() => setChatsOpen(false)} title="Your chats" size={320}>
+      <Drawer opened={chatsOpen && !listBeside} onClose={() => setChatsOpen(false)} title="Your chats" size={320}>
         <div className="ui-assistant-drawer">{chatList}</div>
       </Drawer>
       <Drawer
-        opened={notebookOpen && !wide}
-        onClose={() => setNotebookOpen(false)}
-        title="Notebook"
+        opened={panelDrawer && !panelFits}
+        onClose={() => setPanelDrawer(false)}
+        title="Post, topic, files and notebook"
         position="right"
-        size={phone ? "100%" : 400}
+        size={phone ? "100%" : 460}
       >
-        <div className="ui-assistant-drawer">{notebookPanel}</div>
+        <div className="ui-assistant-drawer">{!panelFits && workPanel(false)}</div>
       </Drawer>
 
       <Modal opened={renaming !== null} onClose={() => setRenaming(null)} title="Rename the chat" size={480} centered>

@@ -7,6 +7,9 @@ the shared notebook.
   GET /assistant/runs/{id}/events, a live stream (server-sent events) it can re-attach to after a reload.
 - Notebook: anyone can add a note; only a Marketing Head, Director or Admin can change or archive one. Every change
   is in the Activity log.
+- Files: people add files to their chat as reference material (agent/files.py), then send them with a message. A
+  file is private like its chat (anyone else, an Admin too, gets 404), read back only by its id, and deleted with the
+  chat.
 """
 from __future__ import annotations
 
@@ -15,10 +18,11 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from agent import files as chat_files
 from agent import store
 from agent.loop import NEW_CHAT_TITLE, Person, message_dict
 from agent.notebook import (
@@ -27,7 +31,7 @@ from agent.notebook import (
 from agent.runs import run_manager, sse_format
 from agent.turns import TurnError, begin_turn, start_run
 from app.auth import CurrentUser, get_current_user, require_roles
-from app.db.models import AgentConversation, AgentMessage, AgentNote, AgentRun, AgentTraceEvent
+from app.db.models import AgentConversation, AgentFile, AgentMessage, AgentNote, AgentRun, AgentTraceEvent
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
 
@@ -36,7 +40,7 @@ POLL_SECONDS = 0.1
 
 
 def _person(user: CurrentUser) -> Person:
-    return Person(id=user.id, name=user.name, role=user.role)
+    return Person(id=user.id, name=user.name, role=user.role, email=user.email or "")
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -132,7 +136,8 @@ def rename_chat(conversation_id: int, body: RenameChat, user: CurrentUser = Depe
 
 @router.delete("/conversations/{conversation_id}", status_code=204)
 def delete_chat(conversation_id: int, user: CurrentUser = Depends(get_current_user)) -> None:
-    """Deletes the chat with its messages, runs and traces. Notes saved from it stay in the notebook."""
+    """Deletes the chat with its messages, runs, traces and files (the files on disk too). Notes saved from it stay in
+    the notebook, and posts made with its files keep what they took from them."""
     with store.get_session() as s:
         _own_chat(s, conversation_id, user)
     handle = run_manager.active_run(conversation_id)
@@ -140,12 +145,16 @@ def delete_chat(conversation_id: int, user: CurrentUser = Depends(get_current_us
         run_manager.cancel(conversation_id)
         handle.join(10)  # let the run stop before its chat goes
     with store.get_session() as s:
+        stored = [p for (p,) in s.query(AgentFile.stored_path).filter(AgentFile.conversation_id == conversation_id)]
+        s.query(AgentFile).filter(AgentFile.conversation_id == conversation_id).delete(synchronize_session=False)
         run_ids = [r for (r,) in s.query(AgentRun.id).filter(AgentRun.conversation_id == conversation_id)]
         if run_ids:
             s.query(AgentTraceEvent).filter(AgentTraceEvent.run_id.in_(run_ids)).delete(synchronize_session=False)
         s.query(AgentRun).filter(AgentRun.conversation_id == conversation_id).delete(synchronize_session=False)
         s.query(AgentMessage).filter(AgentMessage.conversation_id == conversation_id).delete(synchronize_session=False)
         s.query(AgentConversation).filter(AgentConversation.id == conversation_id).delete(synchronize_session=False)
+    for path in stored:  # once the rows are gone
+        chat_files.remove_stored(path)
 
 
 # ---------------------------------------------------------------------------
@@ -153,11 +162,18 @@ def delete_chat(conversation_id: int, user: CurrentUser = Depends(get_current_us
 
 
 class SendMessage(BaseModel):
-    text: str = Field(..., min_length=1)
+    text: str = ""
+    # Files added to this chat and not sent yet (POST .../files); a message can be files alone.
+    file_ids: list[int] = Field(default_factory=list, max_length=chat_files.MAX_FILES_PER_MESSAGE)
 
 
 class SendAnswers(BaseModel):
     answers: dict[str, str] = Field(default_factory=dict)
+    note: str | None = None
+
+
+class SendDecision(BaseModel):
+    approved: bool
     note: str | None = None
 
 
@@ -173,15 +189,22 @@ def _start(conversation_id: int, user: CurrentUser, **kwargs: Any) -> dict:
 
 @router.post("/conversations/{conversation_id}/messages", status_code=202)
 def send_message(conversation_id: int, body: SendMessage, user: CurrentUser = Depends(get_current_user)) -> dict:
-    """Sends a message and starts the Assistant's reply. While the Assistant is waiting for answers to its questions,
-    the message is taken as the answer."""
-    return _start(conversation_id, user, text=body.text)
+    """Sends a message, with the files in file_ids, and starts the Assistant's reply. While the Assistant is waiting
+    for answers to its questions, the message is taken as the answer."""
+    return _start(conversation_id, user, text=body.text, file_ids=body.file_ids)
 
 
 @router.post("/conversations/{conversation_id}/answer", status_code=202)
 def answer_questions(conversation_id: int, body: SendAnswers, user: CurrentUser = Depends(get_current_user)) -> dict:
     """Answers the Assistant's waiting questions (question -> answer; none = skipped) and lets it carry on."""
     return _start(conversation_id, user, answers=body.answers, note=body.note)
+
+
+@router.post("/conversations/{conversation_id}/confirm", status_code=202)
+def confirm_action(conversation_id: int, body: SendDecision, user: CurrentUser = Depends(get_current_user)) -> dict:
+    """Go ahead (approved) or Not now on the action the Assistant is waiting to do (making a post, submitting it).
+    Go ahead runs it in the reply this starts; Not now tells the Assistant, which carries on without it."""
+    return _start(conversation_id, user, approved=body.approved, note=body.note)
 
 
 @router.post("/conversations/{conversation_id}/stop")
@@ -229,6 +252,98 @@ async def run_events(
         stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# files in a chat
+
+
+def _own_file(session, file_id: int, user: CurrentUser) -> AgentFile:
+    """A file of one of the person's own chats; anyone else (an Admin too) gets 404, as for the chat."""
+    f = session.get(AgentFile, file_id)
+    conv = session.get(AgentConversation, f.conversation_id) if f is not None else None
+    if f is None or f.user_id != user.id or conv is None or conv.user_id != user.id:
+        raise HTTPException(status_code=404, detail="File not found.")
+    return f
+
+
+@router.post("/conversations/{conversation_id}/files", status_code=201)
+def upload_file(
+    conversation_id: int,
+    file: UploadFile = File(...),
+    folder: str | None = Form(None, max_length=1000),
+    user: CurrentUser = Depends(get_current_user),
+) -> dict:
+    """Adds a file to the chat (it is sent with the next message): checked, its text read (an image described), and
+    kept under a name the server makes. `folder`: the folder it came from, when a folder was added (shown only)."""
+    with store.get_session() as s:
+        _own_chat(s, conversation_id, user)
+        count = s.query(AgentFile).filter(AgentFile.conversation_id == conversation_id).count()
+    if count >= chat_files.MAX_FILES_PER_CHAT:
+        raise HTTPException(
+            status_code=409,
+            detail=f"This chat already has {chat_files.MAX_FILES_PER_CHAT} files, the most it can hold. Remove some, "
+            "or start a new chat.",
+        )
+    data = file.file.read(chat_files.MAX_FILE_BYTES + 1)
+    try:
+        ready = chat_files.prepare(file.filename, folder, data)  # no session held: an image takes a model call
+    except chat_files.FileRejected as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    stored = chat_files.store_bytes(ready.ext, data)
+    try:
+        with store.get_session() as s:
+            _own_chat(s, conversation_id, user)  # still there
+            row = AgentFile(
+                conversation_id=conversation_id, user_id=user.id, name=ready.name, folder=ready.folder,
+                kind=ready.kind, ext=ready.ext, size_bytes=len(data), stored_path=stored, text=ready.text,
+                parts=ready.parts, status="ready", meta=ready.meta,
+            )
+            s.add(row)
+            s.flush()
+            s.refresh(row)
+            return chat_files.file_dict(row)
+    except Exception:
+        chat_files.remove_stored(stored)
+        raise
+
+
+@router.get("/conversations/{conversation_id}/files")
+def list_files(conversation_id: int, user: CurrentUser = Depends(get_current_user)) -> list[dict]:
+    """The chat's files, the oldest first: sent ones (message_id) and ones waiting for the next message."""
+    with store.get_session() as s:
+        _own_chat(s, conversation_id, user)
+        rows = s.query(AgentFile).filter(AgentFile.conversation_id == conversation_id).order_by(AgentFile.id).all()
+        return [chat_files.file_dict(f) for f in rows]
+
+
+@router.delete("/files/{file_id}", status_code=204)
+def delete_file(file_id: int, user: CurrentUser = Depends(get_current_user)) -> None:
+    """Removes a file from its chat (and from disk). A message it was sent with still names it; posts made with it
+    keep what they took from it."""
+    with store.get_session() as s:
+        f = _own_file(s, file_id, user)
+        stored = f.stored_path
+        s.delete(f)
+    chat_files.remove_stored(stored)
+
+
+@router.get("/files/{file_id}/download")
+def download_file(file_id: int, user: CurrentUser = Depends(get_current_user)) -> FileResponse:
+    """The file as it was added, as a download (never shown inline)."""
+    with store.get_session() as s:
+        f = _own_file(s, file_id, user)
+        stored, name, ext = f.stored_path, f.name, f.ext
+    path = chat_files.stored_file(stored)
+    if path is None:
+        raise HTTPException(status_code=404, detail="The file is no longer on the server.")
+    return FileResponse(
+        path,
+        media_type=chat_files.MEDIA_TYPES.get(ext, "application/octet-stream"),
+        filename=name,
+        content_disposition_type="attachment",
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
     )
 
 

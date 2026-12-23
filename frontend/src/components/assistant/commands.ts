@@ -1,0 +1,148 @@
+import {
+  IconBookmark,
+  IconBulb,
+  IconChecklist,
+  IconClipboardCheck,
+  IconFilePlus,
+  IconFileText,
+  IconFiles,
+  IconFolder,
+  IconHash,
+  IconListDetails,
+  IconMessagePlus,
+  IconNotebook,
+  IconPencil,
+  IconPilcrow,
+  IconRefresh,
+  IconSend,
+  IconVideo,
+  type Icon,
+} from "@tabler/icons-react";
+
+// The message box's "/" commands: typing "/" at the start of a message (or pressing the "/" button) lists them, as
+// Claude does. Most put the start of a request in the box for the person to finish and send; a few act at once (add
+// files, a folder, a new chat). The post ones name the post and version shown in the work panel, when there is one.
+
+export type CommandGroup = "Posts" | "Look up" | "Files" | "Notebook" | "Chat";
+export type CommandAction = "files" | "folder" | "new";
+
+export interface Command {
+  /** Typed after "/". */
+  name: string;
+  title: string;
+  /** A second line, when the title needs one. */
+  hint?: string;
+  group: CommandGroup;
+  icon: Icon;
+  /** Put in the message box: the person finishes it and sends. */
+  text?: string;
+  /** Or done at once. */
+  action?: CommandAction;
+}
+
+export interface CommandContext {
+  /** The post and version shown in the work panel. */
+  post: { id: number; version: number | null } | null;
+  /** The chat has files. */
+  hasFiles: boolean;
+}
+
+export const GROUP_ORDER: CommandGroup[] = ["Posts", "Look up", "Files", "Notebook", "Chat"];
+
+export function commandList({ post, hasFiles }: CommandContext): Command[] {
+  const ref = post ? `post ${post.id}${post.version ? ` version ${post.version}` : ""}` : null;
+  const list: (Command | false)[] = [
+    { name: "post", group: "Posts", icon: IconFilePlus, title: "Make a post from a topic", text: "Make a LinkedIn post from topic " },
+    {
+      name: "change",
+      group: "Posts",
+      icon: IconPencil,
+      title: ref ? `Change ${ref}` : "Change a post",
+      text: ref ? `In ${ref}, ` : "In post ",
+    },
+    Boolean(ref) && {
+      name: "paragraph",
+      group: "Posts",
+      icon: IconPilcrow,
+      title: `Change one paragraph of ${ref}`,
+      hint: "Or point at it in the Post tab: Ask about this",
+      text: `In ${ref}, change paragraph `,
+    },
+    {
+      name: "check",
+      group: "Posts",
+      icon: IconChecklist,
+      title: ref ? `Check ${ref}` : "Check a post against the rules",
+      text: ref ? `Check ${ref} against Marketing's rules and the notebook.` : "Check post ",
+    },
+    {
+      name: "hashtags",
+      group: "Posts",
+      icon: IconHash,
+      title: "Change the hashtags",
+      text: ref ? `Change the hashtags of ${ref} to ` : "Change the hashtags of post ",
+    },
+    {
+      name: "fresh",
+      group: "Posts",
+      icon: IconRefresh,
+      title: "Write a fresh version",
+      hint: "Adds a version; it asks you first",
+      text: post ? `Write a fresh version of post ${post.id}.` : "Write a fresh version of post ",
+    },
+    {
+      name: "submit",
+      group: "Posts",
+      icon: IconSend,
+      title: "Send a post for review",
+      hint: "It asks you first",
+      text: ref ? `Submit ${ref} for review.` : "Submit post ",
+    },
+    { name: "topics", group: "Look up", icon: IconBulb, title: "Find topics to post about", text: "Show me the best topics from the last two weeks." },
+    { name: "posts", group: "Look up", icon: IconFileText, title: "Find posts", text: "Show me my posts that are still being written." },
+    {
+      name: "approvals",
+      group: "Look up",
+      icon: IconClipboardCheck,
+      title: "What is waiting for approval",
+      text: "What is waiting for approval right now?",
+    },
+    { name: "videos", group: "Look up", icon: IconVideo, title: "Find saved videos", text: "Which videos did we save recently?" },
+    { name: "files", group: "Files", icon: IconFiles, title: "Add files", hint: "PDF, Word, PowerPoint, Excel, text, images", action: "files" },
+    { name: "folder", group: "Files", icon: IconFolder, title: "Add a folder", action: "folder" },
+    hasFiles && {
+      name: "summarise",
+      group: "Files",
+      icon: IconListDetails,
+      title: "Sum up the files in this chat",
+      text: "Summarise the files I added.",
+    },
+    {
+      name: "remember",
+      group: "Notebook",
+      icon: IconBookmark,
+      title: "Save a rule in the notebook",
+      hint: "Shared with everyone",
+      text: "Remember for every post: ",
+    },
+    { name: "rules", group: "Notebook", icon: IconNotebook, title: "Show the notebook's rules", text: "What rules does the notebook say we follow?" },
+    { name: "new", group: "Chat", icon: IconMessagePlus, title: "Start a new chat", action: "new" },
+  ];
+  return list.filter((c): c is Command => Boolean(c));
+}
+
+/** The commands for what was typed after "/": names that start with it first, then names that contain it, then
+ * titles with a word that starts with it ("/sum" finds /summarise, "/rev" finds /submit: "Send a post for review"). */
+export function matchCommands(list: Command[], query: string): Command[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return list;
+  const inTitle = (c: Command) =>
+    c.title
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .some((word) => word.startsWith(q));
+  const starts = list.filter((c) => c.name.startsWith(q));
+  const inName = list.filter((c) => !starts.includes(c) && c.name.includes(q));
+  const byTitle = list.filter((c) => !starts.includes(c) && !inName.includes(c) && inTitle(c));
+  return [...starts, ...inName, ...byTitle];
+}

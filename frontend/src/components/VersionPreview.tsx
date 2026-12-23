@@ -1,7 +1,12 @@
 import { Tooltip } from "@mantine/core";
 import { IconBan } from "@tabler/icons-react";
 import * as api from "../api";
-import LinkedInPostPreview, { hookFits, splitCaptionAndLink } from "./LinkedInPostPreview";
+import LinkedInPostPreview, {
+  hookFits,
+  splitCaptionAndLink,
+  type JustChanged,
+  type LiveRewrite,
+} from "./LinkedInPostPreview";
 import { hookStatusValue } from "../lib/status";
 import { StatusChip } from "./ui/StatusChip";
 import { Notice } from "./ui/Notice";
@@ -113,6 +118,9 @@ export function VersionPreview({
   compareMode = false,
   onToggleExpand,
   onImageClick,
+  onAskAbout,
+  live,
+  changed,
 }: {
   version: api.ContentVersion;
   foldChars: number;
@@ -120,6 +128,12 @@ export function VersionPreview({
   compareMode?: boolean;
   onToggleExpand: () => void;
   onImageClick?: () => void;
+  /** Pointing at a paragraph of the caption offers "Ask about this" (the Assistant's Post tab). */
+  onAskAbout?: (paragraph: number, text: string) => void;
+  /** The Assistant rewriting the caption: its words show in place as they come (the Assistant's Post tab). */
+  live?: LiveRewrite | null;
+  /** Paragraphs the Assistant has just changed, marked for a few seconds (the Assistant's Post tab). */
+  changed?: JustChanged | null;
 }) {
   const { body, link } = splitCaptionAndLink(version.caption);
   const needsAttention =
@@ -162,6 +176,9 @@ export function VersionPreview({
         compareMode={compareMode}
         onToggleExpand={onToggleExpand}
         onImageClick={onImageClick}
+        onAskAbout={onAskAbout}
+        live={live}
+        changed={changed}
       />
 
       <div className="ui-version-meta">

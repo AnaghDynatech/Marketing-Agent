@@ -293,6 +293,205 @@
 .ui-li-fold {
   white-space: nowrap;
 }
+/* In the Assistant's Post tab each paragraph can be pointed at: hovering it (or tapping it) shows its number and
+   "Ask about this". The gap is the blank line between paragraphs, as LinkedIn shows it. */
+.ui-li-body[data-paragraphs] {
+  display: grid;
+  gap: 21px;
+  white-space: normal;
+}
+.ui-li-para {
+  position: relative;
+  margin: -4px -8px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  outline: none;
+  transition:
+    background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.ui-li-para:hover,
+.ui-li-para:focus-within {
+  background-color: color-mix(in srgb, var(--action-primary) 7%, var(--surface-raised));
+  box-shadow: inset 2px 0 0 var(--action-primary);
+}
+.ui-li-para-text {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.ui-li-para-tools {
+  position: absolute;
+  top: -17px;
+  right: 6px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 2px 2px 2px 10px;
+  border-radius: 999px;
+  background-color: var(--surface-raised);
+  box-shadow:
+    var(--elevation-popover),
+    var(--ring-hairline);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(3px);
+  transition:
+    opacity 0.15s ease,
+    transform 0.15s ease;
+}
+.ui-li-para:hover > .ui-li-para-tools,
+.ui-li-para:focus-within > .ui-li-para-tools {
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+}
+.ui-li-para-number {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.ui-li-para-ask {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 9px 0 7px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--action-primary-gradient);
+  box-shadow: inset 0 1px 0 0 var(--on-accent-highlight);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--text-on-accent);
+  cursor: pointer;
+}
+.ui-li-para-ask:hover {
+  filter: brightness(1.07);
+}
+.ui-li-para-ask:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-li-para,
+  .ui-li-para-tools {
+    transition: none;
+  }
+}
+
+/* ---- The Assistant rewriting the caption (its Post tab): the words come in place with a caret, and a label says
+   what is going on. A paragraph waiting for its first words shows the old text faded ---- */
+.ui-li-body[data-live] {
+  position: relative;
+}
+.ui-li-body[data-live='one'] > .ui-li-para[data-state] {
+  background-color: color-mix(in srgb, var(--action-primary) 7%, var(--surface-raised));
+  box-shadow: inset 2px 0 0 var(--action-primary);
+}
+.ui-li-para[data-state='waiting'] > .ui-li-para-text {
+  color: var(--text-tertiary);
+}
+.ui-li-live-label {
+  position: absolute;
+  top: -17px;
+  right: 6px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px 0 8px;
+  border-radius: 999px;
+  background-color: var(--surface-raised);
+  box-shadow:
+    var(--elevation-popover),
+    var(--ring-hairline);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+/* The whole caption: the label heads it */
+.ui-li-body[data-live='all'] > .ui-li-live-label {
+  position: static;
+  justify-self: start;
+  margin-bottom: -9px;
+}
+
+/* ---- A paragraph the Assistant has just changed: marked green with a "Changed" label for a few seconds, then as
+   before (the animation ends where the paragraph's own look starts) ---- */
+.ui-li-para[data-changed] {
+  animation: ui-para-changed 6s ease-out;
+}
+@keyframes ui-para-changed {
+  0%,
+  100% {
+    background-color: transparent;
+    box-shadow: inset 2px 0 0 transparent;
+  }
+  6%,
+  75% {
+    background-color: var(--diff-added-bg);
+    box-shadow: inset 2px 0 0 var(--diff-added-sign);
+  }
+}
+.ui-li-changed-label {
+  position: absolute;
+  top: -9px;
+  right: 8px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background-color: var(--surface-raised);
+  box-shadow: var(--ring-hairline);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  letter-spacing: 0.02em;
+  color: var(--diff-added-text);
+  opacity: 0;
+  pointer-events: none;
+  animation: ui-changed-label 6s ease-out;
+}
+/* Pointing at the paragraph shows its own tools in that corner instead */
+.ui-li-para:hover > .ui-li-changed-label,
+.ui-li-para:focus-within > .ui-li-changed-label {
+  visibility: hidden;
+}
+@keyframes ui-changed-label {
+  0% {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  6%,
+  75% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* No fading: the mark stays until the reply ends */
+  .ui-li-para[data-changed] {
+    animation: none;
+    background-color: var(--diff-added-bg);
+    box-shadow: inset 2px 0 0 var(--diff-added-sign);
+  }
+  .ui-li-changed-label {
+    animation: none;
+    opacity: 1;
+  }
+}
 .ui-li-more {
   margin-left: 4px;
   padding: 0;

@@ -1,5 +1,9 @@
+import { useCallback } from "react";
+import { Loader } from "@mantine/core";
+import { IconMessageCircle } from "@tabler/icons-react";
 import { Avatar } from "./ui/Avatar";
 import { ImageFrame } from "./ui/ImageFrame";
+import { captionParagraphs } from "./assistant/quote";
 
 const LINK_LINE_RE = /^(https?:\/\/\S+)$/;
 
@@ -56,6 +60,47 @@ export function hookFits(body: string, foldChars: number): boolean {
   return match[0].length <= foldChars;
 }
 
+/** The Assistant rewriting the caption, shown in place while it writes (the Assistant's Post tab). */
+export interface LiveRewrite {
+  /** The paragraph being rewritten (1 = the first line), or null when the whole caption is. */
+  paragraph: number | null;
+  /** The words so far (empty until the first ones come: the old text shows faded meanwhile). */
+  text: string;
+  /** All written: being checked and saved. */
+  saving: boolean;
+  /** What the label on it says ("Writing paragraph 2…", "Saving…"). */
+  label: string;
+}
+
+/** Paragraphs (counted from 0) the Assistant has just changed, marked for a few seconds; a new key marks them again. */
+export interface JustChanged {
+  key: string;
+  paragraphs: number[];
+}
+
+type Shown = { text: string; state?: "writing" | "waiting"; changed?: boolean };
+
+/** The caption's paragraphs as shown: with the words being written in place of the one rewritten. */
+function shownParagraphs(body: string, live: LiveRewrite | null, changed: JustChanged | null): Shown[] {
+  const paragraphs = captionParagraphs(body);
+  if (live && live.paragraph !== null) {
+    const at = live.paragraph - 1;
+    const shown: Shown[] = paragraphs.map((text, i) =>
+      i === at ? { text: live.text || text, state: live.text ? "writing" : "waiting" } : { text },
+    );
+    if (at >= paragraphs.length) shown.push({ text: live.text, state: "writing" });
+    return shown;
+  }
+  if (live) {
+    if (!live.text) return paragraphs.map((text) => ({ text, state: "waiting" }));
+    return captionParagraphs(live.text).map((text) => ({ text, state: "writing" }));
+  }
+  return paragraphs.map((text, i) => ({ text, changed: Boolean(changed?.paragraphs.includes(i)) }));
+}
+
+const reducedMotion = () =>
+  typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
 interface Props {
   body: string;
   link: string | null;
@@ -67,6 +112,12 @@ interface Props {
   compareMode?: boolean;
   onToggleExpand: () => void;
   onImageClick?: () => void;
+  /** Pointing at a paragraph shows its number and "Ask about this" (the whole caption must be shown). */
+  onAskAbout?: (paragraph: number, text: string) => void;
+  /** The Assistant rewriting the caption: its words show in place as they come. */
+  live?: LiveRewrite | null;
+  /** Paragraphs the Assistant has just changed, marked for a few seconds. */
+  changed?: JustChanged | null;
 }
 
 // A LinkedIn-style post: author row, text folded at `foldChars` with "…see more",
@@ -82,9 +133,23 @@ export default function LinkedInPostPreview({
   compareMode = false,
   onToggleExpand,
   onImageClick,
+  onAskAbout,
+  live = null,
+  changed = null,
 }: Props) {
   const isTruncated = body.length > foldChars;
   const visibleText = expanded || !isTruncated ? body : body.slice(0, foldChars);
+  const pointable = Boolean(onAskAbout) && (expanded || !isTruncated) && !compareMode;
+  // The paragraph being rewritten comes into view when the words start (a stable callback: once per paragraph).
+  const intoView = useCallback((el: HTMLDivElement | null) => {
+    el?.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
+  }, []);
+  const label = live && (
+    <span className="ui-li-live-label" aria-hidden="true">
+      <Loader size={10} color="var(--action-primary)" />
+      {live.label}
+    </span>
+  );
 
   return (
     <div className="ui-li-post">
@@ -96,17 +161,76 @@ export default function LinkedInPostPreview({
         </div>
       </div>
 
-      <p className="ui-li-body">
-        {expanded && compareMode ? renderWithHighlightedEnds(visibleText) : visibleText}
-        {!expanded && isTruncated && (
-          <span className="ui-li-fold">
-            …
-            <button type="button" className="ui-li-more" onClick={onToggleExpand} aria-expanded={false}>
-              see more
-            </button>
-          </span>
-        )}
-      </p>
+      {live ? (
+        // The Assistant is rewriting it: the words come in place, with a caret, and nothing can be pointed at.
+        <div className="ui-li-body" data-paragraphs data-live={live.paragraph === null ? "all" : "one"}>
+          {live.paragraph === null && label}
+          {shownParagraphs(body, live, null).map((p, i, all) => (
+            <div
+              key={p.state === "writing" && live.paragraph !== null ? `live-${i}` : i}
+              ref={p.state && live.paragraph !== null ? intoView : undefined}
+              className="ui-li-para"
+              data-state={live.paragraph !== null ? p.state : p.state === "waiting" ? "waiting" : undefined}
+            >
+              <p className="ui-li-para-text">
+                {p.text}
+                {/* The caret: after the paragraph being written, or after the last one of a whole new caption. */}
+                {p.state === "writing" && !live.saving && (live.paragraph !== null || i === all.length - 1) && (
+                  <span className="ui-write-caret" aria-hidden="true" />
+                )}
+              </p>
+              {live.paragraph !== null && p.state && label}
+            </div>
+          ))}
+        </div>
+      ) : pointable && onAskAbout ? (
+        <div className="ui-li-body" data-paragraphs>
+          {shownParagraphs(body, null, changed).map(({ text, changed: fresh }, i) => (
+            // A tap (or a click) on a paragraph shows its tools too, for screens without a pointer to hover with.
+            <div
+              key={fresh ? `${changed?.key}:${i}` : i}
+              className="ui-li-para"
+              data-changed={fresh || undefined}
+              tabIndex={-1}
+              onClick={(e) => e.currentTarget.focus()}
+            >
+              {fresh && (
+                <span className="ui-li-changed-label" aria-hidden="true">
+                  Changed
+                </span>
+              )}
+              <p className="ui-li-para-text">{text}</p>
+              <div className="ui-li-para-tools">
+                <span className="ui-li-para-number">Paragraph {i + 1}</span>
+                <button
+                  type="button"
+                  className="ui-li-para-ask"
+                  aria-label={`Ask the Assistant about paragraph ${i + 1}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onAskAbout(i + 1, text);
+                  }}
+                >
+                  <IconMessageCircle size={14} stroke={2} aria-hidden="true" />
+                  Ask about this
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="ui-li-body">
+          {expanded && compareMode ? renderWithHighlightedEnds(visibleText) : visibleText}
+          {!expanded && isTruncated && (
+            <span className="ui-li-fold">
+              …
+              <button type="button" className="ui-li-more" onClick={onToggleExpand} aria-expanded={false}>
+                see more
+              </button>
+            </span>
+          )}
+        </p>
+      )}
 
       {expanded && (
         <div className="ui-li-extra">

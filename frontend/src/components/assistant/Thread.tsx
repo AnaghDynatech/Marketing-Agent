@@ -1,29 +1,73 @@
-import { IconMessageChatbot } from "@tabler/icons-react";
+import { IconMessageChatbot, IconQuote } from "@tabler/icons-react";
+import type { AssistantFileRef } from "../../api";
 import { Notice } from "../ui/Notice";
 import { formatTime } from "../../lib/format";
 import { ActivityGroup } from "./ActivityGroup";
+import { ConfirmCard } from "./ConfirmCard";
+import { SentFiles } from "./FileChips";
 import { Markdown } from "./Markdown";
+import { PostCards } from "./PostCard";
 import { QuestionCard } from "./QuestionCard";
+import { parseQuote } from "./quote";
 import type { Segment, Turn } from "./turns";
 
 const SUGGESTIONS = [
   "Which topics did we cover in the last two weeks?",
   "What is waiting for approval right now?",
-  "Have we posted about Copilot in Business Central?",
+  "Make a post from this week's best topic",
   "What rules does the notebook say we follow?",
 ];
+
+interface ThreadActions {
+  /** The question card or "Go ahead?" card waiting at the end of the chat. */
+  interactiveQuestionId: number | null;
+  interactiveConfirmId: number | null;
+  /** An answer or a go-ahead is being sent. */
+  answering: boolean;
+  onAnswer: (answers: Record<string, string>) => void;
+  onDecide: (approved: boolean) => void;
+  /** Downloads a file sent in the chat. */
+  onOpenFile?: (file: AssistantFileRef) => void;
+}
+
+// Files the person sent as their reply to a question or a "Go ahead?" card, under that card.
+function ReplyFiles({ files, onOpenFile }: { files?: AssistantFileRef[]; onOpenFile?: (file: AssistantFileRef) => void }) {
+  if (!files?.length) return null;
+  return (
+    <div className="ui-reply-files">
+      <span className="ui-reply-files-label">{files.length === 1 ? "You sent a file" : `You sent ${files.length} files`}</span>
+      <SentFiles files={files} onOpen={onOpenFile} label="Files sent with the reply" />
+    </div>
+  );
+}
+
+// The person's words; a message about a paragraph they pointed at in the Post tab shows that paragraph first.
+function UserText({ text }: { text: string }) {
+  const quote = parseQuote(text);
+  if (!quote) return <div className="ui-bubble">{text}</div>;
+  return (
+    <div className="ui-bubble">
+      <blockquote className="ui-bubble-quote">
+        <span className="ui-bubble-quote-where">
+          <IconQuote size={14} stroke={1.75} aria-hidden="true" />
+          Post {quote.postId} · Version {quote.version} · Paragraph {quote.paragraph}
+        </span>
+        <span className="ui-bubble-quote-text">{quote.text}</span>
+      </blockquote>
+      {quote.rest && <span>{quote.rest}</span>}
+    </div>
+  );
+}
 
 function SegmentView({
   segment,
   interactiveQuestionId,
+  interactiveConfirmId,
   answering,
   onAnswer,
-}: {
-  segment: Segment;
-  interactiveQuestionId: number | null;
-  answering: boolean;
-  onAnswer: (answers: Record<string, string>) => void;
-}) {
+  onDecide,
+  onOpenFile,
+}: ThreadActions & { segment: Segment }) {
   switch (segment.kind) {
     case "text":
       if (segment.streaming && !segment.text) {
@@ -48,40 +92,49 @@ function SegmentView({
       return <ActivityGroup rows={segment.rows} />;
     case "questions":
       return (
-        <QuestionCard
-          key={segment.messageId}
-          questions={segment.questions}
-          interactive={segment.pending && segment.messageId === interactiveQuestionId}
-          busy={answering}
-          answers={segment.answers}
-          note={segment.note}
-          onSubmit={onAnswer}
-        />
+        <>
+          <QuestionCard
+            key={segment.messageId}
+            questions={segment.questions}
+            interactive={segment.pending && segment.messageId === interactiveQuestionId}
+            busy={answering}
+            answers={segment.answers}
+            note={segment.note}
+            onSubmit={onAnswer}
+          />
+          <ReplyFiles files={segment.files} onOpenFile={onOpenFile} />
+        </>
       );
+    case "confirm":
+      return (
+        <>
+          <ConfirmCard
+            key={segment.messageId}
+            confirm={segment.confirm}
+            interactive={segment.pending && segment.messageId === interactiveConfirmId}
+            busy={answering}
+            onDecide={onDecide}
+          />
+          <ReplyFiles files={segment.files} onOpenFile={onOpenFile} />
+        </>
+      );
+    case "posts":
+      return <PostCards cards={segment.cards} />;
     case "notice":
       return <Notice tone={segment.tone === "error" ? "error" : "info"}>{segment.text}</Notice>;
   }
 }
 
-// The chat: the person's messages on the right, the Assistant's turns on the left (its text, what it looked up, its
-// questions and any notices).
-export function Thread({
-  turns,
-  interactiveQuestionId,
-  answering,
-  onAnswer,
-}: {
-  turns: Turn[];
-  interactiveQuestionId: number | null;
-  answering: boolean;
-  onAnswer: (answers: Record<string, string>) => void;
-}) {
+// The chat: the person's messages on the right, the Assistant's turns on the left (its text, what it looked up or
+// did, its questions, the actions it asks to take, the posts it made or changed, and any notices).
+export function Thread({ turns, ...actions }: ThreadActions & { turns: Turn[] }) {
   return (
     <ol className="ui-thread" aria-label="Messages">
       {turns.map((turn) =>
         turn.kind === "user" ? (
           <li key={turn.key} className="ui-turn" data-role="user">
-            <div className="ui-bubble">{turn.text}</div>
+            <SentFiles files={turn.files} onOpen={actions.onOpenFile} />
+            {turn.text && <UserText text={turn.text} />}
             {turn.at && <time className="ui-turn-time" dateTime={turn.at}>{formatTime(turn.at)}</time>}
           </li>
         ) : (
@@ -92,13 +145,7 @@ export function Thread({
             <div className="ui-turn-body">
               <span className="sr-only">Assistant:</span>
               {turn.segments.map((segment) => (
-                <SegmentView
-                  key={segment.key}
-                  segment={segment}
-                  interactiveQuestionId={interactiveQuestionId}
-                  answering={answering}
-                  onAnswer={onAnswer}
-                />
+                <SegmentView key={segment.key} segment={segment} {...actions} />
               ))}
             </div>
           </li>
@@ -117,8 +164,9 @@ export function ThreadWelcome({ onPick, disabled }: { onPick: (text: string) => 
       </span>
       <h2 className="ui-thread-welcome-title">Ask about your marketing work</h2>
       <p className="ui-thread-welcome-text">
-        The Assistant looks up topics, posts, videos and brand assets for you, and remembers Marketing's rules in the
-        notebook. It can't change, approve or post anything.
+        The Assistant looks up topics, posts, videos and brand assets, reads the files you add, makes and edits posts,
+        and remembers Marketing's rules in the notebook. It asks before it makes a post or sends one for review; it can't approve, schedule or
+        post anything.
       </p>
       <ul className="ui-suggestions" aria-label="Questions to start with">
         {SUGGESTIONS.map((s) => (

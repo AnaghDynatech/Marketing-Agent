@@ -7,6 +7,7 @@ export function PaginationBar({
   pageSize,
   total,
   noun,
+  plural,
   onChange,
   inFooter,
 }: {
@@ -15,6 +16,8 @@ export function PaginationBar({
   total: number;
   /** Singular noun for the range text: "source" -> "34 sources". */
   noun: string;
+  /** When adding an "s" is wrong: "reply" -> "replies". */
+  plural?: string;
   onChange: (page: number) => void;
   /** Render just the two pieces, for a container that already lays them out (a TableCard footer). */
   inFooter?: boolean;
@@ -26,8 +29,7 @@ export function PaginationBar({
   const content = (
     <>
       <span className="ui-pagination-range" aria-live="polite">
-        Showing {from}–{to} of {total} {noun}
-        {total === 1 ? "" : "s"}
+        Showing {from}–{to} of {total} {total === 1 ? noun : (plural ?? `${noun}s`)}
       </span>
       {pages > 1 && <Pagination total={pages} value={page} onChange={onChange} aria-label={`${noun} pages`} />}
     </>

@@ -607,7 +607,7 @@ class AgentTraceEvent(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     run_id: Mapped[int] = mapped_column(ForeignKey("agent_runs.id", ondelete="CASCADE"), index=True)
     seq: Mapped[int] = mapped_column(Integer)
-    type: Mapped[str] = mapped_column(String(30))  # llm_call | tool_call | compaction | title | error
+    type: Mapped[str] = mapped_column(String(30))  # llm_call | tool_call | tool_llm (a tool's pipeline model call) | compaction | title | error
     name: Mapped[str] = mapped_column(String(200), default="")
     data: Mapped[dict] = mapped_column(JSON, default=dict)
     input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -639,3 +639,31 @@ class AgentNote(Base):
     updated_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class AgentFile(Base):
+    """A file someone added to their chat on the Assistant page, as reference material (agent/files.py). Private to
+    the chat's owner, like the chat, and deleted with it. The file is kept under data/chat_files/ with a name the
+    server made (`stored_path`); `name` and `folder` (the folder it came from, when a folder was added) are only shown,
+    never used as a path. `text` is what was read from it at upload (an image's: its description), read back in parts
+    (`parts`); `message_id` is the message it was sent with (None until then). status: ready."""
+
+    __tablename__ = "agent_files"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(ForeignKey("agent_conversations.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    message_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    name: Mapped[str] = mapped_column(String(255))
+    folder: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    kind: Mapped[str] = mapped_column(String(20))  # document | image
+    ext: Mapped[str] = mapped_column(String(10))
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    stored_path: Mapped[str] = mapped_column(String(300))
+    text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    parts: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(20), default="ready")
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # What was read (pages, slides, sheets; whether the text was cut) and, for an image, the tokens of its description.
+    meta: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

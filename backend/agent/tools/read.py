@@ -14,6 +14,7 @@ from agent.outcome import ToolOutcome
 from agent.tools.registry import STR, ToolContext, obj, register
 from app.db.models import Asset, Post, PostPlatform, PostVersion, SavedVideo, Topic, Video, VideoReview, VideoTranscript
 from app.workflow import AWAITING, DIRECTOR, DRAFTING, IST, MARKETING, POSTED, READY, SCHEDULED
+from content_agent import validation
 
 POST_STATUSES = [DRAFTING, AWAITING, MARKETING, DIRECTOR, READY, SCHEDULED, POSTED]
 TRANSCRIPT_PART_CHARS = 6000
@@ -296,7 +297,7 @@ def t_read_post(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
             out.append(f"\n### Version {v['version_number']} · {v.get('status')}{' · ' + ', '.join(flags) if flags else ''}")
             if v.get("layout"):
                 out.append(f"Layout: {v['layout']}")
-            out.append("Caption:\n" + _short(v.get("caption"), 3000))
+            out.append(validation.numbered_caption(v.get("caption") or "", 3000))
             if v.get("hashtags"):
                 out.append("Hashtags: " + " ".join(v["hashtags"]))
             g = _graphic_lines(v.get("graphic") or {})

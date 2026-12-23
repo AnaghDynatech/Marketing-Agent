@@ -75,26 +75,27 @@ def list_topics(
             .all()
         )
 
-        items = [
-            {
-                "id": row.id,
-                "research_run_id": row.research_run_id,
-                "industry": industry_name,
-                "ist_date": ist_date.isoformat() if ist_date else None,
-                "rank": row.rank,
-                "topic_name": row.topic_name,
-                "caption": row.caption,
-                "short_brief": row.short_brief,
-                "source_type": row.source_type,
-                "source_link": row.source_link,
-                "score": row.score,
-                "is_own_topic": row.is_own_topic,
-                "author_name": row.author_name,
-                "created_at": row.created_at.isoformat() if row.created_at else None,
-            }
-            for row, industry_name, ist_date in rows
-        ]
+        items = [_topic_item(row, industry_name, ist_date) for row, industry_name, ist_date in rows]
         return {"total": total, "items": items}
+
+
+def _topic_item(row: TopicRow, industry_name: str, ist_date: dt.date | None) -> dict:
+    return {
+        "id": row.id,
+        "research_run_id": row.research_run_id,
+        "industry": industry_name,
+        "ist_date": ist_date.isoformat() if ist_date else None,
+        "rank": row.rank,
+        "topic_name": row.topic_name,
+        "caption": row.caption,
+        "short_brief": row.short_brief,
+        "source_type": row.source_type,
+        "source_link": row.source_link,
+        "score": row.score,
+        "is_own_topic": row.is_own_topic,
+        "author_name": row.author_name,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
 
 
 # What to call a topic's single source when the fetch log does not name it.
@@ -188,6 +189,12 @@ class OwnTopicRequest(BaseModel):
 def submit_own_topic(
     payload: OwnTopicRequest, current_user: CurrentUser = Depends(get_current_user)
 ) -> dict:
+    return add_own_topic(payload, current_user)
+
+
+def add_own_topic(payload: OwnTopicRequest, current_user: CurrentUser, new_industry: bool = True) -> dict:
+    """A topic added by hand, attributed to `current_user`: from the Topics page, or by the Assistant from files in a
+    chat (agent/tools/posts.py), which may only use an industry that exists (`new_industry` False)."""
     topic_name = payload.topic_name.strip()
     if not topic_name:
         raise HTTPException(status_code=400, detail="topic_name cannot be empty.")
@@ -201,6 +208,9 @@ def submit_own_topic(
 
     with get_session() as session:
         industry_row = session.query(Industry).filter_by(name=payload.industry).one_or_none()
+        if industry_row is None and not new_industry:
+            names = ", ".join(name for (name,) in session.query(Industry.name).order_by(Industry.name))
+            raise HTTPException(status_code=400, detail=f"There is no industry {payload.industry!r}. Industries: {names}.")
         if industry_row is None:
             industry_row = Industry(name=payload.industry)
             session.add(industry_row)
@@ -244,3 +254,20 @@ def submit_own_topic(
         "is_own_topic": True,
         "author_name": current_user.name,
     }
+
+
+# Last, so that GET /topics/own matches its own route first.
+@router.get("/{topic_id}")
+def get_topic(topic_id: int, current_user: CurrentUser = Depends(get_current_user)) -> dict:
+    """One topic, shaped like the items of GET /topics (the Assistant's work panel shows the topic a chat is on)."""
+    with get_session() as session:
+        found = (
+            session.query(TopicRow, Industry.name, ResearchRunRow.ist_date)
+            .join(Industry, TopicRow.industry_id == Industry.id)
+            .outerjoin(ResearchRunRow, TopicRow.research_run_id == ResearchRunRow.id)
+            .filter(TopicRow.id == topic_id)
+            .one_or_none()
+        )
+        if found is None:
+            raise HTTPException(status_code=404, detail="Topic not found.")
+        return _topic_item(*found)

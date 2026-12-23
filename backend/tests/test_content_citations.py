@@ -9,7 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 from content_agent import citations as cites
-from content_agent.edit_client import EditLLM
+from content_agent import edit_client
+from content_agent.edit_client import EditLLM, EditLLMError, partial_json_string
 from content_agent.llm_client import ContentLLM, SourcePage, _tool_schema
 from research_agent.config import AzureOpenAIConfig
 
@@ -36,9 +37,9 @@ TOPIC = dict(
 )
 
 S1 = "What if your site spotted fake login pages before customers did?"
-S2 = "Power Pages now scans public sites around the clock for pages that imitate a login."
-S3 = "When it finds one, it acts at once instead of waiting for an outside report."
-S4 = "Admins see every detection in one admin center and can restore a site with a single click."
+S2 = "Power Pages now scans public sites around the clock for pages that imitate a login, so visitors are not tricked into typing a password."
+S3 = "When it finds one, it acts at once instead of waiting for a customer or an outside report."
+S4 = "Admins see every detection, with the page and the reason, in one admin center and can restore a site with a single click."
 S5 = "Which of your sites would you protect first?"
 CAPTION = f"{S1}\n\n{S2} {S3}\n\n{S4} {S5}"
 GRAPHIC = {
@@ -328,3 +329,190 @@ def test_the_edit_agent_cites_the_caption_it_writes():
     assert out["caption"] == edited  # the old caption's link is taken off and not put back
     assert out["facts_used"] == ["continuously scans public Power Pages sites", "restore a site with one click"]
     assert out["grounding_warning"] is False and len(out["citation_sources"]) == 2
+
+
+def test_the_edit_agent_keeps_the_versions_own_hashtags():
+    # #DynaTech isn't made of the topic's words, but the version has it (the person or the Assistant set it): an edit
+    # keeps it. A hashtag the model adds must still be made of the topic's words (#Bananas is dropped).
+    answer = {"caption": f"{S2}\n\n{S4}", "hashtags": ["#PowerPages", "#DynaTech", "#Bananas", "#Phishing"],
+              "image_text": "Fake logins caught", "post_description": "Shorter.", "citations": [
+                  {"text": S2, "support": [{"source": 1, "quote": "continuously scans public Power Pages sites"}]},
+                  {"text": S4, "support": [{"source": 2, "quote": "restore a site with one click"}]}]}
+    llm = EditLLM(CONFIG)
+    fake = _FakeResponses([answer])
+    llm._client = SimpleNamespace(responses=fake)
+    out = llm.apply_edit(topic_name=TOPIC["topic_name"], caption=TOPIC["caption"], short_brief=TOPIC["short_brief"],
+                         current_caption=CAPTION, current_hashtags=["#PowerPages", "#DynaTech"],
+                         current_image_text="x", change_request="Make it shorter.", source_link=URL1,
+                         sources=SOURCES, source_fetcher=_pages)
+    assert out["hashtags"] == ["#PowerPages", "#DynaTech", "#Phishing"]
+    # The close is tied to the topic, as the post check asks (a bare "Talk to our experts." is flagged there).
+    assert "but is never only that line" in fake.calls[0]["instructions"]
+
+
+# ---- the Edit agent: one paragraph only (23 Dec 2026) ----------------------------------------------------------------
+SIMPLE = "It checks your public sites day and night for fake sign-in pages."
+
+
+def _edit(answer: dict, **kw):
+    fake = _FakeResponses([answer])
+    return _edit_on(fake, **kw), fake
+
+
+def _edit_on(fake, **kw):
+    llm = EditLLM(CONFIG)
+    llm._client = SimpleNamespace(responses=fake)
+    args = dict(topic_name=TOPIC["topic_name"], caption=TOPIC["caption"], short_brief=TOPIC["short_brief"],
+                current_caption=CAPTION, current_hashtags=["#PowerPages", "#DynaTech"],
+                current_image_text="Fake logins caught", change_request="Make it easier to understand.",
+                source_link=URL1, sources=SOURCES, source_fetcher=_pages)
+    return llm.apply_edit(**{**args, **kw})
+
+
+def test_the_edit_agent_keeps_captions_at_80_words_and_changes_only_the_part_named():
+    _, fake = _edit({"caption": f"{S2}\n\n{S4}", "hashtags": [], "image_text": "x", "post_description": "y",
+                     "citations": []})
+    instructions = fake.calls[0]["instructions"]
+    assert "the whole caption is 85 to 110 words" in instructions and "never fewer than 80 words" in instructions
+    assert "change only that part and keep the rest of the caption word for word" in instructions
+    assert "ONE PARAGRAPH ONLY" not in instructions
+    assert fake.calls[0]["input"] == "Apply the change request and submit the new version."
+
+
+def test_the_edit_agent_changes_one_paragraph_and_keeps_the_rest():
+    # CAPTION's paragraphs: [1] S1, [2] S2 S3, [3] S4 S5. The model sends back only paragraph 2's new text, and other
+    # hashtags and image text, which are not used.
+    answer = {"caption": SIMPLE, "hashtags": ["#Bananas"], "image_text": "Something else", "post_description": "",
+              "citations": [{"text": SIMPLE, "support": [{"source": 1,
+                                                           "quote": "continuously scans public Power Pages sites"}]}]}
+    out, fake = _edit(answer, current_caption=f"{CAPTION}\n\n{URL1}", paragraph=2)
+    instructions = fake.calls[0]["instructions"]
+    assert "ONE PARAGRAPH ONLY" in instructions and f"[1] {S1}\n[2] {S2} {S3}\n[3] {S4} {S5}\n" in instructions
+    assert "Rewrite only paragraph 2. It is part of the body" in instructions
+    assert fake.calls[0]["input"] == "Rewrite paragraph 2 as the change request asks and submit it."
+    assert out["caption"] == f"{S1}\n\n{SIMPLE}\n\n{S4} {S5}"  # the old link is taken off; the rest word for word
+    assert out["paragraph_text"] == SIMPLE
+    assert out["hashtags"] == ["#PowerPages", "#DynaTech"] and out["image_text"] == "Fake logins caught"
+    assert out["post_description"] == "Changed paragraph 2 of the caption."
+    assert _by_text(out["citations"])[SIMPLE]["status"] == "sourced"
+
+
+def test_the_hook_and_the_close_are_told_what_they_are():
+    answer = {"caption": "Fake sign-in pages, caught early?", "hashtags": [], "image_text": "",
+              "post_description": "Shorter hook.", "citations": []}
+    out, fake = _edit(answer, paragraph=1)
+    assert "It is the hook, the first line: short and catchy, at most 12 words" in fake.calls[0]["instructions"]
+    assert out["caption"].startswith("Fake sign-in pages, caught early?\n\n")
+    _, fake = _edit({**answer, "caption": "Which site would you guard first?"}, paragraph=3)
+    assert "It is the close: a simple question about this topic" in fake.calls[0]["instructions"]
+
+
+def test_the_edit_agent_takes_only_the_changed_paragraph_when_the_whole_caption_comes_back():
+    answer = {"caption": f"{S1}\n\n{SIMPLE}\n\n{S4} And more words. {S5}", "hashtags": [], "image_text": "",
+              "post_description": "Simpler.", "citations": []}
+    out, _ = _edit(answer, paragraph=2)  # the model touched paragraph 3 too: that part is dropped
+    assert out["caption"] == f"{S1}\n\n{SIMPLE}\n\n{S4} {S5}" and out["paragraph_text"] == SIMPLE
+
+
+@pytest.mark.parametrize("reply, problem", [
+    (f"{S2} {S3}", "gave paragraph 2 back unchanged"),
+    ("New one.\n\nNew two.\n\nNew three.", "changed more than paragraph 2"),
+])
+def test_nothing_is_saved_when_one_paragraph_cannot_be_changed_alone(reply, problem):
+    answer = {"caption": reply, "hashtags": [], "image_text": "", "post_description": "x", "citations": []}
+    with pytest.raises(EditLLMError, match=problem):
+        _edit(answer, paragraph=2)
+
+
+def test_paragraphs_are_counted_from_the_first_line_before_the_model_is_asked():
+    with pytest.raises(EditLLMError, match="the caption has 3 paragraph\\(s\\): there is no paragraph 4"):
+        _edit({}, paragraph=4)
+
+
+# ---- the Edit agent, watched while it writes (23 Dec 2026) ------------------------------------------------------------
+# The chat shows the new words as the editor writes them: apply_edit(on_draft=...) streams the reply. The answer's JSON
+# comes in small pieces, as the API sends it; non-ASCII letters arrive as \u escapes cut at any point.
+LIVE = "It checks your public sites day and night for fake sign-in pages \u2014 caf\u00e9 menus too \U0001f600."
+
+
+class _Streamed:
+    """The model client: with stream=True the answer comes as stream events, else as one finished response."""
+
+    def __init__(self, answer: dict, piece: int = 5, break_after: int | None = None):
+        self.text = json.dumps(answer)  # ASCII only: "\u2014" and the like, six characters each
+        self.piece = piece
+        self.break_after = break_after
+        self.calls: list[dict] = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        item = SimpleNamespace(type="function_call", name=kwargs["tool_choice"]["name"], arguments=self.text)
+        final = SimpleNamespace(output=[item])
+        return self._events(final) if kwargs.get("stream") else final
+
+    def _events(self, final):
+        yield SimpleNamespace(type="response.created")
+        pieces = [self.text[i:i + self.piece] for i in range(0, len(self.text), self.piece)]
+        for n, piece in enumerate(pieces):
+            if n == self.break_after:
+                raise ConnectionError("the connection dropped")
+            yield SimpleNamespace(type="response.function_call_arguments.delta", delta=piece)
+        yield SimpleNamespace(type="response.completed", response=final)
+
+
+LIVE_ANSWER = {"caption": LIVE, "hashtags": [], "image_text": "", "post_description": "", "citations": []}
+
+
+@pytest.fixture
+def every_piece(monkeypatch):
+    monkeypatch.setattr(edit_client, "DRAFT_EVERY_S", 0)  # a draft for every piece, so the test sees them all
+
+
+def test_the_edit_can_be_watched_while_it_is_written(every_piece):
+    drafts: list[tuple[str, bool]] = []
+    fake = _Streamed(LIVE_ANSWER)
+    out = _edit_on(fake, paragraph=2, on_draft=lambda text, done: drafts.append((text, done)))
+    assert len(fake.calls) == 1 and fake.calls[0]["stream"] is True
+    assert out == _edit(LIVE_ANSWER, paragraph=2)[0]  # the same edit as without the live view
+    assert drafts[-1] == (LIVE, True) and [done for _, done in drafts].count(True) == 1
+    texts = [text for text, _ in drafts]
+    assert len(texts) > 10 and all(LIVE.startswith(t) for t in texts)  # each one the words so far, never garbled
+    assert all(len(a) < len(b) for a, b in zip(texts, texts[1:]))
+
+
+def test_the_edit_is_not_streamed_when_nobody_watches():
+    fake = _Streamed(LIVE_ANSWER)
+    out = _edit_on(fake, paragraph=2)
+    assert "stream" not in fake.calls[0] and out["paragraph_text"] == LIVE
+
+
+def test_a_stream_that_breaks_off_still_makes_the_edit(every_piece):
+    drafts: list[tuple[str, bool]] = []
+    fake = _Streamed(LIVE_ANSWER, break_after=8)
+    out = _edit_on(fake, paragraph=2, on_draft=lambda text, done: drafts.append((text, done)))
+    assert out["paragraph_text"] == LIVE
+    assert [c.get("stream") for c in fake.calls] == [True, None]  # asked again, without streaming
+    assert drafts[-1] == ("", False)  # the live view starts again empty; the result follows
+
+
+def test_a_live_view_that_fails_never_stops_the_edit(every_piece):
+    def gone(text: str, done: bool) -> None:
+        raise RuntimeError("the page went away")
+
+    out = _edit_on(_Streamed(LIVE_ANSWER), paragraph=2, on_draft=gone)
+    assert out["paragraph_text"] == LIVE
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ('{"capt', None),
+    ('{"caption":"Hel', ("Hel", False)),
+    ('{"caption": "one\\n\\ntwo', ("one\n\ntwo", False)),
+    ('{"caption":"a\\', ("a", False)),  # an escape cut off: waits for the rest
+    ('{"caption":"caf\\u00', ("caf", False)),
+    ('{"caption":"caf\\u00e9","hashtags":[', ("caf\u00e9", True)),
+    ('{"caption":"x\\ud83d', ("x", False)),  # half of a pair: waits for the other half
+    ('{"caption":"x\\ud83d\\ude00"', ("x\U0001f600", True)),
+    ('{"caption":"say \\"hi\\" now","hashtags":[', ('say "hi" now', True)),
+])
+def test_the_caption_is_read_from_half_written_json(raw, expected):
+    assert partial_json_string(raw, "caption") == expected

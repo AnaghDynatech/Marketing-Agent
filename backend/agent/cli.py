@@ -27,7 +27,7 @@ def _person(email: str | None) -> Person:
         user = q.filter(User.email == email).one_or_none() if email else q.filter(User.role == "admin").order_by(User.id).first()
         if user is None:
             sys.exit(f"No user {'with that email' if email else 'with the Admin role'} found.")
-        return Person(id=user.id, name=user.name, role=user.role)
+        return Person(id=user.id, name=user.name, role=user.role, email=user.email or "")
 
 
 def _chat(person: Person, chat_id: int | None, text: str) -> int:

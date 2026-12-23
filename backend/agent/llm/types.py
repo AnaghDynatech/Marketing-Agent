@@ -5,6 +5,7 @@ Content blocks are plain dicts so they can be stored as JSON:
     {"type": "text", "text": "..."}
     {"type": "tool_use", "id": "...", "name": "...", "input": {...}}
     {"type": "tool_result", "tool_use_id": "...", "content": [text blocks], "is_error": bool}
+    {"type": "image", "media_type": "image/jpeg", "data": "<base64>"}  (only in the image reader's call, agent/files.py)
 """
 from __future__ import annotations
 

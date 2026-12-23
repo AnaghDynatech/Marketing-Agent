@@ -113,6 +113,7 @@ from scope_judge.scope import other_platforms_in
 from visual_agent.icons import CHECK, ICON_NAMES
 
 from . import citations as cites
+from . import usage as usage_log
 from . import validation
 
 logger = logging.getLogger(__name__)
@@ -162,11 +163,12 @@ SOURCE_FETCH_MODES = ("auto", "always", "never")  # auto / always: read every so
 
 # Caption, from Marketing's guidelines (21 Dec 2026): a short, catchy first line of about 12 words at most; 2 to 3
 # short body paragraphs (what's new, why it matters for the reader's business); a close with a simple question or a
-# soft call to action; short paragraphs with a blank line between them, no bullets, no link. Their example has 3
-# paragraphs and about 240 characters; Marketing's 18 one-pager captions of 2025 ran 182 to 501.
-CAPTION_MIN_CHARS = 150           # hard checks (a retry below / above these)
-CAPTION_MAX_CHARS = 550
-CAPTION_TARGET_CHARS = (200, 450)  # what the prompt asks for (Marketing's longest house caption: 452)
+# soft call to action; short paragraphs with a blank line between them, no bullets, no link. Length: at least 80
+# words (the user, 23 Dec 2026). It replaces Marketing's 150 to 550 characters (their example has 3 paragraphs and about
+# 240 characters; their 18 one-pager captions of 2025 ran 182 to 501), so their examples show the shape and style only.
+CAPTION_MIN_WORDS = 80            # hard checks (a retry below / above these)
+CAPTION_MAX_WORDS = 130
+CAPTION_TARGET_WORDS = (85, 110)  # what the prompt asks for
 CAPTION_SENTENCE_WORDS = 22        # asked: short body sentences
 CAPTION_SENTENCE_MAX_WORDS = 32    # checked (Marketing's longest caption sentence: 32 words)
 HOOK_MAX_WORDS = 12                # asked of the model ("about 12 words at most")
@@ -460,14 +462,15 @@ products, screens, icons, diagrams, places or objects instead.
 specific applies - code adds its own baseline safety rules regardless.
 
 CAPTION RULES (the LinkedIn caption for our company page)
-- {caption_min} to {caption_max} characters (event and webinar captions may be shorter or longer). \
-Never over {max_caption_chars}. Short and specific beats long and general.
+- {caption_min} to {caption_max} words in all, the hook and the close included (event and webinar captions may be \
+shorter or longer): never fewer than {caption_min_words} and never over {caption_max_words}. Specific beats general: \
+spend the words on concrete details and why they matter, never on filler.
 - Hook: the first line is short and catchy, at most {hook_words} words, and makes people want to read on. It is \
 about the reader's world - their problem or the outcome they get - never a feature label or the Title said again: no \
 release status or brackets in it ("(Preview)" belongs in the body) and no "Product name: ..." label. It must end \
 within the first {fold_chars} characters, because most readers (on mobile) never tap "see more". Follow the hook \
 angle given for each version below; its example only shows the shape - never copy it.
-- Body: 2 to 3 short paragraphs of 1 to 2 sentences each (1 paragraph when the source is thin): what is new, with \
+- Body: 2 to 3 short paragraphs of 1 to 3 sentences each (2 is best): what is new, with \
 the most concrete detail from the source (a named feature, a number, a date, its preview or release status), and \
 why it matters for the reader's business. Short sentences: about {sentence_words} words at most. Pick the two or \
 three details that matter most; never list everything the source names.
@@ -705,7 +708,8 @@ def _layout_block(layout: str) -> str:
 def _examples_block(layout: str) -> str:
     names = LAYOUTS if layout == "auto" else (layout,)
     parts = [
-        "EXAMPLES written by our marketing team. They show the shape, length and style only. "
+        "EXAMPLES written by our marketing team. They show the shape and style only, not the length: their captions "
+        "are shorter than the caption length rule asks, so follow the rule. "
         "Never reuse their facts, names or wording for another topic.\n"
     ]
     for name in names:
@@ -1406,11 +1410,16 @@ def check_caption_house(caption: str, layout: str) -> list[str]:
     """House caption rules on top of validation.py's structural checks."""
     problems: list[str] = []
     event = layout == "event_or_webinar"
-    n = len(caption)
-    lo, hi = (CAPTION_EVENT_MIN_CHARS, CAPTION_EVENT_MAX_CHARS) if event else (CAPTION_MIN_CHARS, CAPTION_MAX_CHARS)
-    if not lo <= n <= hi:
-        aim = f"{lo} to {hi}" if event else f"{CAPTION_TARGET_CHARS[0]} to {CAPTION_TARGET_CHARS[1]}"
-        problems.append(f"caption is {n} characters; aim for {aim}")
+    if event:
+        n = len(caption)
+        if not CAPTION_EVENT_MIN_CHARS <= n <= CAPTION_EVENT_MAX_CHARS:
+            problems.append(f"caption is {n} characters; aim for {CAPTION_EVENT_MIN_CHARS} to {CAPTION_EVENT_MAX_CHARS}")
+    else:
+        words, aim = _wc(caption), f"aim for {CAPTION_TARGET_WORDS[0]} to {CAPTION_TARGET_WORDS[1]}"
+        if words < CAPTION_MIN_WORDS:
+            problems.append(f"caption is {words} words; it needs at least {CAPTION_MIN_WORDS} ({aim})")
+        elif words > CAPTION_MAX_WORDS:
+            problems.append(f"caption is {words} words; keep it to {CAPTION_MAX_WORDS} at most ({aim})")
     paras = len(validation.paragraphs(caption))
     plo, phi = (
         (CAPTION_EVENT_MIN_PARAGRAPHS, CAPTION_EVENT_MAX_PARAGRAPHS)
@@ -2042,6 +2051,7 @@ class ContentLLM:
             )
 
         response = self._call_with_fallback(build_kwargs)
+        usage_log.record(response, "content")
         call_item = _function_call_item(response, "submit_versions")
         if call_item is None:
             raise ContentLLMError("model did not return a tool call")
@@ -2096,9 +2106,10 @@ class ContentLLM:
                 if layout == "auto"
                 else f"always {layout}."
             ),
-            max_caption_chars=min(validation.MAX_CAPTION_CHARS, CAPTION_MAX_CHARS),
-            caption_min=CAPTION_TARGET_CHARS[0],
-            caption_max=CAPTION_TARGET_CHARS[1],
+            caption_min=CAPTION_TARGET_WORDS[0],
+            caption_max=CAPTION_TARGET_WORDS[1],
+            caption_min_words=CAPTION_MIN_WORDS,
+            caption_max_words=CAPTION_MAX_WORDS,
             hook_words=HOOK_MAX_WORDS,
             sentence_words=CAPTION_SENTENCE_WORDS,
             para_min=CAPTION_MIN_PARAGRAPHS,

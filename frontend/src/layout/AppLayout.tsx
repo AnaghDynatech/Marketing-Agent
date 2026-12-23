@@ -13,6 +13,7 @@ import {
 import { useDisclosure, useHotkeys, useLocalStorage, useMediaQuery } from "@mantine/hooks";
 import {
   IconBrandYoutube,
+  IconChartBar,
   IconChevronDown,
   IconCircleCheck,
   IconClipboardCheck,
@@ -80,6 +81,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     items: [
       { to: "/admin", label: "Security roles", icon: IconShieldLock, roles: ["admin"] },
       { to: "/activity-log", label: "Activity log", icon: IconHistory, roles: ["admin"] },
+      { to: "/assistant-usage", label: "Assistant usage", icon: IconChartBar, roles: ["admin"] },
     ],
   },
 ];

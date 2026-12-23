@@ -4,9 +4,25 @@
 // A run's events are numbered. If the connection drops, followRun() reconnects up to 4 times asking only for the
 // events it missed (after=<last id + 1>); a run that is no longer live (404) ends the stream, and the page reads the
 // chat again.
-import { assistantEventsUrl, type AssistantMessage, type AssistantQuestion } from "../api";
+import {
+  assistantEventsUrl,
+  type AssistantConfirm,
+  type AssistantMessage,
+  type AssistantPostCard,
+  type AssistantQuestion,
+} from "../api";
 
 export type RunStatus = "done" | "waiting_user" | "stopped" | "error";
+
+/** Tools that make or change a post (backend/agent/tools/posts.py); the others only look things up. A running one
+ * can take minutes and can't be cut off halfway. */
+export const ACTION_TOOLS: ReadonlySet<string> = new Set([
+  "generate_post",
+  "edit_post",
+  "regenerate_version",
+  "set_hashtags",
+  "submit_for_review",
+]);
 
 type Base<T extends string> = { type: T };
 
@@ -15,11 +31,33 @@ export type AgentEvent =
   | (Base<"message_started"> & { key: string; parent_id: number | null })
   | (Base<"text_delta"> & { key: string; text: string })
   | (Base<"tool_started"> & { key: string; tool_use_id: string; name: string; label?: string })
-  | (Base<"tool_call"> & { key: string; message_id: number; tool_use_id: string; name: string; label: string })
+  | (Base<"tool_call"> & {
+      key: string;
+      message_id: number;
+      tool_use_id: string;
+      name: string;
+      label: string;
+      /** The post or topic the tool works on, when its input names one. */
+      post_id?: number;
+      topic_id?: number;
+    })
   | (Base<"tool_result"> & { key: string; message_id: number; tool_use_id: string; name: string; ok: boolean; summary: string })
   | (Base<"message_completed"> & { key: string; message_id: number; status: "complete" | "stopped"; usage?: Record<string, number> })
   | (Base<"tool_message"> & { message: AssistantMessage })
   | (Base<"questions"> & { message_id: number; tool_use_id: string; questions: AssistantQuestion[] })
+  | (Base<"confirm"> & { message_id: number; tool_use_id: string; confirm: AssistantConfirm })
+  | (Base<"card"> & { key: string; tool_use_id: string; card: AssistantPostCard })
+  // An edit's words while the editor writes them (backend/agent/tools/posts.py t_edit_post): the whole text so far.
+  | (Base<"draft"> & {
+      key: string | null;
+      tool_use_id: string | null;
+      post_id: number;
+      version_number: number;
+      paragraph: number | null;
+      new_version: boolean;
+      text: string;
+      done: boolean;
+    })
   | (Base<"notebook_updated"> & { note_id: number; kind: string; title: string })
   | (Base<"notice"> & { message: string })
   | (Base<"error"> & { message: string })
@@ -147,6 +185,28 @@ export interface LiveTool {
   label: string;
   status: "running" | "ok" | "error";
   summary?: string;
+  /** When the row appeared (Date.now()), for the time shown while an action runs. */
+  startedAt: number;
+  /** The post or topic it works on (the work panel follows it while the reply is written). */
+  postId?: number;
+  topicId?: number;
+  /** An edit's words as they are written (kept after it finishes, until the post is read again). */
+  draft?: LiveDraft;
+}
+
+/** What an edit (edit_post) has written so far: shown on its row in the chat and in the Post tab. */
+export interface LiveDraft {
+  postId: number;
+  /** The version the change starts from. */
+  versionNumber: number;
+  /** The paragraph being rewritten (1 = the first line), or null when the whole caption is. */
+  paragraph: number | null;
+  /** Saved as a new version (the version it starts from stays as it is). */
+  newVersion: boolean;
+  /** The words so far: the paragraph's new text, or the whole new caption. */
+  text: string;
+  /** All written; the rest of the reply (where each line comes from) is still coming, then it is checked and saved. */
+  done: boolean;
 }
 
 /** One model call of the run: what it is writing, and the tools it asked for. */
@@ -155,6 +215,8 @@ export interface LiveStep {
   messageId: number | null;
   text: string;
   tools: LiveTool[];
+  /** Posts this step's tools made or changed. */
+  cards: AssistantPostCard[];
   done: boolean;
   stopped: boolean;
 }
@@ -166,11 +228,13 @@ export interface LiveRun {
   /** Saved tool messages of this run (the page hides its own copy of them while the live view shows them). */
   toolMessageIds: number[];
   questions: { messageId: number; questions: AssistantQuestion[] } | null;
+  /** The action waiting for the person's go-ahead. */
+  confirm: { messageId: number; confirm: AssistantConfirm } | null;
   notices: { tone: "info" | "error"; text: string }[];
 }
 
 export function newLiveRun(runId: number): LiveRun {
-  return { runId, status: "streaming", steps: [], toolMessageIds: [], questions: null, notices: [] };
+  return { runId, status: "streaming", steps: [], toolMessageIds: [], questions: null, confirm: null, notices: [] };
 }
 
 function plainName(name: string): string {
@@ -186,7 +250,7 @@ function updateTool(step: LiveStep, id: string, name: string, patch: Partial<Liv
   const known = step.tools.some((t) => t.id === id);
   const tools = known
     ? step.tools.map((t) => (t.id === id ? { ...t, ...patch } : t))
-    : [...step.tools, { id, name, label: plainName(name), status: "running" as const, ...patch }];
+    : [...step.tools, { id, name, label: plainName(name), status: "running" as const, startedAt: Date.now(), ...patch }];
   return { ...step, tools };
 }
 
@@ -197,7 +261,10 @@ export function applyEvent(run: LiveRun, event: AgentEvent): LiveRun {
       if (run.steps.some((s) => s.key === event.key)) return run;
       return {
         ...run,
-        steps: [...run.steps, { key: event.key, messageId: null, text: "", tools: [], done: false, stopped: false }],
+        steps: [
+          ...run.steps,
+          { key: event.key, messageId: null, text: "", tools: [], cards: [], done: false, stopped: false },
+        ],
       };
     case "text_delta":
       return updateStep(run, event.key, (s) => ({ ...s, text: s.text + event.text }));
@@ -207,7 +274,13 @@ export function applyEvent(run: LiveRun, event: AgentEvent): LiveRun {
         updateTool(s, event.tool_use_id, event.name, event.label ? { label: event.label } : {}),
       );
     case "tool_call":
-      return updateStep(run, event.key, (s) => updateTool(s, event.tool_use_id, event.name, { label: event.label }));
+      return updateStep(run, event.key, (s) =>
+        updateTool(s, event.tool_use_id, event.name, {
+          label: event.label,
+          ...(event.post_id !== undefined ? { postId: event.post_id } : {}),
+          ...(event.topic_id !== undefined ? { topicId: event.topic_id } : {}),
+        }),
+      );
     case "tool_result":
       return updateStep(run, event.key, (s) =>
         updateTool(s, event.tool_use_id, event.name, { status: event.ok ? "ok" : "error", summary: event.summary }),
@@ -219,10 +292,37 @@ export function applyEvent(run: LiveRun, event: AgentEvent): LiveRun {
         done: true,
         stopped: event.status === "stopped",
       }));
+    case "card":
+      return updateStep(run, event.key, (s) => ({ ...s, cards: [...s.cards, event.card] }));
+    case "draft": {
+      const id = event.tool_use_id;
+      if (!id) return run;
+      const draft: LiveDraft = {
+        postId: event.post_id,
+        versionNumber: event.version_number,
+        paragraph: event.paragraph,
+        newVersion: event.new_version,
+        text: event.text,
+        done: event.done,
+      };
+      return {
+        ...run,
+        steps: run.steps.map((s) =>
+          s.tools.some((t) => t.id === id) ? { ...s, tools: s.tools.map((t) => (t.id === id ? { ...t, draft } : t)) } : s,
+        ),
+      };
+    }
     case "tool_message":
       return { ...run, toolMessageIds: [...run.toolMessageIds, event.message.id] };
     case "questions":
       return { ...run, questions: { messageId: event.message_id, questions: event.questions } };
+    case "confirm":
+      // The held action shows as the "Go ahead?" card, not as a row that never finishes.
+      return {
+        ...run,
+        confirm: { messageId: event.message_id, confirm: event.confirm },
+        steps: run.steps.map((s) => ({ ...s, tools: s.tools.filter((t) => t.id !== event.tool_use_id) })),
+      };
     case "notice":
       return { ...run, notices: [...run.notices, { tone: "info", text: event.message }] };
     case "error":
@@ -251,5 +351,6 @@ export function liveMessageIds(run: LiveRun | null): Set<number> {
   const ids = new Set<number>(run?.toolMessageIds ?? []);
   for (const s of run?.steps ?? []) if (s.messageId !== null) ids.add(s.messageId);
   if (run?.questions) ids.add(run.questions.messageId);
+  if (run?.confirm) ids.add(run.confirm.messageId);
   return ids;
 }
