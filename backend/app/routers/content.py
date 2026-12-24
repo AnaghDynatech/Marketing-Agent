@@ -43,6 +43,7 @@ from app.db.models import (
 )
 from app.db.models import Source as SourceRow
 from app.db.models import Topic as TopicRow
+from app.content_rules import default_versions_per_post, find_angle, load_rules
 from app.db.session import get_session
 from app.routers.topics import topic_sources
 from app.storage import resolve_asset_path, resolve_generated_image_path, save_generated_image
@@ -71,7 +72,8 @@ from app.workflow import (
 from content_agent import citations as cites
 from content_agent import validation
 from content_agent.config import MAX_VERSIONS_PER_POST, MIN_VERSIONS_PER_POST, load_config
-from content_agent.edit_client import EditLLM, EditLLMError, without_source_link
+from content_agent.page_angles import RECENT_POSTS
+from content_agent.edit_client import EditLLM, EditLLMError, edit_caption_problems, without_source_link
 from content_agent.llm_client import (
     DEFAULT_LAYOUT,
     ENABLED_LAYOUTS,
@@ -116,8 +118,9 @@ def get_content_config() -> dict:
         "max_caption_chars": validation.MAX_CAPTION_CHARS,
         "min_versions_per_post": MIN_VERSIONS_PER_POST,
         "max_versions_per_post": MAX_VERSIONS_PER_POST,
-        # How many versions Generate writes when nobody says (CONTENT_VERSIONS_PER_POST, 1 by default).
-        "default_versions_per_post": max(MIN_VERSIONS_PER_POST, min(MAX_VERSIONS_PER_POST, load_config().versions_per_post)),
+        # How many versions Generate writes when nobody says: the content setting (app/content_rules.py; until someone
+        # changes it, CONTENT_VERSIONS_PER_POST, 1 by default).
+        "default_versions_per_post": _default_versions(),
         # Only the layouts the app offers today (one-pagers, 18 Dec 2026); "auto" gets the default.
         "layouts": list(ENABLED_LAYOUTS),
         "default_layout": DEFAULT_LAYOUT,
@@ -197,6 +200,9 @@ def _version_dict(
             else None
         ),
         "layout": v.layout,
+        # The page angle the Content Agent wrote this version's page in (content_agent/page_angles.py); None before
+        # 24 Dec 2026 or when no angle was live.
+        "angle": v.angle,
         "graphic": v.graphic,
         "missing_info": v.missing_info,
         "visual_direction": v.visual_direction,
@@ -599,12 +605,17 @@ def _generate_image_for_post(
     return brief, background_image_link, layers, image_link
 
 
+def _default_versions() -> int:
+    with get_session() as session:
+        return default_versions_per_post(session)
+
+
 @router.post("/generate")
 def generate_content(
     payload: GenerateContentRequest, current_user: CurrentUser = Depends(get_current_user)
 ) -> dict:
     config = load_config()
-    version_count = payload.version_count or config.versions_per_post
+    version_count = payload.version_count or _default_versions()
 
     results: list[dict] = []
     for topic_id in payload.topic_ids:
@@ -632,6 +643,7 @@ def _run_content_llm(
     existing_versions: list[dict] | None = None,
     post_id: int | None = None,
     reference_files: list[dict] | None = None,
+    angle: str | None = None,
 ) -> tuple[list[dict], int, int]:
     """Looks up the topic/platform and calls the LLM. No DB writes beyond the
     lookup - callers decide what to persist (a brand-new post, or one
@@ -639,7 +651,9 @@ def _run_content_llm(
     offers (content_agent.llm_client.resolve_layout): today a one-pager.
     `existing_versions` ({headline, hook}): the post's versions, for Regenerate.
     `post_id`: the post being written again, whose files from an Assistant chat are sources too;
-    `reference_files`: files for a new post ({file_id, name, text}; _citable_sources)."""
+    `reference_files`: files for a new post ({file_id, name, text}; _citable_sources).
+    `angle`: a content angle the person named (the Assistant), used for every version; without it the Content Agent
+    picks each version's angle from the notebook's content angles (content_agent/page_angles.py)."""
     layout = resolve_layout(layout)
     with get_session() as session:
         topic = session.get(TopicRow, topic_id)
@@ -659,6 +673,13 @@ def _run_content_llm(
         industry_name = industry.name if industry else "unknown"
         tone_rules = platform.tone_rules
         platform_id = platform.id
+        rules = load_rules(session)  # the content settings and style notes people set (app/content_rules.py)
+        # The notebook's content angles, the one the person asked for, and the latest posts' angles.
+        asked, angles = find_angle(session, angle)
+        if angle and asked is None:
+            live = ", ".join(f'"{a.title}"' for a in angles) or "none"
+            raise _ContentGenerationError(f"there is no content angle called {angle!r} in the notebook (live: {live})")
+        recent = _recent_angles(session)
 
     try:
         llm = ContentLLM(config.azure)
@@ -679,11 +700,35 @@ def _run_content_llm(
             # The topic's id turns the hook, close and footer styles: one research run's topics have consecutive ids,
             # so their posts spread evenly over the styles, and Regenerate continues the same post's order.
             rotation=topic_id,
+            rules=rules,
+            page_angles=angles,
+            recent_angles=recent,
+            asked_angle=asked.title if asked else None,
         )
     except ContentLLMError as exc:
         raise _ContentGenerationError(f"content generation failed: {exc}") from exc
 
     return versions, industry_id, platform_id
+
+
+def _recent_angles(session) -> list[str]:
+    """The page angles of the latest posts, newest first, one a post (its newest version's): the Content Agent avoids
+    the first few when another angle fits as well, so pages don't all look alike (content_agent/page_angles.py)."""
+    out: list[str] = []
+    seen: set[int] = set()
+    rows = (
+        session.query(PostVersion.post_id, PostVersion.angle)
+        .filter(PostVersion.angle.isnot(None))
+        .order_by(PostVersion.id.desc())
+        .limit(RECENT_POSTS * 6)
+    )
+    for post_id, angle in rows:
+        if post_id not in seen and angle:
+            seen.add(post_id)
+            out.append(angle)
+            if len(out) == RECENT_POSTS:
+                break
+    return out
 
 
 def _generate_for_topic(
@@ -694,9 +739,10 @@ def _generate_for_topic(
     current_user: CurrentUser,
     layout: str = "auto",
     reference_files: list[dict] | None = None,
+    angle: str | None = None,
 ) -> dict:
     """Writes a new post from a topic. `reference_files` ({file_id, name, text}): files from an Assistant chat to use
-    as sources too; they stay the post's sources (save_reference_files)."""
+    as sources too; they stay the post's sources (save_reference_files). `angle`: a content angle the person named."""
     with get_session() as session:
         topic = session.get(TopicRow, topic_id)
         if topic is None:
@@ -708,7 +754,8 @@ def _generate_for_topic(
 
     try:
         versions, industry_id, platform_id = _run_content_llm(
-            topic_id, platform_name, version_count, config, layout=layout, reference_files=reference_files
+            topic_id, platform_name, version_count, config, layout=layout, reference_files=reference_files,
+            angle=angle,
         )
     except _ContentGenerationError:
         with get_session() as session:
@@ -750,6 +797,7 @@ def _generate_for_topic(
                 visual_direction=v.get("visual_direction") or {},
                 source_page_used=v.get("source_page_used") or False,
                 source_status=v.get("source_status"),
+                angle=v.get("angle"),
             )
             session.add(version)
             _save_citations(session, version, current_user.id, v.get("citation_sources"), v.get("citations"))
@@ -760,6 +808,8 @@ def _generate_for_topic(
         job.post_id = post.id
 
         details = {"topic_id": topic_id, "platform": platform_name, "version_count": len(versions)}
+        if any(v.get("angle") for v in versions):
+            details["angles"] = [{"angle": v.get("angle"), "why": v.get("angle_reason")} for v in versions]
         if reference_files:
             details["files"] = [f.get("name") for f in reference_files]
         session.add(
@@ -1557,6 +1607,8 @@ def mark_posted(
 class RegenerateVersionRequest(BaseModel):
     platform: str
     version_number: int
+    # A content angle the person named (the Assistant); without it the Content Agent picks one the post doesn't have.
+    angle: str | None = None
 
 
 @router.post("/posts/{post_id}/regenerate-version")
@@ -1597,6 +1649,7 @@ def regenerate_version(
             {
                 "headline": (v.graphic or {}).get("headline") or "",
                 "hook": (validation.sentences(cites.caption_body(v.caption or "")) or [""])[0],
+                "angle": v.angle,
             }
             for v in sorted(existing, key=lambda v: v.version_number)
         ]
@@ -1610,6 +1663,7 @@ def regenerate_version(
             layout=source_layout,
             existing_versions=existing_versions,
             post_id=post_id,  # its files from an Assistant chat stay sources
+            angle=payload.angle,
         )
     except _ContentGenerationError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -1634,6 +1688,7 @@ def regenerate_version(
             visual_direction=v.get("visual_direction") or {},
             source_page_used=v.get("source_page_used") or False,
             source_status=v.get("source_status"),
+            angle=v.get("angle"),
         )
         session.add(version)
         _save_citations(session, version, current_user.id, v.get("citation_sources"), v.get("citations"))
@@ -1648,6 +1703,7 @@ def regenerate_version(
                     "platform": payload.platform,
                     "replaced_version": payload.version_number,
                     "new_version": next_number,
+                    **({"angle": v.get("angle"), "why": v.get("angle_reason")} if v.get("angle") else {}),
                 },
             )
         )
@@ -1817,7 +1873,13 @@ def edit_version_manual(
         )
 
         next_number = max(v.version_number for v in existing) + 1
-        validation_warnings = validation.check_single_caption(new_caption)
+        # The caption rules a new post is checked with (shown as To check; a manual edit is saved as it is).
+        topic_row = session.get(TopicRow, post.topic_id) if post.topic_id else None
+        validation_warnings = edit_caption_problems(
+            new_caption, layout=source_version.layout, graphic=source_version.graphic or {},
+            allowed=f"{topic_row.topic_name if topic_row else ''} {(source_version.graphic or {}).get('headline') or ''}",
+            rules=load_rules(session),
+        )
         needs_full_regen = payload.regenerate_image and not payload.staged_image_link
         ctx = _post_context(session, post) if needs_full_regen else None
         platform_id = platform.id
@@ -1828,6 +1890,7 @@ def edit_version_manual(
         source_graphic = source_version.graphic or {}
         source_missing_info = source_version.missing_info or []
         source_visual_direction = source_version.visual_direction or {}
+        source_angle = source_version.angle  # an edit keeps the page, so its page angle too
         used_designs = _designs_in_use(session, post_id) if needs_full_regen else []
         # Where each line is taken from: a line the person left as it was keeps its sources; one they changed or
         # added is marked as edited by hand. A version that had no citations gives none.
@@ -1898,6 +1961,7 @@ def edit_version_manual(
             graphic=source_graphic,
             missing_info=source_missing_info,
             visual_direction=source_visual_direction,
+            angle=source_angle,
         )
         session.add(version)
         _save_citations(session, version, current_user.id, cited_sources, cited_lines)
@@ -2042,11 +2106,12 @@ def edit_version_ai(
 def edit_version(
     post_id: int, payload: EditVersionAIRequest, current_user: CurrentUser, reference_files: list[dict] | None = None,
     on_draft: Callable[[str, bool], None] | None = None,
+    on_fixing: Callable[[list[str]], None] | None = None,
 ) -> dict:
     """edit_version_ai, also for the Assistant (agent/tools/posts.py): `reference_files` ({file_id, name, text}) are
     files from its chat to use as sources too. They stay the post's sources for its later edits and fresh versions
     (save_reference_files). `on_draft(text, done)` gets the new caption while the editor writes it (EditLLM.apply_edit),
-    for the chat's live view."""
+    for the chat's live view; `on_fixing(problems)`, the caption rules it broke when it writes it once more."""
     if payload.in_place and (payload.regenerate_image or payload.staged_image_link):
         raise HTTPException(
             status_code=400,
@@ -2099,7 +2164,9 @@ def edit_version(
         source_graphic = source_version.graphic or {}
         source_missing_info = source_version.missing_info or []
         source_visual_direction = source_version.visual_direction or {}
+        source_angle = source_version.angle  # an edit keeps the page, so its page angle too
         used_designs = _designs_in_use(session, post_id) if payload.regenerate_image else []
+        rules = load_rules(session)
 
     try:
         result = EditLLM(config.azure).apply_edit(
@@ -2113,7 +2180,11 @@ def edit_version(
             source_link=ctx["source_link"],
             sources=sources,
             paragraph=payload.paragraph,
+            rules=rules,
+            layout=source_layout,
+            graphic=source_graphic,
             **({"on_draft": on_draft} if on_draft is not None else {}),
+            **({"on_fixing": on_fixing} if on_fixing is not None else {}),
         )
     except EditLLMError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -2194,6 +2265,7 @@ def edit_version(
             graphic=source_graphic,
             missing_info=source_missing_info,
             visual_direction=source_visual_direction,
+            angle=source_angle,
         )
         session.add(version)
         _save_citations(session, version, current_user.id, result.get("citation_sources"), cited_lines)

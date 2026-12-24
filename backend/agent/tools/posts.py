@@ -20,10 +20,13 @@ from agent import store
 from agent.acting import current_user
 from agent.outcome import ToolOutcome
 from agent.tools.registry import STR, ConfirmPreview, ToolContext, obj, register
+from app.content_rules import default_versions_per_post, find_angle, load_rules
 from app.db.models import AgentFile, Platform, Post, PostPlatform, PostVersion, Topic
 from app.workflow import AWAITING, DRAFTING
 from content_agent import citations as cites
 from content_agent import post_check, validation
+from content_agent.edit_client import is_length_problem
+from content_agent.llm_client import word_count as _words
 from content_agent.config import MAX_VERSIONS_PER_POST, MIN_VERSIONS_PER_POST
 from content_agent.config import load_config as content_config
 
@@ -128,13 +131,15 @@ def _card(view: dict[str, Any], pf: dict[str, Any], version_number: int | None, 
     }
 
 
-def _version_text(v: dict[str, Any]) -> str:
+def _version_text(v: dict[str, Any], why: str | None = None) -> str:
     lines = [f"Version {v['version_number']} ({v.get('status', '')}):", validation.numbered_caption(v.get("caption") or "", CAPTION_SHOWN)]
     if v.get("hashtags"):
         lines.append("Hashtags: " + " ".join(v["hashtags"]))
     headline = (v.get("graphic") or {}).get("headline")
     if headline:
         lines.append(f"Headline on the image: {headline}")
+    if v.get("angle"):  # the content angle its page was written in (content_agent/page_angles.py)
+        lines.append(f"Page angle: {v['angle']}" + (f" (why: {why})" if why else ""))
     warnings = v.get("validation_warnings") or []
     if warnings:
         lines.append(f"{len(warnings)} warning(s) from the writer's checks; run check_post for the full list.")
@@ -273,7 +278,7 @@ def _check(post_id: int, version_number: int | None) -> tuple[int, post_check.Fi
             missing_info=v.missing_info, topic_name=topic.topic_name if topic else "",
             grounding_warning=bool(v.grounding_warning),
             unsupported_snippets=v.unsupported_snippets, source_status=v.source_status,
-            citations=list(cited.get("citations") or []), has_image=bool(v.image_link),
+            citations=list(cited.get("citations") or []), has_image=bool(v.image_link), rules=load_rules(s),
         )
         return v.version_number, found
 
@@ -285,6 +290,23 @@ CHECK_GROUPS = (
     ("sources", "Sources (compare with the topic's sources in read_topic; edit_post can drop or soften a caption line "
                 "that no source backs)"),
 )
+
+
+# The Assistant's own rounds of check and fix of one version in one reply (system.md says so; enforced here since
+# 24 Dec 2026, when a live test saw seven). Edits before the first check, which the person asked for, don't count.
+FIX_ROUNDS = 2
+
+
+def _rounds_done(ctx: ToolContext, post_id: int, version_number: int) -> ToolOutcome | None:
+    """The answer to a change of a version checked more than FIX_ROUNDS times in this reply; None while it may change."""
+    if ctx.checks.get((post_id, version_number), 0) <= FIX_ROUNDS:
+        return None
+    return ToolOutcome.text(
+        f"Not changed: you have checked version {version_number} of post {post_id} {FIX_ROUNDS + 1} times in this "
+        "reply, with your own fixes in between, so don't change it again in this reply. Tell the person what "
+        "check_post still reports and offer to fix it; their next message can ask for more changes.",
+        summary="Left as it is",
+    )
 
 
 def _bullets(items: list[str]) -> str:
@@ -305,14 +327,22 @@ def t_check_post(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
     if isinstance(checked, ToolOutcome):
         return checked
     number, found = checked
+    rounds = ctx.checks[(a["post_id"], number)] = ctx.checks.get((a["post_id"], number), 0) + 1
     where = f"Post {a['post_id']}, version {number}"
     notebook = "The checks can't see the notebook's rules: compare the draft with them yourself."
     fixes = (
         f"If you just made or changed version {number}, fix what you can in version {number} itself (save_as "
         "\"current\") without asking, whatever this chat's way of saving changes: your own fixes never make a new "
         "version. After a change to one paragraph, fix only that paragraph (the same paragraph number) and tell the "
-        "person about the rest. If they only asked for a check, tell them what you found and offer to fix it."
+        "person about the rest. Never change back what the person asked for to meet a rule (a caption they made "
+        "shorter or longer stays so): tell them instead. If they only asked for a check, tell them what you found and "
+        "offer to fix it."
     )
+    if rounds > FIX_ROUNDS:
+        fixes = (
+            f"Don't change version {number} again in this reply: you have checked it {rounds} times, with your own "
+            "fixes in between. Tell the person what is still open and offer to fix it."
+        )
     count = len(found.lines())
     if not count:
         return ToolOutcome.text(f"{where}: the checks found nothing to fix. {notebook}", summary="No problems found")
@@ -401,13 +431,45 @@ def _generate_plan(ctx: ToolContext, a: dict[str, Any]):
     return files, new
 
 
+ANGLE_PARAM = {
+    "type": "string",
+    "description": "A content angle's title from the notebook, only when the person names one (\"make it by team\"); "
+                   "leave it out and the Content Agent picks the angle that fits the sources",
+}
+
+
+def _asked_angle(a: dict[str, Any]) -> str | None | ToolOutcome:
+    """The live content angle the person named (its exact title), None when they named none, or an error that lists
+    the live ones."""
+    asked = str(a.get("angle") or "").strip()
+    if not asked:
+        return None
+    with store.get_session() as s:
+        found, angles = find_angle(s, asked)
+    if found is None:
+        live = ", ".join(f"“{x.title}”" for x in angles) or "none yet"
+        return ToolOutcome.error(f"There is no content angle called “{asked}” in the notebook. The live ones: {live}. "
+                                 "Ask the person which one they mean, or leave angle out.")
+    return found.title
+
+
+def _default_count() -> int:
+    """How many versions a new post gets when nobody says: the content setting (app/content_rules.py)."""
+    with store.get_session() as s:
+        return default_versions_per_post(s)
+
+
 def _preview_generate(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | ToolOutcome:
-    count = a.get("version_count") or content_config().versions_per_post
+    count = a.get("version_count") or _default_count()
     plan = _generate_plan(ctx, a)
     if isinstance(plan, ToolOutcome):
         return plan
     files, new = plan
+    angle = _asked_angle(a)
+    if isinstance(angle, ToolOutcome):
+        return angle
     what = f"A one-page explainer post for {PLATFORM}, " + ("1 version" if count == 1 else f"{count} versions to choose from")
+    what += f", in the content angle “{angle}”" if angle else ""
     wait = "Takes 1–3 minutes. The image is made afterwards on the Content page."
     from_files = f"From the {'file' if len(files) == 1 else 'files'} {_names(files)}" if files else ""
     if new is not None:
@@ -463,6 +525,7 @@ def _preview_generate(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | T
                 "type": "integer", "minimum": MIN_VERSIONS_PER_POST, "maximum": MAX_VERSIONS_PER_POST,
                 "description": "How many versions to write; leave it out for 1, unless the person asked for more",
             },
+            "angle": ANGLE_PARAM,
         },
         [],
     ),
@@ -475,11 +538,14 @@ def _preview_generate(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | T
 def t_generate_post(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
     content = _content()
     cfg = content_config()
-    count = a.get("version_count") or cfg.versions_per_post
+    count = a.get("version_count") or _default_count()
     plan = _generate_plan(ctx, a)
     if isinstance(plan, ToolOutcome):
         return plan
     files, new = plan
+    angle = _asked_angle(a)
+    if isinstance(angle, ToolOutcome):
+        return angle
     user = current_user(ctx)
     topic_id = a.get("topic_id")
     added = ""
@@ -501,7 +567,7 @@ def t_generate_post(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
         added = f"Added topic {topic_id} “{topic['topic_name']}” by hand, from the files. "
     try:
         made = content._generate_for_topic(
-            topic_id, PLATFORM, count, cfg, user, layout="auto", reference_files=files or None
+            topic_id, PLATFORM, count, cfg, user, layout="auto", reference_files=files or None, angle=angle
         )
     except content._ContentGenerationError as e:
         return ToolOutcome.error(f"{added}The post could not be made: {e}")
@@ -509,10 +575,11 @@ def t_generate_post(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
     pf = _linkedin(view) or {"versions": [], "status": DRAFTING}
     versions = pf.get("versions") or []
     sources = f" Its sources include {_names(files)}; they stay its sources for later changes." if files else ""
+    why = {v.get("version_number"): v.get("angle_reason") for v in made.get("versions") or []}
     return ToolOutcome.text(
         f"{added}Made post {view['id']} from topic “{_title(view)}” with {len(versions)} version(s). It is in "
         f"{pf.get('status')}; no image yet.{sources} Open: /content/posts/{view['id']}\n\n"
-        + "\n\n".join(_version_text(v) for v in versions)
+        + "\n\n".join(_version_text(v, why.get(v.get("version_number"))) for v in versions)
         + "\n\nNext: run check_post on the version you would recommend and fix the caption and hashtag items it finds "
         "in that version itself (save_as \"current\"; no need to ask), then tell the person briefly "
         "what you made" + (" and which version you recommend and why." if len(versions) > 1 else "."),
@@ -563,6 +630,8 @@ def t_edit_post(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
     request = " ".join(str(a.get("change_request") or "").split())
     if not request:
         return ToolOutcome.error("Say what to change in change_request.")
+    if (done := _rounds_done(ctx, a["post_id"], a["version_number"])) is not None:
+        return done
     ready = _editable(a["post_id"])
     if isinstance(ready, ToolOutcome):
         return ready
@@ -581,12 +650,21 @@ def t_edit_post(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
     content = _content()
     in_place = a["save_as"] == "current"
 
+    fixing = ""
+
     def draft(text: str, done: bool) -> None:
-        # The words so far, for the chat's live view of this call (its row, and the paragraph in the Post tab).
+        # The words so far, for the chat's live view of this call (its row, and the paragraph in the Post tab), and
+        # the rules it is fixing when it writes them once more.
         ctx.emit(
             "draft", key=ctx.step_key, tool_use_id=ctx.tool_use_id, post_id=a["post_id"],
             version_number=a["version_number"], paragraph=paragraph, new_version=not in_place, text=text, done=done,
+            **({"fixing": fixing} if fixing else {}),
         )
+
+    def fix(problems: list[str]) -> None:
+        nonlocal fixing
+        fixing = _short("; ".join(problems), 200)
+        draft("", False)
 
     draft("", False)
     try:
@@ -599,18 +677,33 @@ def t_edit_post(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
             current_user(ctx),
             reference_files=files or None,
             on_draft=draft,
+            on_fixing=fix,
         )
     except HTTPException as e:
         return _locked(e, a) if in_place and e.status_code == 409 else _http(e)
     pf = _linkedin(view) or {}
-    what = f"Edited version {a['version_number']}: “{_short(request, 200)}”."
+    after = _version(pf, a["version_number"]) if in_place else _newest(pf)
+    caption_was, caption_now = _words((before or {}).get("caption")), _words((after or {}).get("caption"))
+    what = (
+        f"Edited version {a['version_number']}: “{_short(request, 200)}”. The caption went from {caption_was} to "
+        f"{caption_now} words."
+    )
     if paragraph is not None:
-        after = _version(pf, a["version_number"]) if in_place else _newest(pf)
+        new_text = _paragraph_now(before, after, paragraph)
+        old_text = (validation.paragraphs((before or {}).get("caption") or "") or [""])[paragraph - 1]
         what = (
             f"Changed paragraph {paragraph} of version {a['version_number']} only: “{_short(request, 200)}”. The other "
             f"paragraphs, the hashtags and the text on the image are as they were. Paragraph {paragraph} now reads: "
-            f"“{_short(_paragraph_now(before, after, paragraph), 600)}”. When you check it, fix only this paragraph "
-            "and tell the person about anything else."
+            f"“{_short(new_text, 600)}”. It went from {_words(old_text)} to {_words(new_text)} words, and the caption "
+            f"from {caption_was} to {caption_now}: say so as it is. When you check it, fix only this paragraph and "
+            "tell the person about anything else."
+        )
+    length = [p for p in (after or {}).get("validation_warnings") or [] if is_length_problem(p)]
+    if length:
+        what += (
+            f" Its length is as this edit wrote it ({'; '.join(length)}): an edit is never written again for its "
+            "length, since the person's request decides it. Don't change it back on your own; tell the person and offer "
+            "to adjust it."
         )
     if files:
         what += f" {_names(files)} {'was' if len(files) == 1 else 'were'} used as sources too, and stay the post's sources."
@@ -636,11 +729,15 @@ def _preview_regenerate(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview |
     if _version(pf, a["version_number"]) is None:
         return ToolOutcome.error(f"Post {a['post_id']} has no version {a['version_number']}.")
     count = len(pf.get("versions") or [])
+    angle = _asked_angle(a)
+    if isinstance(angle, ToolOutcome):
+        return angle
     return ConfirmPreview(
         title="Write a fresh version of this post?",
         lines=[
             f"Post {view['id']}: “{_title(view)}”",
             f"Adds version {count + 1}, written again from the topic and its sources; {versions_kept(count)}",
+            *([f"In the content angle “{angle}”"] if angle else []),
             "Takes 1–2 minutes. The image is made afterwards on the Content page.",
         ],
     )
@@ -654,7 +751,11 @@ def _preview_regenerate(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview |
     "version (edit_post does that, in the version itself or as the person chose). The app asks the person to go "
     "ahead first.",
     obj(
-        {"post_id": {"type": "integer"}, "version_number": {"type": "integer", "description": "The version to replace"}},
+        {
+            "post_id": {"type": "integer"},
+            "version_number": {"type": "integer", "description": "The version to replace"},
+            "angle": ANGLE_PARAM,
+        },
         ["post_id", "version_number"],
     ),
     label=lambda a: f"Writing a fresh version of post {a['post_id']}" if a.get("post_id") else "Writing a fresh version",
@@ -664,17 +765,22 @@ def t_regenerate_version(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
     ready = _editable(a["post_id"])
     if isinstance(ready, ToolOutcome):
         return ready
+    angle = _asked_angle(a)
+    if isinstance(angle, ToolOutcome):
+        return angle
     content = _content()
     try:
         view = content.regenerate_version(
             a["post_id"],
-            content.RegenerateVersionRequest(platform=PLATFORM, version_number=a["version_number"]),
+            content.RegenerateVersionRequest(platform=PLATFORM, version_number=a["version_number"], angle=angle),
             current_user(ctx),
         )
     except HTTPException as e:
         return _http(e)
     pf = _linkedin(view) or {}
-    return _changed(view, pf, f"Wrote a fresh version in place of version {a['version_number']}.")
+    newest = max(pf.get("versions") or [{}], key=lambda v: v.get("version_number") or 0)
+    in_angle = f", in the page angle “{newest['angle']}”" if newest.get("angle") else ""
+    return _changed(view, pf, f"Wrote a fresh version in place of version {a['version_number']}{in_angle}.")
 
 
 @register(
@@ -695,6 +801,8 @@ def t_regenerate_version(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
     label=lambda a: f"Changing the hashtags of post {a['post_id']}" if a.get("post_id") else "Changing hashtags",
 )
 def t_set_hashtags(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
+    if (done := _rounds_done(ctx, a["post_id"], a["version_number"])) is not None:
+        return done
     ready = _editable(a["post_id"])
     if isinstance(ready, ToolOutcome):
         return ready

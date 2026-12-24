@@ -46,6 +46,12 @@ Sources (since 15 Dec 2026)
   generation - that source keeps its title, and when it is the main one each
   version gets a warning.
 
+Page angles (since 24 Dec 2026)
+- A one-pager's page follows one of Marketing's angles, kept as notes in the Assistant's notebook (content_agent/
+  page_angles.py says how). A source brief picks each version's angle from the topic's sources and pulls the points
+  it needs; the writer then builds the page in that angle. No live angle: the page follows the guideline structure
+  in _one_pager_card and its example, as before. The caption is not affected.
+
 Grounding and citations
 1. Add no fact beyond the source material (topic name/caption/brief and the
    numbered sources).
@@ -101,6 +107,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any, Callable
@@ -113,8 +120,12 @@ from scope_judge.scope import other_platforms_in
 from visual_agent.icons import CHECK, ICON_NAMES
 
 from . import citations as cites
+from . import page_angles as pa
 from . import usage as usage_log
 from . import validation
+from .rules import (
+    DEFAULT_RULES, ContentRules, avoided_words_text, caption_length_rule, normalize_phrase, style_notes_block,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -166,22 +177,22 @@ SOURCE_FETCH_MODES = ("auto", "always", "never")  # auto / always: read every so
 # soft call to action; short paragraphs with a blank line between them, no bullets, no link. Length: at least 80
 # words (the user, 23 Dec 2026). It replaces Marketing's 150 to 550 characters (their example has 3 paragraphs and about
 # 240 characters; their 18 one-pager captions of 2025 ran 182 to 501), so their examples show the shape and style only.
-CAPTION_MIN_WORDS = 80            # hard checks (a retry below / above these)
-CAPTION_MAX_WORDS = 130
-CAPTION_TARGET_WORDS = (85, 110)  # what the prompt asks for
+# Caption length, the hook, the paragraphs, the hashtags, the one-pager's items and the words we avoid are settings
+# people can change (content_agent/rules.py, 24 Dec 2026). These names keep the defaults, for callers that don't pass
+# the rules; everything that writes or checks a post takes `rules`.
+CAPTION_MIN_WORDS, CAPTION_MAX_WORDS = DEFAULT_RULES.caption_words   # hard checks (a retry below / above these)
+CAPTION_TARGET_WORDS = DEFAULT_RULES.caption_target                  # what the prompt asks for
 CAPTION_SENTENCE_WORDS = 22        # asked: short body sentences
 CAPTION_SENTENCE_MAX_WORDS = 32    # checked (Marketing's longest caption sentence: 32 words)
-HOOK_MAX_WORDS = 12                # asked of the model ("about 12 words at most")
-HOOK_HARD_MAX_WORDS = 14           # checked
+HOOK_MAX_WORDS = DEFAULT_RULES.hook_words            # asked of the model ("about 12 words at most")
+HOOK_HARD_MAX_WORDS = DEFAULT_RULES.hook_hard_max    # checked
 CAPTION_EVENT_MIN_CHARS = 120
 CAPTION_EVENT_MAX_CHARS = 1000
-CAPTION_MIN_PARAGRAPHS = 3         # the hook, the body, the close
-CAPTION_MAX_PARAGRAPHS = 5
+CAPTION_MIN_PARAGRAPHS, CAPTION_MAX_PARAGRAPHS = DEFAULT_RULES.caption_paragraphs  # the hook, the body, the close
 CAPTION_EVENT_MIN_PARAGRAPHS = 2
 CAPTION_EVENT_MAX_PARAGRAPHS = 8
 EVENT_MAX_MARKERS = 4
-HASHTAG_MIN = 3
-HASHTAG_MAX = 5
+HASHTAG_MIN, HASHTAG_MAX = DEFAULT_RULES.hashtags
 
 # Graphic text limits (measured on the 207 marketing files)
 BOX_COUNT = (2, 3)
@@ -210,8 +221,8 @@ ONE_PAGER_SECTION_COUNT = 2
 ONE_PAGER_SECTION_TITLE_MAX_WORDS = 6
 # Items a section: Marketing's review (21 Dec 2026) asked for 5 or 6 ("a bit more detail"). 4 is accepted only when the
 # version's missing_info says the sources give no fifth point; fewer never. The page fits 6 + 6 (item text 17 px).
-ONE_PAGER_ITEMS = (4, 6)           # checked
-ONE_PAGER_ITEMS_ASKED = (5, 6)     # asked of the model
+ONE_PAGER_ITEMS = DEFAULT_RULES.items_allowed      # checked
+ONE_PAGER_ITEMS_ASKED = DEFAULT_RULES.items_asked  # asked of the model
 ONE_PAGER_ITEM_LEAD_MAX_WORDS = 5
 ONE_PAGER_ITEM_MAX_WORDS = 18      # the whole item: title and line
 ONE_PAGER_CTA_MAX_WORDS = 15
@@ -245,13 +256,9 @@ _BASELINE_AVOID = [
     "a real product screenshot or an exact copy of a product's interface (a simple, stylized screen is fine)",
 ]
 
-# Marketing's "words we avoid" (guidelines, 21 Dec 2026) plus the house's own. Matched in lowercase, straight quotes.
-_BANNED_PHRASES = (
-    "game-changer", "game changer", "game-changing", "game changing", "revolutionary", "revolutionize",
-    "revolutionise", "cutting-edge", "cutting edge", "unlock unprecedented potential", "unprecedented potential",
-    "the future is here", "redefine what's possible", "redefines what's possible", "redefining what's possible",
-    "transformative journey", "dynatech consultancy",
-)
+# The words we avoid are a setting (content_agent/rules.py: Marketing's list of 21 Dec 2026 plus the house's own). The
+# company's old name is always kept out.
+_FIXED_AVOIDED = ("dynatech consultancy",)
 # British spellings a US English post must not use (the guidelines: "optimize, prioritize").
 _BRITISH_RE = re.compile(
     r"\b(?:(?:optimi|prioriti|organi|standardi|customi|moderni|digitali|utili|minimi|maximi|recogni|reali|authori|"
@@ -405,8 +412,7 @@ VOICE
 - US English (optimize, prioritize, organization, color), plain and simple, written for business and IT leaders.
 - Human, clear and confident. Explain why the update matters to the reader, not just what was announced. A concrete \
 detail (a number, a named feature) beats an adjective.
-- Words we avoid: "game-changing", "game-changer", "revolutionize", "revolutionary", "unlock unprecedented \
-potential", "the future is here", "cutting-edge", "redefine what's possible", "transformative journey".
+- Words we avoid: {avoided_words}.
 - Never write generic summary language such as "This blog introduces...", "This post highlights...", \
 "This article explains...", "Learn how...", "Explore how..." or "Watch how...". Write to the reader, \
 not about a document.
@@ -424,7 +430,7 @@ Google, BigQuery, Snowflake, Salesforce, SAP, Oracle, Workday, ServiceNow). Desc
 clouds", "your existing data warehouse", "your other business systems"). Microsoft's own services are fine (Azure \
 Databricks, GitHub).
 
-{layout_block}
+{layout_block}{page_angle_block}
 GRAPHIC TEXT RULES
 - Follow the layout card exactly: counts, order and word limits. Fields the layout does not use stay \
 empty (empty string or empty list).
@@ -462,15 +468,14 @@ products, screens, icons, diagrams, places or objects instead.
 specific applies - code adds its own baseline safety rules regardless.
 
 CAPTION RULES (the LinkedIn caption for our company page)
-- {caption_min} to {caption_max} words in all, the hook and the close included (event and webinar captions may be \
-shorter or longer): never fewer than {caption_min_words} and never over {caption_max_words}. Specific beats general: \
-spend the words on concrete details and why they matter, never on filler.
+- {caption_length} Specific beats general: spend the words on concrete details and why they matter, never on \
+filler.
 - Hook: the first line is short and catchy, at most {hook_words} words, and makes people want to read on. It is \
 about the reader's world - their problem or the outcome they get - never a feature label or the Title said again: no \
 release status or brackets in it ("(Preview)" belongs in the body) and no "Product name: ..." label. It must end \
 within the first {fold_chars} characters, because most readers (on mobile) never tap "see more". Follow the hook \
 angle given for each version below; its example only shows the shape - never copy it.
-- Body: 2 to 3 short paragraphs of 1 to 3 sentences each (2 is best): what is new, with \
+- Body: {body_min} to {body_max} short paragraphs of 1 to 3 sentences each ({body_min} is best): what is new, with \
 the most concrete detail from the source (a named feature, a number, a date, its preview or release status), and \
 why it matters for the reader's business. Short sentences: about {sentence_words} words at most. Pick the two or \
 three details that matter most; never list everything the source names.
@@ -484,7 +489,7 @@ functional markers for a date, time, place or link (calendar, clock, pin, link) 
 - Do not include hashtags in the caption text - hashtags are returned separately, shared by all \
 versions. Do not paste the source blog link or any other URL or email address in the caption (the link can go in \
 the post's first comment).
-{angles_block}
+{angles_block}{style_notes_block}
 For each version return:
 - caption (rules above).
 - graphic: headline, subheadline, intro, boxes (title, detail), bottom_line, slides (title, body), \
@@ -504,7 +509,7 @@ example "Dynamics 365 Field Service", "Fabric Policies", "Application Insights f
 the post is about no single product or feature (an industry insight). If the official name includes another \
 company's product (for example "Mirroring for Google BigQuery"), give the Microsoft product it belongs to instead (for \
 example "Mirroring in Microsoft Fabric").
-- hashtags: 3 to 5 broad, relevant tags people follow, no spaces inside a tag, no # symbol - the code adds it. \
+- hashtags: {hashtag_min} to {hashtag_max} broad, relevant tags people follow, no spaces inside a tag, no # symbol - the code adds it. \
 Put the main Microsoft product family named in the source first (for example Dynamics365, MicrosoftFabric, PowerBI, \
 PowerPlatform, CopilotStudio, PowerPages), then the industry or a broad theme (for example Manufacturing, AI). Avoid \
 very niche tags (a feature's full name, a version number, a long phrase) and never a tag naming another platform or \
@@ -513,6 +518,54 @@ appear in the topic or in source [1], or the code drops the tag. Never invent an
 
 {examples_block}
 Return JSON that matches the schema."""
+
+def items_text(lo: int, hi: int) -> str:
+    """A count of items as the prompt and the checks say it: "5 or 6", "4 to 6" or "6"."""
+    if lo == hi:
+        return str(lo)
+    return f"{lo} or {hi}" if hi == lo + 1 else f"{lo} to {hi}"
+
+
+_ORDINALS = {2: "second", 3: "third", 4: "fourth", 5: "fifth", 6: "sixth"}
+
+
+def _one_pager_card(rules: ContentRules = DEFAULT_RULES, angled: bool = False) -> str:
+    """The one-pager's layout card, with the item counts of `rules` (a setting, so it is built when the prompt is).
+    `angled`: each version has a page angle from the notebook (content_agent/page_angles.py), which decides the title
+    style and what the two sections hold; without one, the sections follow Marketing's guideline structure
+    (challenges or capabilities, then outcomes)."""
+    asked, fewest = rules.items_asked, rules.items_allowed[0]
+    next_point = _ORDINALS.get(asked[0], f"{asked[0]}th")
+    icons = "Its `icons`: one icon per item, in item order, from the schema's icon list - the one that shows the item's point best (for example shield-check for a security risk, clock for delays, currency-dollar for cost, database for data, users for people); never the same icon twice in the section."
+    if angled:
+        title = f"- headline = the Title: at most {ONE_PAGER_TITLE_MAX_WORDS} words, in Title Case (short words such as a, and, for, in, of, to, with stay lowercase), in the title style of this version's PAGE ANGLE."
+        intro = "that set the page up as this version's PAGE ANGLE says."
+        sections = f"""  1. Section 1 - each item is shown with an icon, its short title and its line. What its items are and how it is headed come from this version's PAGE ANGLE (below): every item is of that one kind.
+     {icons}
+  2. Section 2 - each item is shown with a bold label and its line. What its items are and how it is headed come from this version's PAGE ANGLE: every item is of that one kind, never a point from Section 1 said again. Its `icons` stay empty (every item gets a check mark).
+  Every item makes a different point: never the same point twice in other words, in one section or across both. The headings are different."""
+    else:
+        title = f'- headline = the Title: the topic, at most {ONE_PAGER_TITLE_MAX_WORDS} words, in Title Case (short words such as a, and, for, in, of, to, with stay lowercase), for example "Predictive Maintenance with Dynamics 365" or "Phishing Detection for Power Pages".'
+        intro = "on the problem and how the solution helps."
+        sections = f"""  1. Section 1 - each item is shown with an icon, its short title and its line. Choose ONE kind for the whole section and head it to match:
+     - Challenges, when the sources name the problems this removes (heading for example "The Challenges We Solve" or "The Challenges It Solves"): every item is a problem the reader has TODAY, written as the problem ("Slow response: Without clear alerts, admins lose time before they can act.") - never what the product does, a benefit ("No ...", "Less ...", "Faster ...") or advice ("Keep ...", "Use ..."). Test: the item is still true if the product did not exist. A code check sends back benefit-like titles and advice under a challenges heading.
+     - Key capabilities or what is new, when the sources name no problems (heading for example "Key Capabilities" or "What's New"): every item is a feature the sources name.
+     {icons}
+  2. Section 2 - each item is shown with a bold label and its line: how the product helps the reader's business, headed for example "How Dynamics 365 Helps" (with the product's own name) or "Key Benefits". Each item names an outcome the sources state for the reader (less admin work, faster response) - never a release status ("now in preview"), a limitation ("supports only ..."), future plans, a setup step or another feature. Each item's title is the outcome ("No blind rollouts", "Faster sign-off"), never a step or advice ("Test and approve", "Deploy from Git"). Its `icons` stay empty (every item gets a check mark).
+  Every item makes a different point: never the same capability or benefit twice in other words, in one section or across both (Section 2 may answer a challenge from Section 1, but in terms of the outcome). The headings are different."""
+    return f"""LAYOUT CARD - one_pager: one portrait page ({ONE_PAGER_SIZE[0]} x {ONE_PAGER_SIZE[1]}) that explains ONE product update, feature or idea, in Marketing's one-pager structure. Enough copy to explain the topic properly: not too much, not too little. Each field below is one labelled part of the page, so the designer never has to guess where a line goes.
+{title}
+- subheadline = the Subtitle: one short line on the value for the reader, at most {ONE_PAGER_SUBHEAD_MAX_WORDS} words, for example "From Reactive Repairs to Planned Uptime".
+- The Title or the Subtitle names the product or feature exactly as `product_name` gives it (official names, for example "Application Insights" and "Power Pages", never a paraphrase such as "server monitoring").
+- intro = the Introduction: 2 or 3 sentences, {ONE_PAGER_INTRO_WORDS[0]} to {ONE_PAGER_INTRO_WORDS[1]} words, {intro}
+- sections: exactly {ONE_PAGER_SECTION_COUNT}. Each has a short heading in `title` (at most {ONE_PAGER_SECTION_TITLE_MAX_WORDS} words, Title Case), an empty `body`, and {items_text(*asked)} items in `bullets` ({fewest} only when the sources truly give no {next_point} point: then add "Source gives only N distinct points." to `missing_info`). Every item is written "Title: one line": a short title of 1 to {ONE_PAGER_ITEM_LEAD_MAX_WORDS} words, a colon, then one line (one sentence), at most {ONE_PAGER_ITEM_MAX_WORDS} words for the whole item (about 10 to 14 reads best).
+{sections}
+- cta_line = the Footer: ONE line, at most {ONE_PAGER_CTA_MAX_WORDS} words, that ties DynaTech Systems to this exact topic and invites the reader to talk to us, in the footer style given for each version (VERSION or VERSIONS below). The code adds {WEBSITE} beside it.
+- The picture is one clear hero image that suits the topic (see IMAGE VISUAL DIRECTION).
+- All graphic text together (headline, subheadline, intro, sections and cta_line): aim for {ONE_PAGER_TARGET_WORDS[0]} to {ONE_PAGER_TARGET_WORDS[1]} words, never more than {ONE_PAGER_TOTAL_MAX_WORDS}. A thin source gets fewer items (down to {fewest} a section, with the missing_info note) and shorter lines, never padding.
+- boxes, slides, details and bottom_line stay empty.
+- Caption: the hook, then what is new and why it matters, then the close in the style given for each version (see CAPTION RULES)."""
+
 
 _LAYOUT_CARDS = {
     "headline_boxes": """LAYOUT CARD - headline_boxes: one bold headline, three short boxes, one bottom line.
@@ -528,23 +581,7 @@ _LAYOUT_CARDS = {
 - slides: 4 to 6 content slides, so 6 to 8 slides in all with the cover and the closing slide. Each slide `title` is a statement of ONE idea, at most 10 words (typical: 7); `body` is 15 to 35 words, never more than 50. boxes, sections and details stay empty.
 - Order for a product update: what changed, then one feature or step per slide, then a recap slide ("why it matters"). Order for an insight: the problem or claim, then 3 to 5 points (signs, ways, myths, what to standardize), then the reframe.
 - cta_line = the closing slide: a question or invitation tied to this topic, then how DynaTech Systems helps with this exact topic. One or two short sentences, at most 25 words.""",
-    "one_pager": f"""LAYOUT CARD - one_pager: one portrait page ({ONE_PAGER_SIZE[0]} x {ONE_PAGER_SIZE[1]}) that explains ONE product update, feature or idea, in Marketing's one-pager structure. Enough copy to explain the topic properly: not too much, not too little. Each field below is one labelled part of the page, so the designer never has to guess where a line goes.
-- headline = the Title: the topic, at most {ONE_PAGER_TITLE_MAX_WORDS} words, in Title Case (short words such as a, and, for, in, of, to, with stay lowercase), for example "Predictive Maintenance with Dynamics 365" or "Phishing Detection for Power Pages".
-- subheadline = the Subtitle: one short line on the value for the reader, at most {ONE_PAGER_SUBHEAD_MAX_WORDS} words, for example "From Reactive Repairs to Planned Uptime".
-- The Title or the Subtitle names the product or feature exactly as `product_name` gives it (official names, for example "Application Insights" and "Power Pages", never a paraphrase such as "server monitoring").
-- intro = the Introduction: 2 or 3 sentences, {ONE_PAGER_INTRO_WORDS[0]} to {ONE_PAGER_INTRO_WORDS[1]} words, on the problem and how the solution helps.
-- sections: exactly {ONE_PAGER_SECTION_COUNT}. Each has a short heading in `title` (at most {ONE_PAGER_SECTION_TITLE_MAX_WORDS} words, Title Case), an empty `body`, and {ONE_PAGER_ITEMS_ASKED[0]} or {ONE_PAGER_ITEMS_ASKED[1]} items in `bullets` ({ONE_PAGER_ITEMS[0]} only when the sources truly give no fifth point: then add "Source gives only N distinct points." to `missing_info`). Every item is written "Title: one line": a short title of 1 to {ONE_PAGER_ITEM_LEAD_MAX_WORDS} words, a colon, then one line (one sentence), at most {ONE_PAGER_ITEM_MAX_WORDS} words for the whole item (about 10 to 14 reads best).
-  1. Section 1 - each item is shown with an icon, its short title and its line. Choose ONE kind for the whole section and head it to match:
-     - Challenges, when the sources name the problems this removes (heading for example "The Challenges We Solve" or "The Challenges It Solves"): every item is a problem the reader has TODAY, written as the problem ("Slow response: Without clear alerts, admins lose time before they can act.") - never what the product does, a benefit ("No ...", "Less ...", "Faster ...") or advice ("Keep ...", "Use ..."). Test: the item is still true if the product did not exist. A code check sends back benefit-like titles and advice under a challenges heading.
-     - Key capabilities or what is new, when the sources name no problems (heading for example "Key Capabilities" or "What's New"): every item is a feature the sources name.
-     Its `icons`: one icon per item, in item order, from the schema's icon list - the one that shows the item's point best (for example shield-check for a security risk, clock for delays, currency-dollar for cost, database for data, users for people); never the same icon twice in the section.
-  2. Section 2 - each item is shown with a bold label and its line: how the product helps the reader's business, headed for example "How Dynamics 365 Helps" (with the product's own name) or "Key Benefits". Each item names an outcome the sources state for the reader (less admin work, faster response) - never a release status ("now in preview"), a limitation ("supports only ..."), future plans, a setup step or another feature. Each item's title is the outcome ("No blind rollouts", "Faster sign-off"), never a step or advice ("Test and approve", "Deploy from Git"). Its `icons` stay empty (every item gets a check mark).
-  Every item makes a different point: never the same capability or benefit twice in other words, in one section or across both (Section 2 may answer a challenge from Section 1, but in terms of the outcome). The headings are different.
-- cta_line = the Footer: ONE line, at most {ONE_PAGER_CTA_MAX_WORDS} words, that ties DynaTech Systems to this exact topic and invites the reader to talk to us, in the footer style given for each version (VERSION or VERSIONS below). The code adds {WEBSITE} beside it.
-- The picture is one clear hero image that suits the topic (see IMAGE VISUAL DIRECTION).
-- All graphic text together (headline, subheadline, intro, sections and cta_line): aim for {ONE_PAGER_TARGET_WORDS[0]} to {ONE_PAGER_TARGET_WORDS[1]} words, never more than {ONE_PAGER_TOTAL_MAX_WORDS}. A thin source gets fewer items (down to {ONE_PAGER_ITEMS[0]} a section, with the missing_info note) and shorter lines, never padding.
-- boxes, slides, details and bottom_line stay empty.
-- Caption: the hook, then what is new and why it matters, then the close in the style given for each version (see CAPTION RULES).""",
+    "one_pager": _one_pager_card(DEFAULT_RULES),
     "event_or_webinar": """LAYOUT CARD - event_or_webinar: an announcement for an event, conference or webinar. It needs facts the person who typed the topic provides; you cannot find them.
 - Needed facts: event or webinar name, dates (and time with time zone for a webinar), venue and city, DynaTech's role (sponsor level, speaker, attendee), booth number, session title, day, time and room if a session is mentioned, speaker names and job titles, registration or recording link. Anything missing from the source: write "TBC" there and add "Needs the <fact>." to `missing_info`. Never invent an agenda item, speaker or number.
 - headline: "DynaTech Systems is Attending", "I'm Speaking at" or the webinar title (use the wording the source uses). subheadline: the event name, or for a webinar ONE sentence (at most 30 words) on what attendees will see.
@@ -692,20 +729,27 @@ DynaTech Systems is proud to return as a Premier Sponsor at Community Summit NA 
 If you're attending, come find any of us on the show floor. Always good to put faces to the work.
 hashtags: #MySummitNA #Dynamics365""",
 }
+# With page angles (content_agent/page_angles.py) each version's angle brings its own example page, so the writer sees
+# only the one-pager's caption examples here: the caption is not the angle's business.
+_ONE_PAGER_CAPTION_EXAMPLES = _EXAMPLES["one_pager"][_EXAMPLES["one_pager"].index("Captions in our house style"):]
 
 
-def _layout_block(layout: str) -> str:
+def _layout_card(name: str, rules: ContentRules = DEFAULT_RULES, angled: bool = False) -> str:
+    return _one_pager_card(rules, angled) if name == "one_pager" else _LAYOUT_CARDS[name]
+
+
+def _layout_block(layout: str, rules: ContentRules = DEFAULT_RULES, angled: bool = False) -> str:
     if layout == "auto":
-        cards = "\n\n".join(_LAYOUT_CARDS[name] for name in LAYOUTS)
+        cards = "\n\n".join(_layout_card(name, rules, angled) for name in LAYOUTS)
         return _AUTO_LAYOUT_RULE + cards + "\n"
     return (
         f"LAYOUT: use {LAYOUT_LABELS[layout]} for every version (`layout` = {layout}).\n\n"
-        + _LAYOUT_CARDS[layout]
+        + _layout_card(layout, rules, angled)
         + "\n"
     )
 
 
-def _examples_block(layout: str) -> str:
+def _examples_block(layout: str, angled: bool = False) -> str:
     names = LAYOUTS if layout == "auto" else (layout,)
     parts = [
         "EXAMPLES written by our marketing team. They show the shape and style only, not the length: their captions "
@@ -713,7 +757,8 @@ def _examples_block(layout: str) -> str:
         "Never reuse their facts, names or wording for another topic.\n"
     ]
     for name in names:
-        parts.append(f"Example - {name}\n{_EXAMPLES[name].strip()}\n")
+        text = _ONE_PAGER_CAPTION_EXAMPLES if angled and name == "one_pager" else _EXAMPLES[name]
+        parts.append(f"Example - {name}\n{text.strip()}\n")
     return "\n".join(parts)
 
 
@@ -861,6 +906,9 @@ def _wc(text: str) -> int:
     return sum(1 for w in (text or "").split() if _WORDLIKE_RE.search(w))
 
 
+word_count = _wc  # the same count, for the Assistant's edit results (agent/tools/posts.py)
+
+
 def _s(value: Any) -> str:
     return str(value).strip() if value is not None else ""
 
@@ -990,17 +1038,17 @@ def tidy_visual_direction(vd: Any) -> dict:
     }
 
 
-def banned_phrases_in(text: str) -> list[str]:
-    """The words we avoid that a text uses (case and curly quotes ignored)."""
-    low = (text or "").lower().replace("\u2019", "'")
-    return [phrase for phrase in _BANNED_PHRASES if phrase in low]
+def banned_phrases_in(text: str, rules: ContentRules = DEFAULT_RULES) -> list[str]:
+    """The words we avoid that a text uses (case, curly quotes and a hyphen or a space ignored)."""
+    low = f" {normalize_phrase(text)} "
+    return [phrase for phrase in (*rules.avoided_words, *_FIXED_AVOIDED) if normalize_phrase(phrase) in low]
 
 
-def wording_problems(text: str, what: str) -> list[str]:
+def wording_problems(text: str, what: str, rules: ContentRules = DEFAULT_RULES) -> list[str]:
     """Words we avoid, British spellings and other companies' platforms (Marketing's guidelines: "Keep out: ...
     competitor names") in a caption or the graphic text (`what` names which). Used for posts, edited captions and
     video captions alike."""
-    problems = [f'{what} contains the banned phrase "{phrase}"' for phrase in banned_phrases_in(text)]
+    problems = [f'{what} contains the banned phrase "{phrase}"' for phrase in banned_phrases_in(text, rules)]
     british = sorted({m.group(0).lower() for m in _BRITISH_RE.finditer(text or "")})
     if british:
         problems.append(f"{what} uses British spelling ({', '.join(british)}); write US English (optimize, "
@@ -1100,10 +1148,18 @@ _SETUP_LINE_RE = re.compile(
 _STATUS_ITEM_RE = re.compile(
     r"\b(?:(?:public |private )?preview|generally available|general availability|(?:is|are) planned|planned for|"
     r"future(?!-)|roadmap|coming soon|supports? only|only supports?|limited to)\b", re.IGNORECASE)
+# Section 2 lists outcomes only under a heading that promises them ("How Dynamics 365 Helps", "Key Benefits", "Why It
+# Matters", "What It Means for Your Business", "What the Shift Brings"). Marketing's page angles (page_angles.py, 24 Dec
+# 2026) also head Section 2 with steps or tips ("How to Get Started"), teams or industries ("Where It Delivers Impact"):
+# their items are no outcomes, so they are not checked as such.
+_BENEFIT_HEADING_RE = re.compile(
+    r"\b(?:helps?|benefits?|matters|means|valu(?:e|able)|brings?|gains?|outcomes?|advantages?|results?)\b",
+    re.IGNORECASE)
 
 
 def placement_problems(sections: list) -> list[str]:
-    """One-pager items in the wrong section (see _CHALLENGE_HEADING_RE and the patterns after it)."""
+    """One-pager items in the wrong section (see _CHALLENGE_HEADING_RE and the patterns after it). Each check is led by
+    its section's heading: challenges under a challenges heading, outcomes under a benefits heading."""
     problems: list[str] = []
     secs = [sec for sec in sections if isinstance(sec, dict)]
     if secs and _CHALLENGE_HEADING_RE.search(_s(secs[0].get("title"))):
@@ -1118,7 +1174,7 @@ def placement_problems(sections: list) -> list[str]:
             elif _META_ITEM_RE.search(line):
                 problems.append(f'section 1 item {j} ("{lead.strip()}") only says this is a pain point or a request; '
                                 "say what goes wrong for the reader")
-    if len(secs) > 1:
+    if len(secs) > 1 and _BENEFIT_HEADING_RE.search(_s(secs[1].get("title"))):
         for j, item in enumerate(secs[1].get("bullets") or [], 1):
             found = _STATUS_ITEM_RE.search(_s(item))
             lead, _, line = _s(item).partition(":")
@@ -1215,7 +1271,7 @@ _THIN_SOURCE_RE = re.compile(r"\bonly\s+\d+\s+distinct\s+points?\b", re.IGNORECA
 
 
 def _one_pager_problems(g: dict, headline: str, sections: list, text: str,
-                        missing_info: list | None = None) -> list[str]:
+                        missing_info: list | None = None, rules: ContentRules = DEFAULT_RULES) -> list[str]:
     """Marketing's one-pager structure: Title, Subtitle, Introduction, Section 1 and Section 2 items, Footer.
     `missing_info` (the version's notes) allows the fewest items: a section may have ONE_PAGER_ITEMS[0] only when a
     note says "Source gives only N distinct points."; None (no notes known, as when an edit is checked) skips that."""
@@ -1253,12 +1309,13 @@ def _one_pager_problems(g: dict, headline: str, sections: list, text: str,
                             f"{ONE_PAGER_SECTION_TITLE_MAX_WORDS}")
         if body:
             problems.append(f"section {i} body must stay empty; put each point in an item")
-        lo, hi = ONE_PAGER_ITEMS_ASKED
-        if not ONE_PAGER_ITEMS[0] <= len(items) <= ONE_PAGER_ITEMS[1]:
-            problems.append(f"section {i} has {len(items)} items; use {lo} or {hi}")
+        lo, hi = rules.items_asked
+        fewest, most = rules.items_allowed
+        if not fewest <= len(items) <= most:
+            problems.append(f"section {i} has {len(items)} items; use {items_text(lo, hi)}")
         elif len(items) < lo and missing_info is not None and \
                 not any(_THIN_SOURCE_RE.search(_s(m)) for m in missing_info):
-            problems.append(f"section {i} has {len(items)} items; use {lo} or {hi}, or add \"Source gives only "
+            problems.append(f"section {i} has {len(items)} items; use {items_text(lo, hi)}, or add \"Source gives only "
                             f"{len(items)} distinct points.\" to missing_info if the sources truly give no more")
         for j, item in enumerate(items, 1):
             lead, colon, line = item.partition(":")
@@ -1288,7 +1345,8 @@ def _one_pager_problems(g: dict, headline: str, sections: list, text: str,
     return problems
 
 
-def check_graphic(g: dict, layout: str, missing_info: list | None = None) -> list[str]:
+def check_graphic(g: dict, layout: str, missing_info: list | None = None,
+                  rules: ContentRules = DEFAULT_RULES) -> list[str]:
     """The graphic text's rules for its layout. `missing_info` is the version's notes (one-pager item counts)."""
     problems: list[str] = []
     if not isinstance(g, dict):
@@ -1302,7 +1360,7 @@ def check_graphic(g: dict, layout: str, missing_info: list | None = None) -> lis
         problems.append("the graphic text contains an emoji")
     if _URL_OR_EMAIL_RE.search(text):
         problems.append("the graphic text contains an email or web address; the code adds the contact line")
-    problems += wording_problems(text, "the graphic text")
+    problems += wording_problems(text, "the graphic text", rules)
 
     boxes, slides, sections, details = (g.get(k) or [] for k in ("boxes", "slides", "sections", "details"))
     unused = {
@@ -1358,7 +1416,7 @@ def check_graphic(g: dict, layout: str, missing_info: list | None = None) -> lis
             problems.append(f"the closing slide (cta_line) must be 1 to {CTA_LINE_MAX_WORDS} words")
 
     elif layout == "one_pager":
-        problems += _one_pager_problems(g, headline, sections, text, missing_info)
+        problems += _one_pager_problems(g, headline, sections, text, missing_info, rules)
 
     elif layout == "event_or_webinar":
         if not 1 <= len(details) <= EVENT_DETAILS_MAX_LINES:
@@ -1406,7 +1464,7 @@ def check_visual_direction(vd: dict) -> list[str]:
     return problems
 
 
-def check_caption_house(caption: str, layout: str) -> list[str]:
+def check_caption_house(caption: str, layout: str, rules: ContentRules = DEFAULT_RULES) -> list[str]:
     """House caption rules on top of validation.py's structural checks."""
     problems: list[str] = []
     event = layout == "event_or_webinar"
@@ -1415,16 +1473,18 @@ def check_caption_house(caption: str, layout: str) -> list[str]:
         if not CAPTION_EVENT_MIN_CHARS <= n <= CAPTION_EVENT_MAX_CHARS:
             problems.append(f"caption is {n} characters; aim for {CAPTION_EVENT_MIN_CHARS} to {CAPTION_EVENT_MAX_CHARS}")
     else:
-        words, aim = _wc(caption), f"aim for {CAPTION_TARGET_WORDS[0]} to {CAPTION_TARGET_WORDS[1]}"
-        if words < CAPTION_MIN_WORDS:
-            problems.append(f"caption is {words} words; it needs at least {CAPTION_MIN_WORDS} ({aim})")
-        elif words > CAPTION_MAX_WORDS:
-            problems.append(f"caption is {words} words; keep it to {CAPTION_MAX_WORDS} at most ({aim})")
+        least, most = rules.caption_words
+        target = rules.caption_target
+        words, aim = _wc(caption), (f" (aim for {target[0]} to {target[1]})" if target else "")
+        if words < least:
+            problems.append(f"caption is {words} words; it needs at least {least}{aim}")
+        elif most is not None and words > most:
+            problems.append(f"caption is {words} words; keep it to {most} at most{aim}")
     paras = len(validation.paragraphs(caption))
     plo, phi = (
         (CAPTION_EVENT_MIN_PARAGRAPHS, CAPTION_EVENT_MAX_PARAGRAPHS)
         if event
-        else (CAPTION_MIN_PARAGRAPHS, CAPTION_MAX_PARAGRAPHS)
+        else rules.caption_paragraphs
     )
     if not plo <= paras <= phi:
         problems.append(f"caption has {paras} paragraphs; use {plo} to {phi}")
@@ -1441,8 +1501,8 @@ def check_caption_house(caption: str, layout: str) -> list[str]:
         problems.append("caption contains a URL or email; never put the source link or contact details in the caption")
     if not event:
         hook = (caption.strip().splitlines() or [""])[0]
-        if _wc(hook) > HOOK_HARD_MAX_WORDS:
-            problems.append(f"the hook (first line) has {_wc(hook)} words; keep it to about {HOOK_MAX_WORDS} at most")
+        if _wc(hook) > rules.hook_hard_max:
+            problems.append(f"the hook (first line) has {_wc(hook)} words; keep it to about {rules.hook_words} at most")
         longest = max((_wc(x) for para in validation.paragraphs(caption) for x in validation.sentences(para)),
                       default=0)
         if longest > CAPTION_SENTENCE_MAX_WORDS:
@@ -1450,7 +1510,7 @@ def check_caption_house(caption: str, layout: str) -> list[str]:
                             f"{CAPTION_SENTENCE_WORDS} words")
     if any(_BULLET_MARK_RE.match(line) for line in caption.splitlines()):
         problems.append("caption uses bullet points; write short paragraphs with a blank line between them instead")
-    problems += wording_problems(caption, "caption")
+    problems += wording_problems(caption, "caption", rules)
     return problems
 
 
@@ -1607,9 +1667,10 @@ def copied_example_problems(caption: str, g: dict | None) -> list[str]:
     return problems
 
 
-def check_hashtags(tags: list[str]) -> list[str]:
-    if not HASHTAG_MIN <= len(tags) <= HASHTAG_MAX:
-        return [f"{len(tags)} hashtags; use {HASHTAG_MIN} to {HASHTAG_MAX}, all closely tied to the topic"]
+def check_hashtags(tags: list[str], rules: ContentRules = DEFAULT_RULES) -> list[str]:
+    least, most = rules.hashtags
+    if not least <= len(tags) <= most:
+        return [f"{len(tags)} hashtags; use {least} to {most}, all closely tied to the topic"]
     return []
 
 
@@ -1631,7 +1692,8 @@ def check_version_set(captions: list[str], graphics: list[dict]) -> list[str]:
     return problems
 
 
-def _restore_product_tags(normalized: list[str], kept: list[str], source_text: str) -> list[str]:
+def _restore_product_tags(normalized: list[str], kept: list[str], source_text: str,
+                          rules: ContentRules = DEFAULT_RULES) -> list[str]:
     out = list(kept)
     have = {t.lstrip("#").lower() for t in out}
     for t in normalized:
@@ -1640,11 +1702,12 @@ def _restore_product_tags(normalized: list[str], kept: list[str], source_text: s
         if rx and key not in have and re.search(rx, source_text, re.IGNORECASE):
             out.insert(0, t)
             have.add(key)
-    return out[:HASHTAG_MAX]
+    return out[:rules.hashtags[1]]
 
 
-def _top_up_product_tags(tags: list[str], topic_text: str, source_text: str) -> list[str]:
-    """When the relevance filter leaves fewer than HASHTAG_MIN tags, adds the Microsoft product-family tags the topic
+def _top_up_product_tags(tags: list[str], topic_text: str, source_text: str,
+                         rules: ContentRules = DEFAULT_RULES) -> list[str]:
+    """When the relevance filter leaves fewer than the fewest hashtags allowed, adds the Microsoft product-family tags the topic
     (first) or its sources really name, in the order they first appear. Never invents a tag."""
     out = list(tags)
     have = {t.lstrip("#").lower() for t in out}
@@ -1655,7 +1718,7 @@ def _top_up_product_tags(tags: list[str], topic_text: str, source_text: str) -> 
             if m and key not in have:
                 found.append((m.start(), key))
         for _, key in sorted(found):
-            if len(out) >= HASHTAG_MIN:
+            if len(out) >= rules.hashtags[0]:
                 return out
             out.append(_PRODUCT_TAG_NAMES[key])
             have.add(key)
@@ -2065,6 +2128,60 @@ class ContentLLM:
             raise ContentLLMError("model returned a non-object payload")
         return payload
 
+    def plan_page(
+        self,
+        *,
+        topic_name: str,
+        caption: str,
+        short_brief: str,
+        sources: list[cites.Source],
+        page_angles: Sequence[pa.PageAngle],
+        version_count: int,
+        rules: ContentRules = DEFAULT_RULES,
+        recent_angles: Sequence[str] = (),
+        taken_angles: Sequence[str] = (),
+        asked_angle: str | None = None,
+    ) -> pa.PagePlan | None:
+        """Step 1 of a page with angles (content_agent/page_angles.py): the angle for each version and the points it
+        needs, from the topic's numbered sources. None when there are no angles or the brief fails: the page is then
+        written as before, never not at all."""
+        if not page_angles:
+            return None
+        instructions = pa.plan_instructions(
+            topic_name=topic_name, caption=caption, short_brief=short_brief, sources=sources, angles=page_angles,
+            version_count=version_count, items=items_text(*rules.items_asked), recent=recent_angles,
+            taken=taken_angles, asked=asked_angle,
+        )
+        tool = pa.plan_schema(page_angles)
+
+        def build_kwargs(deployment: str) -> dict[str, Any]:
+            return dict(
+                model=deployment,
+                instructions=instructions,
+                input=f"Choose the page angle and pull the points for {version_count} version(s) of this page.",
+                tools=[tool],
+                tool_choice={"type": "function", "name": "submit_plan"},
+            )
+
+        try:
+            response = self._call_with_fallback(build_kwargs)
+            usage_log.record(response, "content_plan")
+            call_item = _function_call_item(response, "submit_plan")
+            if call_item is None:
+                raise ContentLLMError("model did not return a plan")
+            payload = json.loads(call_item.arguments)
+        except Exception as exc:  # noqa: BLE001 - the brief must never stop a post from being written
+            logger.warning("The page brief failed (%s); writing the page without an angle", exc)
+            return None
+        plan = pa.read_plan(payload, angles=page_angles, sources=sources, version_count=version_count,
+                            recent=recent_angles, taken=taken_angles, asked=asked_angle)
+        if plan is None:
+            logger.warning("The page brief named no version; writing the page without an angle")
+        else:
+            logger.info("Page angles %s; %d point(s) dropped (their words are in no source)",
+                        [v.angle for v in plan.versions], plan.dropped)
+        return plan
+
     def build_instructions(
         self,
         *,
@@ -2080,7 +2197,14 @@ class ContentLLM:
         layout: str = "auto",
         angle_start: int = 0,
         rotation: int | None = None,
+        rules: ContentRules = DEFAULT_RULES,
+        plan: pa.PagePlan | None = None,
+        page_angles: Sequence[pa.PageAngle] = (),
     ) -> str:
+        """The writer's instructions. `plan` (with the `page_angles` it names): each version's page angle and points
+        (step 1, plan_page), in place of the one-pager's fixed section text and example page; without it, the prompt
+        is exactly as before angles."""
+        angled = plan is not None
         tone_rules_block = (
             f"\nThis platform's tone rules: {json.dumps(tone_rules)}\n" if tone_rules else ""
         )
@@ -2100,20 +2224,24 @@ class ContentLLM:
             citation_rules=cites.rules(sources, graphic=True),
             tone_rules_block=tone_rules_block,
             voice_guide_block=voice_guide_block,
-            layout_block=_layout_block(layout),
+            layout_block=_layout_block(layout, rules, angled),
+            page_angle_block=pa.writer_block(plan, page_angles) if plan is not None else "",
             layout_return_rule=(
                 "the layout you chose, one of " + ", ".join(LAYOUTS) + "."
                 if layout == "auto"
                 else f"always {layout}."
             ),
-            caption_min=CAPTION_TARGET_WORDS[0],
-            caption_max=CAPTION_TARGET_WORDS[1],
-            caption_min_words=CAPTION_MIN_WORDS,
-            caption_max_words=CAPTION_MAX_WORDS,
-            hook_words=HOOK_MAX_WORDS,
+            caption_length=caption_length_rule(rules),
+            hook_words=rules.hook_words,
             sentence_words=CAPTION_SENTENCE_WORDS,
-            para_min=CAPTION_MIN_PARAGRAPHS,
-            para_max=CAPTION_MAX_PARAGRAPHS,
+            para_min=rules.caption_paragraphs[0],
+            para_max=rules.caption_paragraphs[1],
+            body_min=rules.body_paragraphs[0],
+            body_max=rules.body_paragraphs[1],
+            hashtag_min=rules.hashtags[0],
+            hashtag_max=rules.hashtags[1],
+            avoided_words=avoided_words_text(rules),
+            style_notes_block=("\n" + style_notes_block(rules)) if rules.style_notes else "",
             # Asked of the model: the mobile fold. Checked in code (validation.check_versions): the desktop one.
             fold_chars=validation.FOLD_MOBILE_CHARS,
             caption_close_rule=_CAPTION_CLOSE.get(layout, _CAPTION_CLOSE_DEFAULT),
@@ -2123,7 +2251,7 @@ class ContentLLM:
             avoid_max_items=AVOID_MAX_ITEMS,
             angles_block=_angles_block(version_count, angle_start,
                                        rotation_seed(topic_name) if rotation is None else rotation, layout),
-            examples_block=_examples_block(layout),
+            examples_block=_examples_block(layout, angled),
         )
 
     def generate_versions(
@@ -2143,8 +2271,19 @@ class ContentLLM:
         source_fetcher: Callable[[str], SourcePage | None] | None = None,
         existing_versions: list[dict] | None = None,
         rotation: int | None = None,
+        rules: ContentRules = DEFAULT_RULES,
+        page_angles: Sequence[pa.PageAngle] = (),
+        recent_angles: Sequence[str] = (),
+        asked_angle: str | None = None,
     ) -> list[dict]:
-        """`sources`: the topic's sources, main first ({source, title, url, published, is_primary}, plus `text` for a
+        """`page_angles`: the notebook's live content angles (content_agent/page_angles.py). With them, a one-pager is
+        made in two steps: the source brief (plan_page) picks each version's angle and pulls its points, then the
+        writer builds the page in that angle; each version comes back with its `angle` and `angle_reason`. Without
+        them, or when the brief fails, the page is written as before (`angle` None). `recent_angles`: the angles of
+        the latest posts, newest first (avoided when another fits as well); the angles of `existing_versions` are
+        avoided too. `asked_angle`: an angle the person named, used for every version.
+
+        `sources`: the topic's sources, main first ({source, title, url, published, is_primary}, plus `text` for a
         source that brings its own text and `known` lines for one whose page cannot be read; see
         app/routers/content.py `_citable_sources`). Each version comes back with its `citations` and the numbered
         `citation_sources` they point to (both None when the topic has no source).
@@ -2156,12 +2295,24 @@ class ContentLLM:
         one research run's topics, which have consecutive ids, spread evenly over the styles); without it, a number
         from the topic's name.
 
+        `rules`: the settings and style notes (app/content_rules.py load_rules); the defaults without them.
+
         The caption carries no source link (Marketing's guidelines: the link can go in the post's first comment)."""
         if layout != "auto" and layout not in LAYOUTS:
             raise ContentLLMError(f"unknown layout {layout!r}; use 'auto' or one of {list(LAYOUTS)}")
 
         # Read every source the topic is built from (all at once), numbered for the citations.
         numbered, source_status = read_post_sources(sources, fetch_source, source_fetcher)
+
+        # Step 1 of a one-pager with page angles: the source brief (page_angles.py). None: written as before.
+        plan = None
+        if page_angles and layout == "one_pager":
+            plan = self.plan_page(
+                topic_name=topic_name, caption=caption, short_brief=short_brief, sources=numbered,
+                page_angles=page_angles, version_count=version_count, rules=rules, recent_angles=recent_angles,
+                taken_angles=[_s(e.get("angle")) for e in existing_versions or [] if _s(e.get("angle"))],
+                asked_angle=asked_angle,
+            )
 
         instructions = self.build_instructions(
             industry=industry,
@@ -2176,6 +2327,9 @@ class ContentLLM:
             layout=layout,
             angle_start=len(existing_versions or []),
             rotation=rotation,
+            rules=rules,
+            plan=plan,
+            page_angles=page_angles,
         )
         input_text = f"Write {version_count} version(s) for this post." + _existing_versions_block(existing_versions)
         tool = _tool_schema(layout)
@@ -2251,8 +2405,8 @@ class ContentLLM:
                 vd = attempt_prepared[k["idx"]].get("visual_direction") or {}
                 graphics.append(g)
                 vp = (
-                    check_graphic(g, attempt_layout, attempt_prepared[k["idx"]].get("missing_info") or [])
-                    + check_caption_house(k["caption"], attempt_layout)
+                    check_graphic(g, attempt_layout, attempt_prepared[k["idx"]].get("missing_info") or [], rules)
+                    + check_caption_house(k["caption"], attempt_layout, rules)
                     + check_visual_direction(vd)
                     + hook_problems(k["caption"], _s(g.get("headline")), attempt_layout)
                     + closing_problems(k["caption"], g)
@@ -2282,9 +2436,9 @@ class ContentLLM:
             # never a reason to ask again (the model cannot see which of its tags the filter dropped).
             normalized = [t for t in validation.normalize_hashtags(raw_hashtags) if not names_other_platform(t)]
             relevant, _dropped = validation.filter_relevant_hashtags(normalized, hashtag_text)
-            attempt_hashtags = _restore_product_tags(normalized, relevant, source_text)
-            attempt_hashtags = _top_up_product_tags(attempt_hashtags, topic_text_for_hashtags, main_source_text)
-            tag_warnings = check_hashtags(attempt_hashtags)
+            attempt_hashtags = _restore_product_tags(normalized, relevant, source_text, rules)
+            attempt_hashtags = _top_up_product_tags(attempt_hashtags, topic_text_for_hashtags, main_source_text, rules)
+            tag_warnings = check_hashtags(attempt_hashtags, rules)
 
             # The same measure for both answers: every broken rule, quotes found in no source included.
             score = len(problems) + (0 if attempt == 1 else len(citation_problems))
@@ -2319,6 +2473,7 @@ class ContentLLM:
             graphic = dict(raw.get("graphic") or {})
             if contact:
                 graphic["contact"] = contact
+            planned = plan.angle_of(k["idx"]) if plan is not None else None
 
             vd = raw.get("visual_direction") or {}
             model_avoid = [_s(a) for a in (vd.get("avoid") or []) if _s(a)]
@@ -2364,6 +2519,9 @@ class ContentLLM:
                     # Which line is taken from where, and the numbered sources it points to (citations.py).
                     "citations": cites.for_lines(c.entries, lines) if numbered else None,
                     "citation_sources": [s.public() for s in numbered] if numbered else None,
+                    # The page angle this version was written in and why it fits (page_angles.py); None without one.
+                    "angle": planned.angle[: pa.ANGLE_TITLE_MAX] if planned else None,
+                    "angle_reason": planned.why if planned else None,
                 }
             )
         return results

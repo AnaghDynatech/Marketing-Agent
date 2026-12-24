@@ -65,10 +65,13 @@ function graphicLines(g: api.Graphic, layout: string | null): GraphicLine[] {
 // visual direction. Collapsed by default.
 function ImageContent({
   layout,
+  angle,
   graphic,
   visualDirection,
 }: {
   layout: string | null;
+  /** The content angle the page was written in (a notebook note), shown beside the layout. */
+  angle?: string | null;
   graphic: api.Graphic;
   visualDirection: api.VisualDirection;
 }) {
@@ -78,7 +81,23 @@ function ImageContent({
   if (!layout && lines.length === 0 && !hasVisualDirection) return null;
 
   return (
-    <Disclosure title="Image content" meta={layout ? <Chip>{LAYOUT_LABELS[layout] ?? layout}</Chip> : undefined}>
+    <Disclosure
+      title="Image content"
+      meta={
+        layout || angle ? (
+          <>
+            {layout && <Chip>{LAYOUT_LABELS[layout] ?? layout}</Chip>}
+            {angle && (
+              <Tooltip label="The content angle this page was written in, from the notebook">
+                <span>
+                  <Chip label={`Content angle: ${angle}`}>{angle}</Chip>
+                </span>
+              </Tooltip>
+            )}
+          </>
+        ) : undefined
+      }
+    >
       {lines.length > 0 && (
         <div>
           <h4>Text on the image</h4>
@@ -192,7 +211,12 @@ export function VersionPreview({
         )}
       </div>
 
-      <ImageContent layout={version.layout} graphic={version.graphic} visualDirection={version.visual_direction} />
+      <ImageContent
+        layout={version.layout}
+        angle={version.angle}
+        graphic={version.graphic}
+        visualDirection={version.visual_direction}
+      />
 
       <VersionSources version={version} />
 

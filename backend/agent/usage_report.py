@@ -23,6 +23,7 @@ TOOL_NAMES = {
     "list_assets": "Looked at brand assets",
     "save_note": "Saved a note",
     "update_note": "Changed a note",
+    "read_note": "Read a note",
     "check_post": "Checked a post",
     "generate_post": "Made a post",
     "edit_post": "Edited a post",

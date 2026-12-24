@@ -328,6 +328,8 @@ export interface ContentVersion {
   /** While it is back in Drafting because a reviewer sent it back: who, when and why. */
   changes_requested: VersionSentBack | null;
   layout: string | null;
+  /** The content angle (a notebook note's title) its page was written in; null when it was written without one. */
+  angle?: string | null;
   graphic: Graphic;
   missing_info: string[];
   visual_direction: VisualDirection;
@@ -1903,7 +1905,18 @@ export interface AssistantTurnStart {
   message: AssistantMessage;
 }
 
-export type AssistantNoteKind = "rule" | "preference" | "decision" | "fact" | "glossary" | "open_question";
+export type AssistantNoteKind =
+  | "rule"
+  | "preference"
+  | "decision"
+  | "fact"
+  | "glossary"
+  | "open_question"
+  /** How posts read: the Content and Edit Agents follow it. Anyone can change or archive one. */
+  | "content_rule"
+  /** A way Marketing builds a one-pager's page; the Content Agent picks one for each new version from the topic's
+   * sources. Anyone can change or archive one; at most 12 live, title at most 30 characters. */
+  | "content_angle";
 export type AssistantNoteStatus = "active" | "open" | "resolved" | "archived";
 
 /** A note in the Assistant's notebook, shared by every chat. */
@@ -2074,6 +2087,70 @@ export function updateAssistantNote(
   changes: Partial<{ kind: AssistantNoteKind; title: string; content: string; status: AssistantNoteStatus }>,
 ): Promise<AssistantNote> {
   return request<AssistantNote>(`/assistant/notes/${noteId}`, { method: "PATCH", body: JSON.stringify(changes) }, token);
+}
+
+// ---------------------------------------------------------------------------
+// Content rules (backend/app/content_rules.py): settings every post and edit follows; anyone signed in changes them
+// ---------------------------------------------------------------------------
+
+/** max null: no limit (a range whose most may be open, `open_high`). */
+export type ContentRange = { min: number; max: number | null };
+/** What a range change sends: no_max true removes its most. */
+export type ContentRangeChange = { min: number; max?: number | null; no_max?: boolean };
+export type ContentSettingValue = ContentRange | number | string[];
+
+export interface ContentSetting {
+  key: string;
+  label: string;
+  kind: "range" | "number" | "words";
+  unit: string;
+  help: string;
+  /** What is allowed, in words. */
+  allowed: string;
+  /** The smallest and largest value allowed (a range: its fewest's smallest and its most's largest). */
+  low: number;
+  high: number;
+  /** A range: the largest its fewest may be, and how far above the fewest its most must be. */
+  min_high: number;
+  gap: number;
+  /** A range: its most may be left empty (no limit). */
+  open_high: boolean;
+  value: ContentSettingValue;
+  value_text: string;
+  default: ContentSettingValue;
+  default_text: string;
+  changed: boolean;
+  changed_by: string | null;
+  changed_at: string | null;
+}
+
+export interface ContentRules {
+  settings: ContentSetting[];
+  /** The rules fixed in the app: shown so people know them; a developer changes them. */
+  fixed: { title: string; text: string }[];
+  notes_count: number;
+  notes_chars: number;
+  notes_max: number;
+  /** Above this many characters of style notes in all, the notebook says they are getting long. */
+  notes_long_chars: number;
+  /** False until the content_settings table is created. */
+  can_save: boolean;
+}
+
+export function getContentRules(token: string): Promise<ContentRules> {
+  return request<ContentRules>("/content/rules", {}, token);
+}
+
+export function changeContentSetting(
+  token: string,
+  key: string,
+  change: { value?: ContentSettingValue | ContentRangeChange; add?: string[]; remove?: string[] },
+): Promise<ContentRules> {
+  return request<ContentRules>(`/content/rules/${key}`, { method: "PUT", body: JSON.stringify(change) }, token);
+}
+
+export function resetContentSetting(token: string, key: string): Promise<ContentRules> {
+  return request<ContentRules>(`/content/rules/${key}`, { method: "DELETE" }, token);
 }
 
 // ---------------------------------------------------------------------------

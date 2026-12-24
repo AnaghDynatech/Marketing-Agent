@@ -29,6 +29,7 @@ from agent.config import AgentConfig, load_config
 from agent.llm.base import LLMProvider, estimate_messages_tokens, estimate_tokens
 from agent.llm.types import ChatMessage, LLMResponse
 from agent.notebook import live_notes, notebook_block
+from app.content_rules import settings_block
 from app.db.models import AgentConversation, AgentFile, AgentMessage
 
 log = logging.getLogger(__name__)
@@ -187,7 +188,8 @@ def snapshot_state(
     (prompt caches only match whole earlier prompts). Within a run, tool results report what changed. `path` is the
     chat up to that message, for its settings."""
     state = prompts.build_state_block(
-        notebook_block=notebook_block(live_notes(session)), user_name=user_name, user_role=user_role,
+        notebook_block=notebook_block(live_notes(session)) + "\n" + settings_block(session), user_name=user_name,
+        user_role=user_role,
         chat_block=edit_choice_block(edit_choice(path or [])),
         files_block=chat_files.state_block(sent_files(session, message.conversation_id)),
     )

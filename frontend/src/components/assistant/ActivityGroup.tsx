@@ -48,6 +48,8 @@ function Elapsed({ row, now }: { row: ActivityRow; now: number }) {
 function draftLabel(draft: LiveDraft, done: boolean): string {
   if (done) return "Written · checking it and saving";
   const what = draft.paragraph !== null ? `paragraph ${draft.paragraph}` : "the caption";
+  // The first answer broke a caption rule: the editor writes it once more, told what to fix.
+  if (draft.fixing) return `Fixing: ${draft.fixing} · writing ${what} again`;
   return `Writing ${what}${draft.newVersion ? " as a new version" : ""}`;
 }
 

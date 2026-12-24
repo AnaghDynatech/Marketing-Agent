@@ -2045,6 +2045,171 @@ span.ui-wp-source-link {
   color: var(--text-tertiary);
 }
 
+/* ---- Content rules (top of the notebook): settings, words we avoid, style notes, the fixed rules ---- */
+.ui-rules-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  background-color: var(--surface-raised);
+}
+.ui-rules-lede {
+  margin: 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text-secondary);
+}
+.ui-rules-settings {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ui-rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border-default);
+}
+.ui-rule:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.ui-rule-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ui-rule-label {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 19px;
+  color: var(--text-primary);
+}
+.ui-rule-meta {
+  margin: 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+  overflow-wrap: anywhere;
+}
+.ui-rule[data-changed] .ui-rule-meta {
+  color: var(--status-info-text);
+}
+.ui-rule-value {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 19px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+.ui-rule[data-changed] .ui-rule-value {
+  color: var(--action-primary-strong);
+}
+.ui-rule-edit {
+  margin: -6px -6px -6px 0;
+}
+.ui-rules-words,
+.ui-rules-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-default);
+}
+.ui-rules-sub-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+.ui-rules-add-note {
+  margin-left: auto;
+}
+.ui-rules-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ui-rule-word {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 24px;
+  padding: 2px 3px 2px 9px;
+  border-radius: 999px;
+  background-color: var(--surface-field);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.ui-rule-word-remove {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.ui-rule-word-remove:hover:not(:disabled) {
+  background-color: var(--surface-field-strong);
+  color: var(--text-primary);
+}
+.ui-rule-word-remove:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+.ui-rule-word-remove:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+.ui-rules-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ui-rules-add > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.ui-rules-fixed {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 8px;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+.ui-rules-fixed strong {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.ui-rules-range {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.ui-rules-reset {
+  margin-right: auto;
+}
+
 /* ---- Assistant usage page (Admin): figures right-aligned, tabular ---- */
 .ui-usage-table .ui-usage-num {
   text-align: right;

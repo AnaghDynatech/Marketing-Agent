@@ -14,6 +14,15 @@ from content_agent.edit_client import EditLLM, EditLLMError, partial_json_string
 from content_agent.llm_client import ContentLLM, SourcePage, _tool_schema
 from research_agent.config import AzureOpenAIConfig
 
+
+
+@pytest.fixture(autouse=True)
+def _edits_skip_the_caption_rules(monkeypatch):
+    """These tests are about citations, one-paragraph edits and the live view, with short sample captions. The caption
+    rules an edit is checked with, and its second answer, are tested in test_content_rules.py."""
+    monkeypatch.setattr(edit_client, "edit_caption_problems", lambda caption, **kw: [])
+
+
 CONFIG = AzureOpenAIConfig(endpoint="https://example.test", api_key="x", deployment="x", fallback_deployment=None,
                            reasoning_effort=None)
 
@@ -369,11 +378,11 @@ def _edit_on(fake, **kw):
     return llm.apply_edit(**{**args, **kw})
 
 
-def test_the_edit_agent_keeps_captions_at_80_words_and_changes_only_the_part_named():
+def test_the_edit_agent_keeps_captions_at_30_words_and_changes_only_the_part_named():
     _, fake = _edit({"caption": f"{S2}\n\n{S4}", "hashtags": [], "image_text": "x", "post_description": "y",
                      "citations": []})
     instructions = fake.calls[0]["instructions"]
-    assert "the whole caption is 85 to 110 words" in instructions and "never fewer than 80 words" in instructions
+    assert "the whole caption is at least 30 words" in instructions and "never below 30 words" in instructions
     assert "change only that part and keep the rest of the caption word for word" in instructions
     assert "ONE PARAGRAPH ONLY" not in instructions
     assert fake.calls[0]["input"] == "Apply the change request and submit the new version."

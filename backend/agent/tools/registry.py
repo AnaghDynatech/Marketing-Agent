@@ -32,6 +32,8 @@ class ToolContext:
     # Set while one tool call runs (agent/loop.py): the call's id and its step, for events about it (a live draft).
     tool_use_id: str | None = None
     step_key: str | None = None
+    # check_post calls in this run, by (post id, version number): the Assistant's own rounds of fixes (agent/tools/posts.py).
+    checks: dict[tuple[int, int], int] = field(default_factory=dict)
 
     def emit(self, type_: str, **data: Any) -> None:
         if self.run is not None:
@@ -113,7 +115,7 @@ def tool_specs() -> list[ToolSpec]:
 
 def _load() -> None:
     # Importing the tool modules registers their tools.
-    from agent.tools import ask, files, notes, posts, read  # noqa: F401
+    from agent.tools import ask, content_rules, files, notes, posts, read  # noqa: F401
 
 
 # ---------------------------------------------------------------------------

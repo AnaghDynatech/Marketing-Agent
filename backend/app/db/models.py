@@ -303,11 +303,9 @@ class PostVersion(Base):
     version_number: Mapped[int] = mapped_column(Integer)
     caption: Mapped[str | None] = mapped_column(Text, nullable=True)
     hashtags: Mapped[list] = mapped_column(JSON, default=list)
-    # Which structural hook this version was written with (question,
-    # bold_claim, problem_solution, ...) - fixed by code per version slot, not
-    # left for the model to choose freely, so versions are reliably distinct
-    # and the UI can show what actually differs instead of making a reviewer
-    # read all three captions to find out.
+    # The page angle this version's text on the image was written in: the title of a content-angle note in the
+    # Assistant's notebook (content_agent/page_angles.py, since 24 Dec 2026), kept as it was then. An edit keeps the
+    # page, so a version made by an edit keeps its source's angle. None before then or when no angle was live.
     angle: Mapped[str | None] = mapped_column(String(30), nullable=True)
     # Verbatim snippets the model claims support this version's facts, and
     # whichever of those the code could NOT verify against the source text -
@@ -614,6 +612,22 @@ class AgentTraceEvent(Base):
     output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ContentSetting(Base):
+    """A content setting someone changed (content_agent/rules.py SETTINGS: the caption's length, the hashtags, the words
+    we avoid and the like), in the Assistant's chat or its notebook; anyone signed in may (24 Dec 2026). Only changed
+    values are kept: a setting with no row uses its default (app/content_rules.py). Created by
+    scripts/create_agent_tables.py."""
+
+    __tablename__ = "content_settings"
+
+    key: Mapped[str] = mapped_column(String(50), primary_key=True)
+    value: Mapped[dict | list | int] = mapped_column(JSON)
+    updated_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
 
 class AgentNote(Base):

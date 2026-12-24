@@ -208,9 +208,11 @@ export function PostTab({
           saving,
           label: saving
             ? "Saving…"
-            : drafting.paragraph !== null
-              ? `Writing paragraph ${drafting.paragraph}…`
-              : "Rewriting the caption…",
+            : drafting.fixing
+              ? `Fixing: ${drafting.fixing}…`
+              : drafting.paragraph !== null
+                ? `Writing paragraph ${drafting.paragraph}…`
+                : "Rewriting the caption…",
         }
       : null;
   const changed: JustChanged | null =

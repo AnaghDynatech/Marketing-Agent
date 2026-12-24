@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { Modal, Stack, Text, Select, NumberInput, Button } from "@mantine/core";
 import { IconSelector, IconSend } from "@tabler/icons-react";
 import { notify } from "../lib/notify";
@@ -185,7 +185,11 @@ export default function GenerateContentModal({ topicIds, opened, onClose, onGene
     <Modal opened={opened} onClose={onClose} title="Send to Content Agent" size={520} centered>
       <p className="ui-dialog-lede">
         {topicIds.length} topic{topicIds.length === 1 ? "" : "s"} selected. The Content Agent will write a caption,
-        hashtags, image text and a short internal description for each.
+        hashtags, image text and a short internal description for each. It follows the content rules in the{" "}
+        <Link to="/assistant" className="ui-link">
+          Assistant's notebook
+        </Link>
+        .
       </p>
 
       <div className="ui-dialog-fields">

@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from content_agent import llm_client as lc
 from content_agent import validation
+from content_agent.rules import ContentRules
 from content_agent.llm_client import (
     ContentLLM,
     SourcePage,
@@ -24,6 +25,7 @@ from content_agent.llm_client import (
     tidy_visual_direction,
 )
 from research_agent.config import AzureOpenAIConfig
+from agent_fakes import agent_db  # noqa: F401  (the content config reads the versions setting from the database)
 
 CONFIG = AzureOpenAIConfig(endpoint="https://example.test", api_key="x", deployment="x", fallback_deployment=None,
                            reasoning_effort=None)
@@ -122,7 +124,7 @@ def test_every_request_resolves_to_a_one_pager():
         assert resolve_layout(asked) == "one_pager"
 
 
-def test_the_api_offers_only_one_pagers():
+def test_the_api_offers_only_one_pagers(agent_db):
     from app.routers.content import GenerateContentRequest, get_content_config
 
     cfg = get_content_config()
@@ -133,7 +135,7 @@ def test_the_api_offers_only_one_pagers():
         GenerateContentRequest(topic_ids=[1], layout="carousel")
 
 
-def test_posts_have_one_version_unless_more_are_asked_for(monkeypatch):
+def test_posts_have_one_version_unless_more_are_asked_for(agent_db, monkeypatch):
     from app.routers.content import get_content_config
     from content_agent.config import load_config
 
@@ -192,9 +194,8 @@ def test_marketings_one_pager_captions_pass_the_caption_checks():
     assert len(captions) == 4
     assert captions[0].startswith("The most expensive repair is the one you didn't see coming.")
     for caption in captions:
-        # Their captions are shorter than the 80 words asked since 23 Dec 2026 (the prompt says they show the shape
-        # and style only); everything else passes.
-        assert [p for p in check_caption_house(caption, "one_pager") if "it needs at least 80" not in p] == []
+        # At least 30 words since 24 Dec 2026, and no most: Marketing's examples pass every caption check.
+        assert check_caption_house(caption, "one_pager") == []
         assert validation.check_single_caption(caption) == []
 
 
@@ -351,17 +352,19 @@ def test_a_long_caption_or_a_long_sentence_is_sent_back():
                                    "it, so nobody has to dig through logs to see what happened and what to do next") \
         + "\n\nThere is much more, and we could keep going about every other detail the source names here."
     problems = check_caption_house(long_caption, "one_pager")
-    assert any("words; keep it to 130 at most (aim for 85 to 110)" in p for p in problems)
+    assert not any("words; keep it to" in p for p in problems)  # no most since 24 Dec 2026
     assert any("a caption sentence has" in p and "about 22 words" in p for p in problems)
+    capped = check_caption_house(long_caption, "one_pager", ContentRules(caption_words=(80, 130)))
+    assert any("words; keep it to 130 at most (aim for 85 to 110)" in p for p in capped)
     assert check_caption_house(CAPTION, "one_pager") == []
 
 
-def test_a_caption_under_80_words_is_sent_back():
-    """At least 80 words (the user, 23 Dec 2026), the hook and the close included."""
-    short = "\n\n".join(CAPTION.split("\n\n")[:1] + CAPTION.split("\n\n")[2:])
-    assert lc._wc(short) < 80 <= lc._wc(CAPTION)
-    problems = check_caption_house(short, "one_pager")
-    assert any(f"caption is {lc._wc(short)} words; it needs at least 80 (aim for 85 to 110)" in p for p in problems)
+def test_a_caption_under_30_words_is_sent_back():
+    """At least 30 words, the bare minimum (the user, 24 Dec 2026), the hook and the close included; no most."""
+    blocks = CAPTION.split("\n\n")
+    short = "\n\n".join([blocks[0], blocks[-1]])
+    assert lc._wc(short) < 30 <= lc._wc(CAPTION)
+    assert f"caption is {lc._wc(short)} words; it needs at least 30" in check_caption_house(short, "one_pager")
 
 
 def test_the_title_or_subtitle_names_the_product_as_the_sources_do():

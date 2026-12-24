@@ -26,11 +26,11 @@ from agent import files as chat_files
 from agent import store
 from agent.loop import NEW_CHAT_TITLE, Person, message_dict
 from agent.notebook import (
-    EDIT_ROLES, NOTE_KINDS, NoteError, add_note, can_edit_notes, change_note, note_dict, user_names,
+    NOTE_KINDS, NoteError, NoteRightsError, add_note, can_edit_notes, change_note, note_dict, user_names,
 )
 from agent.runs import run_manager, sse_format
 from agent.turns import TurnError, begin_turn, start_run
-from app.auth import CurrentUser, get_current_user, require_roles
+from app.auth import CurrentUser, get_current_user
 from app.db.models import AgentConversation, AgentFile, AgentMessage, AgentNote, AgentRun, AgentTraceEvent
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
@@ -398,9 +398,9 @@ def create_note(body: NewNote, user: CurrentUser = Depends(get_current_user)) ->
 
 
 @router.patch("/notes/{note_id}")
-def update_note(
-    note_id: int, body: NoteChange, user: CurrentUser = Depends(require_roles(*EDIT_ROLES))
-) -> dict:
+def update_note(note_id: int, body: NoteChange, user: CurrentUser = Depends(get_current_user)) -> dict:
+    """A Marketing Head, Director or Admin may change any note; anyone signed in may change a content rule or a
+    content angle."""
     try:
         with store.get_session() as s:
             note = s.get(AgentNote, note_id)
@@ -413,5 +413,7 @@ def update_note(
             s.flush()
             s.refresh(note)
             return _notes_out(s, [note])[0]
+    except NoteRightsError as e:
+        raise HTTPException(status_code=403, detail=str(e)) from e
     except NoteError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

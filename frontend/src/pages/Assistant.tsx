@@ -138,8 +138,11 @@ export default function Assistant() {
         setChat((prev) => (prev && prev.id === event.conversation_id ? { ...prev, title: event.title } : prev));
       } else if (event.type === "notebook_updated") {
         const chat = chatIdRef.current;
-        setNewNotes((prev) => ({ chat, ids: new Set([...(prev.chat === chat ? prev.ids : []), event.note_id]) }));
-        void loadNotebook();
+        const noteId = event.note_id;
+        if (noteId !== undefined) {
+          setNewNotes((prev) => ({ chat, ids: new Set([...(prev.chat === chat ? prev.ids : []), noteId]) }));
+        }
+        void loadNotebook(); // a content setting too: the notebook's Content rules read it again
       }
     },
     [loadNotebook],

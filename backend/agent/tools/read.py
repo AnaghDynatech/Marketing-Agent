@@ -297,6 +297,8 @@ def t_read_post(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
             out.append(f"\n### Version {v['version_number']} · {v.get('status')}{' · ' + ', '.join(flags) if flags else ''}")
             if v.get("layout"):
                 out.append(f"Layout: {v['layout']}")
+            if v.get("angle"):  # the content angle its page was written in (content_agent/page_angles.py)
+                out.append(f"Page angle: {v['angle']}")
             out.append(validation.numbered_caption(v.get("caption") or "", 3000))
             if v.get("hashtags"):
                 out.append("Hashtags: " + " ".join(v["hashtags"]))

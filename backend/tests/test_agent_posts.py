@@ -24,6 +24,7 @@ from content_agent import citations as cites
 from content_agent import post_check
 from content_agent import usage as usage_log
 from content_agent import validation
+from content_agent.llm_client import word_count
 from agent.context import PathMessage, edit_choice
 from agent_fakes import ADA, JOY, MIA, agent_db, messages, new_chat, of_type, text_of, turn, use_model  # noqa: F401
 
@@ -61,9 +62,9 @@ def pipeline(agent_db, monkeypatch):
     seen: dict[str, list] = {"write": [], "edit": []}
 
     def write(topic_id, platform_name, version_count, config, layout="auto", existing_versions=None, post_id=None,
-              reference_files=None):
+              reference_files=None, angle=None):
         seen["write"].append({"topic_id": topic_id, "count": version_count, "existing": existing_versions,
-                              "post_id": post_id, "files": reference_files})
+                              "post_id": post_id, "files": reference_files, **({"angle": angle} if angle else {})})
         usage_log.record(response("gpt-content", 1200, 300, 200), "content")
         return [written(i + 1) for i in range(version_count)], 1, 1
 
@@ -85,7 +86,8 @@ def pipeline(agent_db, monkeypatch):
             return {
                 "caption": caption, "hashtags": kw["current_hashtags"],
                 "image_text": kw["current_image_text"], "post_description": "Shorter.", "facts_used": [],
-                "unsupported_snippets": [], "grounding_warning": False, "validation_warnings": [],
+                "unsupported_snippets": [], "grounding_warning": False,
+                "validation_warnings": list(seen.get("warnings") or []),  # a test sets them
                 "paragraph_text": SIMPLER if k else None, "citation_sources": sources,
                 "citations": cites.for_lines([{"text": SIMPLER, "support": [], "claimed": False}],
                                              cites.caption_lines(caption)) if sources else None,
@@ -334,9 +336,10 @@ def test_one_paragraph_changes_and_the_rest_stays_word_for_word(agent_db, pipeli
     assert not out.is_error and out.summary == f"Changed version 1 of post {post}"
     assert text.startswith(
         "Changed paragraph 2 of version 1 only: “Make it easier”. The other paragraphs, the hashtags and the text "
-        f"on the image are as they were. Paragraph 2 now reads: “{SIMPLER}”. When you check it, fix only this "
-        "paragraph"
+        f"on the image are as they were. Paragraph 2 now reads: “{SIMPLER}”. It went from {word_count(before[1])} to "
+        f"{word_count(SIMPLER)} words, and the caption from {word_count(written(1)['caption'])} to "
     )
+    assert ": say so as it is. When you check it, fix only this paragraph" in text
     assert f"[1] {before[0]}\n[2] {SIMPLER}\n[3] {before[2]}" in text  # the caption, numbered
     assert pipeline["edit"][0]["paragraph"] == 2
     with agent_db() as s:
@@ -350,6 +353,44 @@ def test_one_paragraph_changes_and_the_rest_stays_word_for_word(agent_db, pipeli
         )
     label = registry.TOOLS["edit_post"].label
     assert label({"post_id": post, "version_number": 1, "paragraph": 2}) == f"Editing paragraph 2 of version 1 (post {post})"
+
+
+def test_an_edit_says_its_length_is_the_persons_and_is_not_changed_back(agent_db, pipeline):
+    post = add_post(agent_db, add_topic(agent_db))
+    pipeline["warnings"] = ["caption is 25 words; it needs at least 30", "caption contains an emoji"]
+    _, text, _ = act("edit_post", {"post_id": post, "version_number": 1, "change_request": "Much shorter",
+                                   "save_as": "current"})
+    assert f"The caption went from {word_count(written(1)['caption'])} to " in text
+    assert ("Its length is as this edit wrote it (caption is 25 words; it needs at least 30): an edit is never written "
+            "again for its length, since the person's request decides it. Don't change it back on your own") in text
+
+
+def test_the_assistant_fixes_a_version_at_most_twice_in_one_reply(agent_db, pipeline):
+    """A live test (24 Dec 2026) saw seven rounds of the Assistant's own fixes: after the third check of a version in
+    one reply, edit_post and set_hashtags leave it as it is."""
+    post = add_post(agent_db, add_topic(agent_db))
+    ctx = ctx_for()
+
+    def run(name: str, args: dict, context: ToolContext = ctx):
+        with acting(context):
+            out = execute_tool(context, {"id": "t1", "name": name, "input": args})
+        return out, out.content[0]["text"]
+
+    check = {"post_id": post, "version_number": 1}
+    edit = {**check, "change_request": "Plainer words", "save_as": "current"}
+    for _ in range(2):
+        run("check_post", check)
+        assert run("edit_post", edit)[0].summary == f"Changed version 1 of post {post}"
+    _, text = run("check_post", check)
+    assert "Don't change version 1 again in this reply: you have checked it 3 times" in text
+    out, text = run("edit_post", edit)
+    assert not out.is_error and out.summary == "Left as it is" and text.startswith("Not changed: you have checked version 1")
+    tags = {**check, "hashtags": ["#A", "#B", "#C"], "save_as": "current"}
+    assert run("set_hashtags", tags)[0].summary == "Left as it is"
+    assert len(pipeline["edit"]) == 2
+    # Another version, and the next reply (a new context), may still change.
+    assert run("edit_post", {**edit, "version_number": 2})[0].summary == f"Changed version 2 of post {post}"
+    assert run("edit_post", edit, ctx_for())[0].summary == f"Changed version 1 of post {post}"
 
 
 def test_the_card_shows_the_paragraph_before_and_after(agent_db, pipeline):

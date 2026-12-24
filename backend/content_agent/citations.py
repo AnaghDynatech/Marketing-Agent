@@ -239,6 +239,24 @@ class Checked:
     not_found: list[str] = field(default_factory=list)   # the quotes found in no source (its unsupported_snippets)
 
 
+def source_texts(sources: list[Source]) -> dict[int, str]:
+    """Each source's text as quotes are looked up in it, by number (for locate)."""
+    return {s.number: normalize(s.text) for s in sources}
+
+
+def locate(quote: str, texts: dict[int, str], named: Any = None) -> int | None:
+    """The number of the source whose text holds `quote` (MIN_QUOTE_WORDS to MAX_QUOTE_WORDS words, as check asks):
+    the one it names first, else any other; None when no source holds it (the page brief, content_agent/page_angles.py,
+    keeps only points that rest on real words)."""
+    quote = " ".join(str(quote or "").split())
+    if not MIN_QUOTE_WORDS <= len(quote.split()) <= MAX_QUOTE_WORDS:
+        return None
+    q = bare(quote)
+    if isinstance(named, int) and not isinstance(named, bool) and named in texts and q in texts[named]:
+        return named
+    return next((n for n, t in texts.items() if q in t), None)
+
+
 def _matching(text: str, entries: list[dict]) -> list[dict]:
     """The model's entries for one line: the ones with exactly its text, else the ones that are part of it or hold
     it (the model split a sentence differently)."""

@@ -26,6 +26,7 @@ from .llm_client import (
     hook_problems,
     plain_language_problems,
 )
+from .rules import DEFAULT_RULES, ContentRules
 
 MAX_UNCONFIRMED_SHOWN = 5
 NO_IMAGE = "no image yet: it is made on the Content page (Generate image)"
@@ -60,6 +61,7 @@ def findings(
     source_status: str | None,
     citations: list[dict[str, Any]] | None,
     has_image: bool,
+    rules: ContentRules = DEFAULT_RULES,
 ) -> Findings:
     """Everything a reviewer would want fixed or checked, in plain short lines; nothing when the checks pass."""
     layout = layout if layout in LAYOUTS else DEFAULT_LAYOUT
@@ -69,16 +71,16 @@ def findings(
     allowed = f"{topic_name} {g.get('headline') or ''}"
 
     found = Findings(no_image=not has_image)
-    found.caption += check_caption_house(caption, layout)
+    found.caption += check_caption_house(caption, layout, rules)
     found.caption += hook_problems(caption, str(g.get("headline") or ""), layout)
     for problem in closing_problems(caption, g) + copied_example_problems(caption, g):
         (found.image_text if problem.startswith(FOOTER) else found.caption).append(problem)
     found.caption += plain_language_problems(caption, "caption", allowed)
     if caption and not validation.check_hook_fold(caption):
         found.caption.append("hook does not fit within the fold")
-    found.caption += check_hashtags(list(hashtags or []))
+    found.caption += check_hashtags(list(hashtags or []), rules)
 
-    found.image_text += check_graphic(g, layout, missing_info or [])
+    found.image_text += check_graphic(g, layout, missing_info or [], rules)
     found.image_text += plain_language_problems(graphic_text(g), "the graphic text", allowed)
 
     if grounding_warning or unsupported_snippets:

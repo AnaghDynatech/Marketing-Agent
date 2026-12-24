@@ -33,21 +33,26 @@ from . import citations as cites
 from . import usage as usage_log
 from . import validation
 from .llm_client import (
-    CAPTION_MAX_WORDS,
-    CAPTION_MIN_WORDS,
-    CAPTION_TARGET_WORDS,
-    HOOK_MAX_WORDS,
+    DEFAULT_LAYOUT,
+    LAYOUTS,
     SourcePage,
+    check_caption_house,
+    closing_problems,
+    copied_example_problems,
+    hook_problems,
     names_other_platform,
+    plain_language_problems,
     read_post_sources,
-    wording_problems,
 )
+from .rules import DEFAULT_RULES, ContentRules, avoided_words_text, edit_length_rule, style_notes_block
 
 logger = logging.getLogger(__name__)
 
 # on_draft(text, done): the caption written so far, and whether it is complete (the rest of the reply, its sources,
 # is still coming then).
 DraftCallback = Callable[[str, bool], None]
+# on_fixing(problems): the edit broke these caption rules, and the editor is writing it again (the live view says so).
+FixingCallback = Callable[[list[str]], None]
 # The live view gets the words at most this often (seconds), and once more when the caption is complete.
 DRAFT_EVERY_S = 0.12
 
@@ -80,18 +85,14 @@ sentence), change only that part and keep the rest of the caption word for word.
 - Add no fact, statistic, date, product name or feature that is not already in the source material.
 - `citations` names where each sentence of your new caption is taken from (see CITATIONS below).
 - Write as a direct social post, not a description of a document. No emojis. US English (optimize, \
-prioritize), plain and simple, for business and IT leaders. Words we avoid: "game-changing", "revolutionize", \
-"unlock unprecedented potential", "the future is here", "cutting-edge", "redefine what's possible", \
-"transformative journey".
+prioritize), plain and simple, for business and IT leaders. Words we avoid: {avoided_words}.
 - Never name another company's customer (or their results or figures), a person or a competitor.
 - Unless the change request explicitly asks for a different structure: the first line is a short, catchy hook of \
-at most {hook_words} words; then 2 to 3 short paragraphs on what is new and why it matters for the reader's \
+at most {hook_words} words; then {body_min} to {body_max} short paragraphs on what is new and why it matters for the reader's \
 business; then a close: a simple question about this topic, or a soft call to action tied to this topic in a few \
 words of your own, which may end with a fixed line such as "Talk to our experts." or "Connect with us to get \
 started." but is never only that line. Short paragraphs separated by a blank line, each at most {max_paragraph_sentences} sentences (1 to 2 is best). No bullet points.
-- Length: the whole caption is {caption_min} to {caption_max} words, the hook and the close included - never fewer \
-than {caption_min_words} words, even when the change request asks for a shorter caption, and never over \
-{caption_max_words}. A change to one part only keeps the rest as it is, whatever its length.
+- Length: {edit_length}
 - The opening sentence should end within the first {fold_chars} characters where possible.
 - Do not include hashtags, the source blog link or any other URL or email address inside the caption text - return \
 hashtags separately.
@@ -102,7 +103,7 @@ names another platform or a competitor.
 keep it unless the change request asks to change it.
 - post_description: one internal sentence (not shown to the audience) summarizing what changed.
 
-{citation_rules}{paragraph_rules}
+{style_notes_block}{citation_rules}{paragraph_rules}
 Return JSON that matches the schema."""
 
 # Added to SYSTEM_PROMPT for a change to one paragraph (apply_edit's `paragraph`).
@@ -132,9 +133,9 @@ def without_source_link(caption: str | None, source_link: str | None) -> str:
     return caption[: -len(suffix)] if link and caption.endswith(suffix) else caption
 
 
-def _paragraph_role(number: int, count: int) -> str:
+def _paragraph_role(number: int, count: int, rules: ContentRules = DEFAULT_RULES) -> str:
     if number == 1:
-        return (f"the hook, the first line: short and catchy, at most {HOOK_MAX_WORDS} words, ending within the first "
+        return (f"the hook, the first line: short and catchy, at most {rules.hook_words} words, ending within the first "
                 f"{validation.FOLD_DESKTOP_CHARS} characters")
     if number == count:
         return ("the close: a simple question about this topic, or a soft call to action tied to it in a few words of "
@@ -142,11 +143,11 @@ def _paragraph_role(number: int, count: int) -> str:
     return "part of the body, between the hook and the close"
 
 
-def _paragraph_rules(current_caption: str, number: int) -> str:
+def _paragraph_rules(current_caption: str, number: int, rules: ContentRules = DEFAULT_RULES) -> str:
     return PARAGRAPH_RULES.format(
         number=number,
         numbered=validation.numbered_paragraphs(current_caption),
-        role=_paragraph_role(number, len(validation.paragraphs(current_caption))),
+        role=_paragraph_role(number, len(validation.paragraphs(current_caption)), rules),
         split_max=validation.PARAGRAPH_SPLIT_MAX,
     )
 
@@ -172,6 +173,54 @@ _TOOL_SCHEMA = {
 
 class EditLLMError(Exception):
     pass
+
+
+# How closing_problems and copied_example_problems name the image's footer line: an edit of the caption can't fix it.
+_FOOTER = "the footer (cta_line)"
+
+
+def edit_caption_problems(
+    caption: str, *, layout: str | None = None, graphic: dict | None = None, allowed: str = "",
+    rules: ContentRules = DEFAULT_RULES,
+) -> list[str]:
+    """The caption rules a new post is checked with (ContentLLM.generate_versions), for an edited caption: its shape,
+    length, first line, paragraphs, the words we avoid, developer words, its close. `graphic` is the version's (the
+    first line must not repeat its Title; the close must differ from its footer); `allowed`: developer words the
+    topic's or the product's own name uses. Problems with the image's own text are left out: an edit keeps it."""
+    layout = layout if layout in LAYOUTS else DEFAULT_LAYOUT
+    g = graphic if isinstance(graphic, dict) else {}
+    found = (
+        validation.check_single_caption(caption)
+        + check_caption_house(caption, layout, rules)
+        + hook_problems(caption, str(g.get("headline") or ""), layout)
+        + closing_problems(caption, g)
+        + copied_example_problems(caption, g)
+        + plain_language_problems(caption, "caption", allowed)
+    )
+    return list(dict.fromkeys(p for p in found if not p.startswith(_FOOTER)))
+
+
+_LENGTH_PROBLEM_RE = re.compile(r"^caption (?:is \d+ (?:words|characters)|has \d+ paragraphs)\b")
+
+
+def is_length_problem(problem: str) -> bool:
+    """A caption's length or paragraph count: in an edit the change request decides these (the user, 24 Dec 2026: a
+    request wins over a rule), so they are noted "To check" and never written again."""
+    return bool(_LENGTH_PROBLEM_RE.match(problem))
+
+
+def _problem_key(problem: str) -> str:
+    """A problem without its numbers: "caption is 70 words" and "caption is 75 words" are the same problem."""
+    return re.sub(r"\d+", "#", problem.lower())
+
+
+def _fix_note(problems: list[str], paragraph: int | None) -> str:
+    what = (f"With your new paragraph {paragraph}, the caption breaks" if paragraph is not None
+            else "Your edited caption breaks")
+    fix = (f"Write paragraph {paragraph} again so the whole caption keeps them" if paragraph is not None
+           else "Write it again so it keeps them")
+    lines = "\n".join(f"- {p}" for p in problems)
+    return f"\n\n{what} these rules:\n{lines}\n{fix}, still applying the change request, and submit it."
 
 
 def partial_json_string(raw: str, key: str) -> tuple[str, bool] | None:
@@ -337,6 +386,10 @@ class EditLLM:
         source_fetcher: Callable[[str], SourcePage | None] | None = None,
         paragraph: int | None = None,
         on_draft: DraftCallback | None = None,
+        rules: ContentRules = DEFAULT_RULES,
+        layout: str | None = None,
+        graphic: dict | None = None,
+        on_fixing: FixingCallback | None = None,
     ) -> dict:
         """`sources`: the topic's sources, as for ContentLLM.generate_versions. The result has the new caption's
         `citations` and the numbered `citation_sources` they point to (both None when the topic has no source).
@@ -344,13 +397,19 @@ class EditLLM:
         paragraphs, the hashtags and the text on the image then stay exactly as they are, and `paragraph_text` is the
         paragraph's new text (None for a change to the whole caption).
         `on_draft(text, done)`: called while the editor writes, with the caption so far (the paragraph's new text for a
-        change to one paragraph); done=True once it is complete. The result is the same with or without it."""
+        change to one paragraph); done=True once it is complete. The result is the same with or without it.
+        `rules`: the settings and style notes (app/content_rules.py load_rules). The new caption is checked with the
+        caption rules of a new post (`layout`, `graphic`: the version's). When the edit breaks a rule the current
+        caption keeps, the editor is told what to fix and writes it once more (`on_fixing(problems)` is called first,
+        for the live view), and the better answer is kept. The caption's length and paragraph count are never a reason
+        to write it again: the change request decides them. What is still broken comes back in `validation_warnings`."""
         current_caption = without_source_link(current_caption, source_link)
         blocks = validation.paragraphs(current_caption)
         if paragraph is not None and not 1 <= paragraph <= len(blocks):
             raise EditLLMError(f"the caption has {len(blocks)} paragraph(s): there is no paragraph {paragraph}")
 
         numbered, _status = read_post_sources(sources, "auto", source_fetcher)
+        notes = style_notes_block(rules)
         instructions = SYSTEM_PROMPT.format(
             topic_name=topic_name,
             caption=caption,
@@ -362,20 +421,85 @@ class EditLLM:
             current_image_text=current_image_text,
             change_request=change_request.strip(),
             max_paragraph_sentences=validation.MAX_PARAGRAPH_SENTENCES,
-            hook_words=HOOK_MAX_WORDS,
+            hook_words=rules.hook_words,
             fold_chars=validation.FOLD_DESKTOP_CHARS,
             max_image_text_words=validation.MAX_IMAGE_TEXT_WORDS,
-            caption_min=CAPTION_TARGET_WORDS[0],
-            caption_max=CAPTION_TARGET_WORDS[1],
-            caption_min_words=CAPTION_MIN_WORDS,
-            caption_max_words=CAPTION_MAX_WORDS,
-            paragraph_rules=_paragraph_rules(current_caption, paragraph) if paragraph is not None else "",
+            edit_length=edit_length_rule(rules),
+            body_min=rules.body_paragraphs[0],
+            body_max=rules.body_paragraphs[1],
+            avoided_words=avoided_words_text(rules),
+            style_notes_block=notes + "\n" if notes else "",
+            paragraph_rules=_paragraph_rules(current_caption, paragraph, rules) if paragraph is not None else "",
         )
         task = (
             f"Rewrite paragraph {paragraph} as the change request asks and submit it."
             if paragraph is not None
             else "Apply the change request and submit the new version."
         )
+        topic_text = f"{topic_name} {caption} {short_brief}"
+        headline = graphic.get("headline") if isinstance(graphic, dict) else ""
+        allowed = f"{topic_name} {headline or ''}"  # developer words the topic's or the product's name uses
+
+        def problems_of(text: str) -> list[str]:
+            return edit_caption_problems(text, layout=layout, graphic=graphic, allowed=allowed, rules=rules)
+
+        def write(note: str = "") -> dict:
+            return self._write_edit(
+                instructions, task + note, on_draft, current_caption=current_caption, blocks=blocks,
+                paragraph=paragraph, current_hashtags=current_hashtags, current_image_text=current_image_text,
+                topic_text=topic_text,
+            )
+
+        kept_before = {_problem_key(p) for p in problems_of(current_caption)}
+        edited = write()
+        problems = problems_of(edited["caption"])
+        def new_problem(p: str) -> bool:  # a rule the edit broke, its length aside (the change request's to decide)
+            return _problem_key(p) not in kept_before and not is_length_problem(p)
+
+        introduced = [p for p in problems if new_problem(p)]
+        if introduced:
+            logger.warning("The edit broke caption rules; asking once more: %s", introduced)
+            if on_fixing is not None:
+                try:
+                    on_fixing(introduced)
+                except Exception:  # the live view never stops an edit
+                    logger.warning("The live view of an edit failed", exc_info=True)
+            try:
+                again = write(_fix_note(introduced, paragraph))
+            except EditLLMError as exc:
+                logger.warning("The second answer of an edit failed; keeping the first: %s", exc)
+            else:
+                again_problems = problems_of(again["caption"])
+                if sum(new_problem(p) for p in again_problems) <= len(introduced):
+                    edited, problems = again, again_problems
+                else:
+                    logger.warning("The second answer of an edit broke more rules; keeping the first")
+
+        new_caption = edited["caption"]
+        body = validation.trim_chars(new_caption, validation.MAX_CAPTION_CHARS)
+        checked = cites.check(edited["citations"], cites.caption_lines(new_caption), numbered, "the edited version")
+
+        return {
+            "caption": body,
+            "hashtags": edited["hashtags"],
+            "image_text": edited["image_text"],
+            "post_description": edited["post_description"],
+            "facts_used": checked.quotes,
+            "unsupported_snippets": checked.not_found,
+            "grounding_warning": bool(checked.not_found),
+            "validation_warnings": problems,
+            "citations": cites.for_lines(checked.entries, cites.caption_lines(body)) if numbered else None,
+            "citation_sources": [s.public() for s in numbered] if numbered else None,
+            "paragraph_text": edited["paragraph_text"],
+        }
+
+    def _write_edit(
+        self, instructions: str, task: str, on_draft: DraftCallback | None, *, current_caption: str,
+        blocks: list[str], paragraph: int | None, current_hashtags: list[str], current_image_text: str,
+        topic_text: str,
+    ) -> dict:
+        """One answer of the editor, as the new caption (a paragraph put in its place), its hashtags, image text,
+        description and raw citations."""
 
         def build_kwargs(deployment: str) -> dict[str, Any]:
             return dict(
@@ -428,28 +552,18 @@ class EditLLM:
             # The version's own hashtags stay (the person or the Assistant may have set them, and the prompt says to
             # keep them): only the ones the model adds must be made of words from the topic's own text.
             current = {t.lower() for t in validation.normalize_hashtags(current_hashtags or [])}
-            topic_text_for_hashtags = f"{topic_name} {caption} {short_brief}"
             relevant = [
                 t for t in normalized
-                if t.lower() in current or validation.is_hashtag_relevant(t, topic_text_for_hashtags)
+                if t.lower() in current or validation.is_hashtag_relevant(t, topic_text)
             ]
             hashtags = relevant or current_hashtags
             image_text = validation.trim_words(image_text, validation.MAX_IMAGE_TEXT_WORDS)
 
-        validation_warnings = validation.check_single_caption(new_caption) + wording_problems(new_caption, "caption")
-        body = validation.trim_chars(new_caption, validation.MAX_CAPTION_CHARS)
-        checked = cites.check(raw_citations, cites.caption_lines(new_caption), numbered, "the edited version")
-
         return {
-            "caption": body,
+            "caption": new_caption,
             "hashtags": hashtags,
             "image_text": image_text,
             "post_description": post_description,
-            "facts_used": checked.quotes,
-            "unsupported_snippets": checked.not_found,
-            "grounding_warning": bool(checked.not_found),
-            "validation_warnings": validation_warnings,
-            "citations": cites.for_lines(checked.entries, cites.caption_lines(body)) if numbered else None,
-            "citation_sources": [s.public() for s in numbered] if numbered else None,
+            "citations": raw_citations,
             "paragraph_text": paragraph_text,
         }

@@ -36,12 +36,15 @@ POSTING_ACTIONS = (
 )
 # Changes to the Assistant's notebook (agent/notebook.py), by a person or by the Assistant in someone's chat.
 NOTE_ACTIONS = ("assistant_note_added", "assistant_note_changed", "assistant_note_archived")
+# Changes to the content settings (app/content_rules.py), listed with the notes.
+SETTING_ACTIONS = ("content_setting_changed",)
 # "assistant": everything the Assistant did in someone's chat (rows stamped by agent/acting.py, and its notes).
-KINDS = {"all": None, "sign_ins": SIGN_IN_ACTIONS, "posting": POSTING_ACTIONS, "notes": NOTE_ACTIONS, "assistant": None}
+KINDS = {"all": None, "sign_ins": SIGN_IN_ACTIONS, "posting": POSTING_ACTIONS, "notes": NOTE_ACTIONS + SETTING_ACTIONS,
+         "assistant": None}
 BY_ASSISTANT = " (by the Assistant)"
 NOTE_KIND_NAMES = {
     "rule": "Rule", "preference": "Preference", "decision": "Decision", "fact": "Fact", "glossary": "Name or term",
-    "open_question": "Open question",
+    "open_question": "Open question", "content_rule": "Content rule", "content_angle": "Content angle",
 }
 NOTE_FIELD_NAMES = {"title": "title", "content": "text", "kind": "kind", "status": "status"}
 
@@ -198,6 +201,9 @@ def _describe(action: str, details: dict | None) -> str:
                 "assistant_note_archived": "Archived"}[action]
         line = f"{verb} a note {'to' if verb == 'Added' else 'in'} the Assistant's notebook"
         return line + (" (done by the Assistant in their chat)" if d.get("by") == "assistant" else "")
+    if action in SETTING_ACTIONS:
+        label = d.get("label") or "a setting"
+        return f"Reset a content rule to its default: {label}" if d.get("reset") else f"Changed a content rule: {label}"
     if action == "content_edit_ai" and (d.get("in_place") or d.get("paragraph")):
         where = [f"paragraph {d['paragraph']}"] if d.get("paragraph") else []
         where += ["in the same version"] if d.get("in_place") else []
@@ -212,7 +218,7 @@ def kind_of(action: str) -> str:
         return "sign_in"
     if action in POSTING_ACTIONS:
         return "posting"
-    if action in NOTE_ACTIONS:
+    if action in NOTE_ACTIONS or action in SETTING_ACTIONS:
         return "note"
     return "other"
 
@@ -246,6 +252,12 @@ def _extra(action: str, d: dict) -> list[str]:
             out.append(kind if action != "assistant_note_changed" or not fields else f"{kind} · changed its {', '.join(fields)}")
         if action == "assistant_note_changed" and d.get("status") in ("resolved", "archived") and "status" in (d.get("fields") or []):
             out.append(f"Now {d['status']}")
+    if action in SETTING_ACTIONS:
+        if d.get("added") or d.get("removed"):
+            out += [f"Added: {', '.join(d['added'])}"] if d.get("added") else []
+            out += [f"Removed: {', '.join(d['removed'])}"] if d.get("removed") else []
+        elif d.get("old") or d.get("new"):
+            out.append(f"{d.get('old') or '-'} \u2192 {d.get('new') or '-'}")
     return out
 
 

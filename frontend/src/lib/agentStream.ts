@@ -22,6 +22,7 @@ export const ACTION_TOOLS: ReadonlySet<string> = new Set([
   "regenerate_version",
   "set_hashtags",
   "submit_for_review",
+  "change_content_setting",
 ]);
 
 type Base<T extends string> = { type: T };
@@ -57,8 +58,11 @@ export type AgentEvent =
       new_version: boolean;
       text: string;
       done: boolean;
+      /** Set when the edit broke caption rules and the editor is writing it once more: the rules, in short. */
+      fixing?: string;
     })
-  | (Base<"notebook_updated"> & { note_id: number; kind: string; title: string })
+  // A note saved or changed (note_id), or a content setting changed (setting).
+  | (Base<"notebook_updated"> & { note_id?: number; kind?: string; title?: string; setting?: string })
   | (Base<"notice"> & { message: string })
   | (Base<"error"> & { message: string })
   | (Base<"title"> & { conversation_id: number; title: string })
@@ -207,6 +211,8 @@ export interface LiveDraft {
   text: string;
   /** All written; the rest of the reply (where each line comes from) is still coming, then it is checked and saved. */
   done: boolean;
+  /** The edit broke caption rules (in short) and is being written once more. */
+  fixing?: string;
 }
 
 /** One model call of the run: what it is writing, and the tools it asked for. */
@@ -304,6 +310,7 @@ export function applyEvent(run: LiveRun, event: AgentEvent): LiveRun {
         newVersion: event.new_version,
         text: event.text,
         done: event.done,
+        fixing: event.fixing,
       };
       return {
         ...run,
