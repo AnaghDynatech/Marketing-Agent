@@ -2,9 +2,12 @@ import { useState } from "react";
 import { Button } from "@mantine/core";
 import {
   IconAlertTriangle,
+  IconBrandLinkedin,
+  IconCalendarEvent,
   IconCircleCheck,
   IconCircleX,
   IconFilePlus,
+  IconLinkOff,
   IconPhoto,
   IconPlayerPlay,
   IconSend,
@@ -16,10 +19,14 @@ const ACTION_ICON: Record<string, Icon> = {
   generate_post: IconFilePlus,
   generate_image: IconPhoto,
   submit_for_review: IconSend,
+  submit_video_for_review: IconSend,
+  post_video: IconBrandLinkedin,
+  schedule_video: IconCalendarEvent,
+  remove_video_from_linkedin: IconLinkOff,
 };
 
 // An action the Assistant wants to take that makes something new or tells other people (making a post, sending it
-// for review): what it will do, anything to know first, and Go ahead / Not now. Nothing happens until the person
+// for review, posting a video on LinkedIn): what it will do, anything to know first, and Go ahead / Not now. Nothing happens until the person
 // presses Go ahead; typing in the composer instead means "not that". Afterwards the card says what they chose.
 export function ConfirmCard({
   confirm,

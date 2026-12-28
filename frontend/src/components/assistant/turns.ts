@@ -9,6 +9,7 @@ import type {
   AssistantMessage,
   AssistantPostCard,
   AssistantQuestion,
+  AssistantReviewsCard,
   AssistantStep,
   AssistantToolActivity,
   AssistantTopicsCard,
@@ -59,6 +60,7 @@ export type Segment =
   | { kind: "topics"; key: string; card: AssistantTopicsCard }
   | { kind: "videos"; key: string; card: AssistantVideosCard }
   | { kind: "caption"; key: string; card: AssistantCaptionCard }
+  | { kind: "reviews"; key: string; card: AssistantReviewsCard }
   | { kind: "notice"; key: string; tone: "info" | "error"; text: string };
 
 export type Turn =
@@ -89,12 +91,22 @@ function addVideos(segments: Segment[], key: string, cards: (AssistantVideosCard
   );
 }
 
-/** The videos' ids in every videos or caption card shown in the chat, card by card. */
+function addReviews(segments: Segment[], key: string, cards: AssistantReviewsCard[]) {
+  cards.forEach((card, i) => segments.push({ kind: "reviews", key: `${key}-${i}`, card }));
+}
+
+/** How many pending requests cards the chat shows. */
+export function reviewCardCount(turns: Turn[]): number {
+  return turns.flatMap((t) => (t.kind === "assistant" ? t.segments : [])).filter((s) => s.kind === "reviews").length;
+}
+
+/** The videos' ids in every videos, caption or pending requests card shown in the chat, card by card. */
 export function cardVideoIds(turns: Turn[]): number[][] {
   return turns
     .flatMap((t) => (t.kind === "assistant" ? t.segments : []))
     .flatMap((s) => {
       if (s.kind === "videos") return [s.card.videos.map((v) => v.id)];
+      if (s.kind === "reviews") return [s.card.items.flatMap((i) => (i.video_id === null ? [] : [i.video_id]))];
       return s.kind === "caption" ? [[s.card.video.id]] : [];
     });
 }
@@ -198,6 +210,7 @@ export function buildTurns(
       if (posts.length) segments.push({ kind: "posts", key: `p${m.id}`, cards: posts });
       addTopics(segments, `tc${m.id}`, cards.filter((c) => c.kind === "topics"));
       addVideos(segments, `vc${m.id}`, cards.filter((c) => c.kind === "videos" || c.kind === "caption"));
+      addReviews(segments, `rc${m.id}`, cards.filter((c) => c.kind === "reviews"));
     }
   }
 
@@ -230,6 +243,7 @@ export function buildTurns(
       if (step.cards.length) segments.push({ kind: "posts", key: `lp${step.key}`, cards: step.cards });
       addTopics(segments, `lt${step.key}`, step.topicCards);
       addVideos(segments, `lv${step.key}`, step.videoCards);
+      addReviews(segments, `lr${step.key}`, step.reviewCards);
     }
     if (live.questions) {
       segments.push({

@@ -302,6 +302,9 @@
   line-height: 21px;
   color: var(--text-secondary);
 }
+.ui-confirm-text + .ui-notice {
+  margin-bottom: 20px;
+}
 .ui-confirm-footer {
   display: flex;
   justify-content: flex-end;

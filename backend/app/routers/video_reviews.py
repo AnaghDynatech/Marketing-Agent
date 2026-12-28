@@ -9,13 +9,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from app import video_reviews as rules
-from app import video_saves
+from app import video_captions, video_saves
 from app.auth import CurrentUser, get_current_user, require_roles
 from app.db.models import AuditLog, SavedVideo, User, VideoReview
 from app.db.models import Video as VideoRow
 from app.db.session import get_session
 from app.video_saves import READY, SAVING
 from app.workflow import STAGE_DIRECTOR, STAGE_MARKETING, STAGE_ROLES, review_refusal, stages_for_role
+from video_agent.caption import marks_in
 
 router = APIRouter(prefix="/videos", tags=["video reviews"])
 
@@ -89,8 +90,7 @@ def submit_video_for_review(
                 details={"saved_video_id": saved_id, "caption": caption, "again": latest is not None},
             )
         )
-        # Not whoever saved or sent it: they can't review it.
-        reviewers = rules.users_with_roles(session, STAGE_ROLES[STAGE_MARKETING], {current_user.id, saved.saved_by_id})
+        reviewers = rules.users_with_roles(session, STAGE_ROLES[STAGE_MARKETING], {current_user.id})
         rules.notify(
             session, reviewers, "review_requested",
             f"{current_user.name} sent the video \"{video.title}\" for Marketing review.", rules.REVIEWER_LINK,
@@ -106,8 +106,8 @@ def list_video_reviews(
     current_user: CurrentUser = Depends(require_roles(*REVIEWERS)),
 ) -> list[dict]:
     """The Video approvals page: review steps (pending ones by default), newest first. A Marketing Head sees the
-    Marketing stage, a Director the Director stage, an Admin both; `stage` narrows it. A pending row says why the
-    current user can't act on it (review_blocked: their own video), or null."""
+    Marketing stage, a Director the Director stage, an Admin both; `stage` narrows it. not_in_video: the
+    caption's words that aren't from the video, for the reviewer to check."""
     allowed = stages_for_role(current_user.role)
     if stage is not None and stage not in allowed:
         raise HTTPException(status_code=403, detail="You can't see reviews for that stage.")
@@ -123,6 +123,7 @@ def list_video_reviews(
         user_ids = {u for review, saved, _v in rows for u in (review.requested_by_id, review.reviewed_by_id,
                                                                 saved.saved_by_id) if u}
         names = dict(session.query(User.id, User.name).filter(User.id.in_(user_ids)).all()) if user_ids else {}
+        marks = video_captions.marks_of(session, [video.id for _r, _s, video in rows])
         return [
             {
                 "id": review.id,
@@ -138,25 +139,21 @@ def list_video_reviews(
                                if saved.status == READY else None),
                 "file_ready": saved.status == READY,
                 "caption": review.caption,
+                "not_in_video": marks_in(review.caption or "", marks[video.id]),
                 "saved_by": names.get(saved.saved_by_id),
                 "requested_by": names.get(review.requested_by_id),
                 "requested_at": review.requested_at.isoformat() if review.requested_at else None,
                 "reviewed_by": names.get(review.reviewed_by_id) if review.reviewed_by_id else None,
                 "reviewed_at": review.reviewed_at.isoformat() if review.reviewed_at else None,
                 "review_note": review.review_note,
-                "review_blocked": (
-                    review_refusal(current_user.role, review.stage, current_user.id, saved.saved_by_id,
-                                   review.requested_by_id, own=rules.OWN)
-                    if review.status == rules.PENDING else None
-                ),
             }
             for review, saved, video in rows
         ]
 
 
 def _review_context(session, review_id: int, current_user: CurrentUser) -> tuple[VideoReview, SavedVideo, VideoRow]:
-    """The pending review step (locked until the transaction ends) with its saved and kept video, after the role and
-    own-video checks."""
+    """The pending review step (locked until the transaction ends) with its saved and kept video, after the role
+    check."""
     review = session.query(VideoReview).filter(VideoReview.id == review_id).with_for_update().one_or_none()
     if review is None:
         raise HTTPException(status_code=404, detail=NO_REVIEW)
@@ -166,8 +163,7 @@ def _review_context(session, review_id: int, current_user: CurrentUser) -> tuple
     video = session.get(VideoRow, saved.video_id) if saved else None
     if saved is None or video is None:
         raise HTTPException(status_code=404, detail=NO_REVIEW)
-    refusal = review_refusal(current_user.role, review.stage, current_user.id, saved.saved_by_id,
-                             review.requested_by_id, own=rules.OWN)
+    refusal = review_refusal(current_user.role, review.stage)
     if refusal:
         raise HTTPException(status_code=403, detail=refusal)
     return review, saved, video
@@ -184,21 +180,23 @@ def approve_video_review(
         review.status = rules.APPROVED
         review.reviewed_by_id = current_user.id
         review.reviewed_at = datetime.now(timezone.utc)
-        people = rules.creators(saved, review)
+        # Who hears how it goes, unless they approved it themselves.
+        people = set(rules.creators(saved, review)) - {current_user.id}
         title = f"\"{video.title}\""
 
         if review.stage == STAGE_MARKETING:
             session.add(VideoReview(saved_video_id=saved.id, stage=STAGE_DIRECTOR, status=rules.PENDING,
                                     caption=review.caption, requested_by_id=review.requested_by_id))
+            reviewers = rules.users_with_roles(session, STAGE_ROLES[STAGE_DIRECTOR], {current_user.id})
             rules.notify(
                 session,
-                rules.users_with_roles(session, STAGE_ROLES[STAGE_DIRECTOR], {current_user.id, *people}),
+                reviewers,
                 "review_requested",
                 f"Marketing approved the video {title}. It needs the Director's approval.",
                 rules.REVIEWER_LINK,
             )
             rules.notify(
-                session, people, "review_progress",
+                session, people - set(reviewers), "review_progress",
                 f"Marketing approved the video {title}. It is now with the Director.", rules.creator_link(saved.id),
             )
             action = "approve_video_marketing"
@@ -244,7 +242,7 @@ def reject_video_review(
         review.reviewed_at = datetime.now(timezone.utc)
         review.review_note = comment
         rules.notify(
-            session, rules.creators(saved, review), "review_changes_requested",
+            session, set(rules.creators(saved, review)) - {current_user.id}, "review_changes_requested",
             f"{rules.STAGE_NAMES[review.stage]} asked for changes to the video \"{video.title}\": {comment}",
             rules.creator_link(saved.id),
         )

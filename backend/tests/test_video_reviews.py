@@ -221,7 +221,7 @@ def test_send_then_marketing_then_director_then_post(api, db):
 
     director_row = api(DEV).get("/videos/reviews").json()[0]
     assert (director_row["stage"], director_row["caption"], director_row["saved_by"]) == ("director", CAPTION, "Joydeep")
-    assert director_row["review_blocked"] is None and director_row["poster_url"] == "/poster/30"
+    assert director_row["poster_url"] == "/poster/30"
     done = api(DEV).post(f"/videos/reviews/{director_row['id']}/approve")
     assert done.json()["stage"] == "ready_to_post" and done.json()["caption_locked"]
     assert _notes(db, JOY)[-1][0] == "review_approved"
@@ -274,6 +274,19 @@ def test_sent_back_with_a_comment_then_sent_again_starts_at_marketing(api, db):
     assert [h["status"] for h in again.json()["history"]] == ["pending", "rejected"]  # newest first
 
 
+def test_the_reviewers_see_which_words_arent_from_the_video(api, db):
+    mark = {"text": "Join us on 15 March", "why": "Given in the request."}
+    with db() as s:
+        s.add(AuditLog(user_id=JOY, action=video_captions.ACTION, entity_type="video", entity_id="5", details={
+            "caption": "x", "hashtags": [], "not_in_video": [mark, {"text": "gone from the text", "why": "y"}]}))
+        s.add(AuditLog(user_id=JOY, action=video_captions.ACTION, entity_type="video", entity_id="6", details={
+            "caption": "x", "hashtags": [], "not_in_video": [{"text": "15 March", "why": "another video's"}]}))
+    _send(api, caption=CAPTION + " Join us on 15 March.")
+    assert api(MIRA).get("/videos/reviews").json()[0]["not_in_video"] == [mark]
+    api(MIRA).post(f"/videos/reviews/{_pending_id(api, MIRA)}/approve")
+    assert api(DEV).get("/videos/reviews").json()[0]["not_in_video"] == [mark]  # the Director sees it too
+
+
 def test_the_director_can_send_it_back_too(api, db):
     _send(api)
     api(MIRA).post(f"/videos/reviews/{_pending_id(api, MIRA)}/approve")
@@ -284,31 +297,29 @@ def test_the_director_can_send_it_back_too(api, db):
 
 # ---------------------------------------------------------------------------------------- who may do what
 
-def test_nobody_reviews_a_video_they_saved(api, db):
+def test_a_reviewer_can_approve_a_video_they_saved_and_isnt_told_of_their_own_approval(api, db):
     with db() as s:
         s.get(SavedVideo, 30).saved_by_id = MIRA  # a Marketing Head saved it; Sam sends it
     _send(api, who=SAM)
-    row = api(MIRA).get("/videos/reviews").json()[0]
-    assert row["review_blocked"] == ("You can't review a video you saved or sent for approval. Ask someone else to "
-                                     "review it.")
-    refused = api(MIRA).post(f"/videos/reviews/{row['id']}/approve")
-    assert refused.status_code == 403 and "a video you saved or sent" in refused.json()["detail"]
-    assert _notes(db, MIRA) == []  # the person who saved it isn't asked to review it
-    assert api(ADA).post(f"/videos/reviews/{row['id']}/approve").status_code == 200
-    # Both the person who saved it and the one who sent it hear how it goes.
-    assert _notes(db, MIRA)[-1][0] == _notes(db, SAM)[-1][0] == "review_progress"
+    assert [n[0] for n in _notes(db, MIRA)] == ["review_requested"]  # asked to review it, like any other
+    assert api(MIRA).post(f"/videos/reviews/{_pending_id(api, MIRA)}/approve").status_code == 200
+    assert len(_notes(db, MIRA)) == 1 and _notes(db, SAM)[-1][0] == "review_progress"
 
 
-def test_nobody_reviews_a_video_they_sent_at_either_stage(api, db):
-    _send(api, who=ADA)  # an Admin sends Joydeep's video
+def test_an_admin_can_send_a_video_and_approve_it_at_both_stages(api, db):
+    _send(api, who=ADA)
+    api(ADA).post(f"/videos/reviews/{_pending_id(api, ADA)}/approve")
+    done = api(ADA).post(f"/videos/reviews/{_pending_id(api, ADA)}/approve")
+    assert done.json()["stage"] == "ready_to_post"
+    assert _rows(db) == [("marketing", "approved", ADA, ADA), ("director", "approved", ADA, ADA)]  # on record
     assert _notes(db, ADA) == []
-    assert api(ADA).get("/videos/reviews").json()[0]["review_blocked"] is not None
-    marketing_id = _pending_id(api, MIRA)
-    assert api(ADA).post(f"/videos/reviews/{marketing_id}/approve").status_code == 403
-    api(MIRA).post(f"/videos/reviews/{marketing_id}/approve")
-    director_id = _pending_id(api, DEV)
-    assert api(ADA).post(f"/videos/reviews/{director_id}/approve").status_code == 403  # still the sender
-    assert api(DEV).post(f"/videos/reviews/{director_id}/approve").json()["stage"] == "ready_to_post"
+
+
+def test_a_director_who_sent_a_video_is_asked_once_to_review_it(api, db):
+    _send(api, who=DEV)
+    api(MIRA).post(f"/videos/reviews/{_pending_id(api, MIRA)}/approve")
+    assert [n[0] for n in _notes(db, DEV)] == ["review_requested"]
+    assert api(DEV).post(f"/videos/reviews/{_pending_id(api, DEV)}/approve").json()["stage"] == "ready_to_post"
 
 
 def test_a_user_cant_see_or_act_on_reviews_and_each_role_sees_its_own_stage(api, db):

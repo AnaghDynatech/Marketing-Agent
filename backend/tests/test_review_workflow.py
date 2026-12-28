@@ -1,7 +1,7 @@
 """Unit tests for app.workflow - pure rules, no database and no API calls.
 
 Pins the review flow the architecture describes: Drafting -> Awaiting approval -> Marketing approval ->
-Director approval -> Ready to post, who may review at each stage, that nobody reviews their own post, and
+Director approval -> Ready to post, who may review at each stage, their own posts too, and
 that a schedule typed in IST is stored in UTC and refused when it is in the past.
 """
 from __future__ import annotations
@@ -92,18 +92,12 @@ def test_next_stage_after_marketing_is_director_then_done():
     ],
 )
 def test_who_may_review_at_each_stage(role, stage, ok):
-    refusal = review_refusal(role, stage, user_id=7, owner_id=1, requested_by_id=1)
+    refusal = review_refusal(role, stage)
     assert (refusal is None) is ok
 
 
-def test_nobody_reviews_their_own_post_even_an_admin():
-    assert review_refusal("admin", "marketing", 5, owner_id=5, requested_by_id=9) is not None  # owner
-    assert review_refusal("admin", "director", 5, owner_id=1, requested_by_id=5) is not None  # submitter
-    assert review_refusal("admin", "director", 5, owner_id=1, requested_by_id=2) is None
-
-
 def test_unknown_stage_is_refused():
-    assert review_refusal("admin", "legal", 1, 2, 3) is not None
+    assert review_refusal("admin", "legal") is not None
 
 
 NOW = datetime(2026, 12, 7, 6, 0, tzinfo=timezone.utc)  # 11:30 IST

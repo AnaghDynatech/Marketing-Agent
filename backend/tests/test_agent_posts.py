@@ -760,6 +760,27 @@ def test_submit_asks_first_then_requests_and_submits_and_tells_marketing(agent_d
     assert again.is_error and again.content[0]["text"] == f"Version 2 of post {post} is already in Marketing approval."
 
 
+def test_an_admin_can_approve_their_own_post_at_both_stages(agent_db, pipeline):
+    from app.auth import CurrentUser
+
+    post = add_post(agent_db, add_topic(agent_db))
+    ada = CurrentUser(ADA.id, ADA.email, ADA.name, "admin")
+    with agent_db() as s:
+        s.get(Post, post).owner_id = ADA.id
+    pick = {"platform": "LinkedIn", "version_number": 2}
+    content.choose_version(post, content.ChooseVersionRequest(**pick), ada)
+    content.submit_for_review(post, content.SubmitForReviewRequest(**pick), ada)
+    for stage in ("marketing", "director"):
+        row = content.list_approval_requests(status="pending", stage=stage, current_user=ada)[0]
+        content.approve_request(row["id"], ada)
+    with agent_db() as s:
+        assert [(r.stage, r.status, r.requested_by_id, r.reviewed_by_id) for r in
+                s.query(ApprovalRequest).order_by(ApprovalRequest.id)] == [
+            ("marketing", "approved", ADA.id, ADA.id), ("director", "approved", ADA.id, ADA.id)]
+        assert s.query(PostVersion).filter_by(post_id=post, version_number=2).one().is_approved is True
+        assert s.query(Notification).filter_by(user_id=ADA.id).count() == 0  # not told of their own approvals
+
+
 def test_submit_of_a_version_that_does_not_exist(agent_db, pipeline):
     post = add_post(agent_db, add_topic(agent_db))
     out = preview("submit_for_review", {"post_id": post, "version_number": 5})

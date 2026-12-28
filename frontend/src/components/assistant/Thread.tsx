@@ -11,13 +11,16 @@ import { QuestionCard } from "./QuestionCard";
 import { parseQuote } from "./quote";
 import { TopicsCard, type TopicsCardActions } from "./TopicsCard";
 import type { ChatVideos } from "../../lib/useChatVideos";
+import type { PendingReviews } from "../../lib/usePendingReviews";
+import type { ReviewDecision } from "../useReviewDecision";
+import { ReviewsCard } from "./ReviewsCard";
 import { VideoCaptionCard } from "./VideoCaptionCard";
 import { VideosCard } from "./VideosCard";
 import type { Segment, Turn } from "./turns";
 
 const SUGGESTIONS = [
   "Which topics did we cover in the last two weeks?",
-  "What is waiting for approval right now?",
+  "Show my pending approval requests",
   "Make a post from this week's best topic",
   "What rules does the notebook say we follow?",
 ];
@@ -32,6 +35,10 @@ interface ThreadActions extends TopicsCardActions {
   onDecide: (approved: boolean) => void;
   /** Where the videos in the chat's cards are now, and saving or previewing them. */
   videos: ChatVideos;
+  /** The approval requests still waiting, for the pending requests cards. */
+  pendingReviews: PendingReviews;
+  /** Approve and Request changes, in the previews. */
+  decision: ReviewDecision;
   /** Asks the Assistant to write a video's caption. */
   onWriteCaption: (videoId: number) => void;
   /** Downloads a file sent in the chat. */
@@ -79,6 +86,8 @@ function SegmentView({
   onSelectTopic,
   selectedTopics,
   videos,
+  pendingReviews,
+  decision,
   onWriteCaption,
   busy,
 }: ThreadActions & { segment: Segment }) {
@@ -148,6 +157,8 @@ function SegmentView({
       return <VideosCard card={segment.card} videos={videos} onWriteCaption={onWriteCaption} busy={busy} />;
     case "caption":
       return <VideoCaptionCard card={segment.card} videos={videos} />;
+    case "reviews":
+      return <ReviewsCard card={segment.card} pending={pendingReviews} videos={videos} decision={decision} />;
     case "notice":
       return <Notice tone={segment.tone === "error" ? "error" : "info"}>{segment.text}</Notice>;
   }
@@ -193,8 +204,9 @@ export function ThreadWelcome({ onPick, disabled }: { onPick: (text: string) => 
       <h2 className="ui-thread-welcome-title">Ask about your marketing work</h2>
       <p className="ui-thread-welcome-text">
         The Assistant looks up topics, posts, videos and brand assets, reads the files you add, runs the
-        Research and Video Agents, makes and edits posts, and remembers Marketing's rules in the notebook. It asks before it makes a post or sends one for review; it can't approve, schedule or
-        post anything.
+        Research and Video Agents, makes and edits posts, shows your pending requests, and remembers Marketing's rules
+        in the notebook. It asks before it makes a post, sends something for approval, or posts, schedules or removes a
+        video on LinkedIn; it can't approve anything.
       </p>
       <ul className="ui-suggestions" aria-label="Questions to start with">
         {SUGGESTIONS.map((s) => (

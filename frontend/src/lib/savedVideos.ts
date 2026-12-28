@@ -29,9 +29,18 @@ export function isPostableStage(stage: api.VideoReviewStage | null | undefined):
 export const isPostableVideo = (saved: { review_stage: api.VideoReviewStage } | null | undefined) =>
   isPostableStage(saved?.review_stage);
 
+// Saved, and never sent or sent back with changes: it can be sent for approval, once it has a caption.
+export const canSendForApproval = (saved: api.SavedVideo | null | undefined) =>
+  saved?.status === "ready" && saved.review_stage === "draft";
+
 // Scheduled, and its time has passed: it should be posted now.
 export function isDueVideo(saved: { review_stage: api.VideoReviewStage; scheduled_for: string | null }, now = Date.now()) {
   return saved.review_stage === "scheduled" && saved.scheduled_for !== null && new Date(saved.scheduled_for).getTime() <= now;
+}
+
+// LinkedIn refused the app's last try. A video scheduled again for later is waiting for its next one instead.
+export function couldNotPost(saved: api.SavedVideo): boolean {
+  return saved.publish_attempt?.state === "Rejected" && (saved.review_stage === "ready_to_post" || isDueVideo(saved));
 }
 
 export function isLowQuality(saved: api.SavedVideo): boolean {

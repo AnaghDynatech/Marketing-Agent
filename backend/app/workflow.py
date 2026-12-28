@@ -149,24 +149,15 @@ def next_stage(stage: str) -> str | None:
     return STAGE_DIRECTOR if stage == STAGE_MARKETING else None
 
 
-def review_refusal(
-    role: str,
-    stage: str,
-    user_id: int,
-    owner_id: int | None,
-    requested_by_id: int | None,
-    own: str = "a post you created or submitted",
-) -> str | None:
-    """None if this user may review at this stage, else the plain-sentence reason they may not.
-    Nobody reviews a post they created or submitted, whatever their role (nor a saved video they saved or sent for
-    approval: `own` names the thing in that sentence)."""
+def review_refusal(role: str, stage: str) -> str | None:
+    """None if someone with this role may review at this stage, else the plain-sentence reason they may not. Their own
+    posts and videos too: a reviewer may approve or send back what they created or submitted (the user's choice,
+    28 Dec 2026)."""
     if stage not in STAGE_ROLES:
         return "This request isn't waiting for a review."
     if role not in STAGE_ROLES[stage]:
         who = "Marketing Head" if stage == STAGE_MARKETING else "Director"
         return f"Only a {who} or an Admin can review at this stage."
-    if user_id in (owner_id, requested_by_id):
-        return f"You can't review {own}. Ask someone else to review it."
     return None
 
 

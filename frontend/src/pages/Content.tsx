@@ -56,8 +56,8 @@ type ContentView = "board" | "list";
 // Each version is reviewed on its own. Drafting holds the posts with no version requested yet; once a version is
 // requested it has its own card, "<topic> V2", in the column for where it is, and several versions of one post can
 // be in different columns. A version card can be dragged one step forward: Awaiting approval -> Marketing approval
-// submits it for review, Marketing approval -> Director approval approves it at Marketing (Marketing Head or Admin;
-// never your own post). Versions are requested on the post's page. Once the Director approves, the post leaves the
+// submits it for review, Marketing approval -> Director approval approves it at Marketing (Marketing Head or
+// Admin). Versions are requested on the post's page. Once the Director approves, the post leaves the
 // board and shows on the Approved page, ready to post.
 const BOARD_COLUMNS: { status: Exclude<StatusFilter, "" | "approved">; tone: string; hint: string; empty: string }[] = [
   { status: "Drafting", tone: "neutral", hint: "No version requested yet", empty: "No drafts." },
@@ -174,11 +174,11 @@ export default function Content() {
   }
 
   // Only version cards move. Anyone can submit a requested version; only a Marketing Head or Admin can approve
-  // at Marketing. Nobody approves their own post, so those cards stay put.
+  // at Marketing.
   const canDrag = (item: ContentItem) =>
     item.version !== null &&
     (item.status === "Awaiting approval" ||
-      (item.status === "Marketing approval" && canApproveAtMarketing && item.post.owner_id !== user?.id));
+      (item.status === "Marketing approval" && canApproveAtMarketing));
 
   function endDrag() {
     setDragging(null);
@@ -186,7 +186,7 @@ export default function Content() {
   }
 
   // Does what the drop means for that one version: submit it for review, or approve it at Marketing. The server
-  // still decides (for example it refuses a reviewer's own post), and its sentence is shown as it is.
+  // still decides (for example when another version is already approved), and its sentence is shown as it is.
   async function handleMove(item: ContentItem) {
     if (!token || !item.version) return;
     const { post, version } = item;

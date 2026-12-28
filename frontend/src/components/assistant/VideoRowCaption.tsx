@@ -4,19 +4,23 @@ import { IconRefresh, IconSparkles } from "@tabler/icons-react";
 import * as api from "../../api";
 import { useAuth } from "../../auth/AuthContext";
 import { MarkedCaption, NotInVideoNotice } from "../NotInVideo";
+import type { ChatVideos } from "../../lib/useChatVideos";
 import { CopyCaptionButton } from "../ui/CopyCaptionButton";
+import { SendVideoButton } from "./SendVideoButton";
 
 // A video's LinkedIn caption, opened under its row in the videos card: the caption as it is now (AI's, edited by hand,
-// or the one sent for approval), or, when there is none yet, a button that has the Assistant write it. Read when it is
+// or the one sent for approval) with Send for approval, or, when there is none yet, a button that has the Assistant write it. Read when it is
 // opened, and again whenever the video changes (`video` is a new object then).
 export function VideoRowCaption({
   id,
   video,
+  videos,
   onWrite,
   busy,
 }: {
   id: string;
   video: api.VideoItem;
+  videos: ChatVideos;
   onWrite: () => void;
   /** A reply is being written: nothing can be sent now. */
   busy: boolean;
@@ -76,6 +80,7 @@ export function VideoRowCaption({
           <CopyCaptionButton value={read.text} label="Copy the caption" />
         </div>
         <NotInVideoNotice text={read.text} marks={read.marks} />
+        <SendVideoButton video={video} videos={videos} />
       </>
     );
   } else {

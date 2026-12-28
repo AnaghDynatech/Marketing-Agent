@@ -394,8 +394,19 @@ button.ui-saved-poster .ui-saved-poster-empty {
   list-style: none;
   overflow-wrap: anywhere;
 }
-.ui-found-row-caption > .ui-notice {
+.ui-found-row-caption > .ui-notice,
+.ui-found-row-caption > .ui-found-send {
   margin-top: 8px;
+}
+.ui-found-send {
+  display: flex;
+  justify-content: flex-end;
+}
+/* The caption shown before it is sent for approval, in the question. */
+.ui-video-send {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 20px;
 }
 .ui-video-caption-text .ui-copy-btn {
   position: absolute;

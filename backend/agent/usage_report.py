@@ -38,6 +38,11 @@ TOOL_NAMES = {
     "run_video_agent": "Ran the Video Agent",
     "save_videos": "Saved videos",
     "write_video_caption": "Wrote a video's caption",
+    "submit_video_for_review": "Sent a video for approval",
+    "post_video": "Posted a video on LinkedIn",
+    "schedule_video": "Scheduled a video",
+    "remove_video_from_linkedin": "Removed a video from LinkedIn",
+    "list_pending_requests": "Looked up pending requests",
 }
 EDIT_TOOLS = ("edit_post", "regenerate_version", "set_hashtags")
 MODEL_CALL_TYPES = ("llm_call", "title", "compaction")  # the Assistant's own model calls

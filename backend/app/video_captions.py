@@ -101,8 +101,21 @@ def _rows(session, video_row_id: int):
 def marks_in(session, video_row_id: int, text: str, new: list[dict] | None = None) -> list[dict]:
     """The words of the text that aren't from the video: the `new` marks, and those of the video's earlier captions
     that are still in it (after a change, an edit by hand or an undo)."""
-    earlier = [m for row in _rows(session, video_row_id) for m in (row.details or {}).get("not_in_video") or []]
-    return writer.marks_in(text, [*(new or []), *earlier])
+    return writer.marks_in(text, [*(new or []), *marks_of(session, [video_row_id])[video_row_id]])
+
+
+def marks_of(session, video_row_ids: list[int]) -> dict[int, list[dict]]:
+    """Every mark kept with each video's captions, newest first, in one query (for a list of videos)."""
+    marks: dict[int, list[dict]] = {i: [] for i in video_row_ids}
+    if marks:
+        for entity_id, details in (
+            session.query(AuditLog.entity_id, AuditLog.details)
+            .filter(AuditLog.action.in_((ACTION, EDITED_ACTION)), AuditLog.entity_type == "video",
+                    AuditLog.entity_id.in_([str(i) for i in marks]))
+            .order_by(AuditLog.id.desc())
+        ):
+            marks[int(entity_id)] += (details or {}).get("not_in_video") or []
+    return marks
 
 
 def latest_in(session, video_row_id: int) -> dict | None:

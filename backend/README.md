@@ -240,7 +240,7 @@ be added later by inserting rows into the `sources`/`industries` tables.
      Head or Admin) reviews it on the Video approvals page, then the
      Director (Director or Admin), as for posts. Request changes needs a
      comment and sends the video back to draft; sending it again starts at
-     Marketing. Nobody reviews a video they saved or sent. The caption is
+     Marketing. A reviewer may also review a video they saved or sent. The caption is
      locked while it is reviewed and once approved. Only then does Post on
      LinkedIn appear: it shows the approved caption to copy, and
      `mark-posted` (refused before the Director's approval) keeps it.

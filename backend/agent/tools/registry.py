@@ -131,7 +131,7 @@ def tool_specs() -> list[ToolSpec]:
 
 def _load() -> None:
     # Importing the tool modules registers their tools.
-    from agent.tools import ask, content_rules, files, notes, posts, read, research, videos  # noqa: F401
+    from agent.tools import ask, content_rules, files, notes, posts, read, research, reviews, videos  # noqa: F401
 
 
 # ---------------------------------------------------------------------------

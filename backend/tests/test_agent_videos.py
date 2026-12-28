@@ -6,15 +6,18 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
-from agent_fakes import JOY, agent_db, messages, new_chat, of_type, text_of, turn, use_model  # noqa: F401
+from agent_fakes import JOY, MIA, agent_db, messages, new_chat, of_type, text_of, turn, use_model  # noqa: F401
 
 from agent import usage_report
+from agent.acting import acting
 from agent.llm.fake import text_response, tool_response
 from agent.runs import run_manager
 from agent.tools import registry
-from agent.tools.registry import ConfirmPreview, ToolContext, execute_tool
-from app import video_captions, video_saves
-from app.db.models import AgentMessage, AgentTraceEvent, AuditLog, Industry, Job, SavedVideo, Source, Video, VideoReview, VideoTranscript
+from agent.tools.registry import ConfirmPreview, ToolContext, confirm_preview, execute_tool
+from app import auth, linkedin, video_captions, video_saves
+from app import linkedin_video_posting as video_posting
+from app.db.models import AgentMessage, AgentTraceEvent, AuditLog, Industry, Job, SavedVideo, Source, Video, VideoPostAttempt, VideoReview, VideoTranscript
+from app.routers import video_reviews as reviews_router
 from app.routers import videos as videos_router
 from content_agent import usage as usage_log
 from research_agent import progress
@@ -376,3 +379,241 @@ def test_a_video_not_saved_yet_is_saved_too_and_an_unknown_one_is_refused(agent_
     out, text = caption(other, request="short")
     assert not out.is_error and len(videos.downloads) == 1 and "downloading now" in text
     assert caption(99)[0].is_error and caption(captions.id, undo=True)[0].is_error
+
+
+# ---------------------------------------------------------------------------
+# sending it for approval
+
+
+def test_a_video_is_sent_for_approval_after_the_person_says_go_ahead(agent_db, captions, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(reviews_router, "get_session", agent_db)
+    captions.answer = writer.VideoCaption(FIRST, ["#Fabric"], not_in_video=[{"text": "at a glance", "why": "Given."}])
+    caption(captions.id)
+    ask = {"name": "submit_video_for_review", "input": {"video_id": captions.id}}
+    card = confirm_preview(ctx(), ask)
+    assert isinstance(card, ConfirmPreview) and card.title == "Send this video for approval?"
+    assert captions.answer.text in card.lines[1] and "“at a glance” isn't from the video" in card.warnings[0]
+
+    with acting(ctx()):  # as the chat's loop runs a tool
+        out, text = call("submit_video_for_review", ask["input"])
+    assert not out.is_error and "Marketing" in text
+    assert (out.cards[0]["kind"], out.cards[0]["made"], out.cards[0]["text"]) == ("caption", "submitted", captions.answer.text)
+    with agent_db() as s:
+        review = s.query(VideoReview).one()
+        assert (review.stage, review.status, review.caption, review.requested_by_id) == (
+            "marketing", "pending", captions.answer.text, JOY.id)
+        assert s.query(AuditLog).filter_by(action="submit_video_for_review").one().details["via"] == "assistant"
+    again = confirm_preview(ctx(), ask)  # already sent: no card
+    assert again.is_error and "in Marketing review" in again.content[0]["text"]
+
+
+def test_a_video_that_cant_be_sent_yet_says_why_without_asking(agent_db, captions):  # noqa: F811
+    def why(video_id: int) -> str:
+        out = confirm_preview(ctx(), {"name": "submit_video_for_review", "input": {"video_id": video_id}})
+        assert out.is_error
+        return out.content[0]["text"]
+
+    assert "no caption yet" in why(captions.id)
+    assert "isn't saved" in why(add_video(agent_db, 2)["id"]) and "There is no video 99" in why(99)
+    caption(captions.id)
+    with agent_db() as s:
+        s.get(SavedVideo, 30).status = "saving"
+    assert "still downloading" in why(captions.id)
+
+
+# ---------------------------------------------------------------------------
+# posting it, now or at a time
+
+READY_ACCOUNT = {"configured": True, "can_post": True, "target": "profile", "author_name": "Caren", "message": None}
+
+
+@pytest.fixture
+def approved(agent_db, captions, monkeypatch):  # noqa: F811
+    """The saved video with its caption approved by the Director; posting only notes that it was started."""
+    seen = SimpleNamespace(id=captions.id, posted=[], status=dict(READY_ACCOUNT))
+    monkeypatch.setattr(auth, "_SECRET_KEY", "test-secret-key")  # signs the links in the answer
+    monkeypatch.setattr(linkedin, "status", lambda refresh=False: seen.status)
+    monkeypatch.setattr(video_posting, "start", lambda saved_id, user_id, **kw: seen.posted.append((saved_id, user_id, kw)))
+    with agent_db() as s:
+        s.add(VideoReview(saved_video_id=30, stage="director", status="approved", caption="Approved words. #AI",
+                          requested_by_id=JOY.id))
+    return seen
+
+
+def ask(name: str, **args):
+    return confirm_preview(ctx(), {"name": name, "input": args})
+
+
+def test_a_video_is_posted_only_after_go_ahead_with_the_approved_caption(agent_db, approved):  # noqa: F811
+    use_model(tool_response(("post_video", {"video_id": approved.id})), text_response("It is uploading."))
+    chat = new_chat(agent_db, JOY)
+    events = turn(chat, JOY, text="Post the first video on LinkedIn now")
+    assert of_type(events, "confirm") and approved.posted == []  # however clearly they asked, the card comes first
+    card = ask("post_video", video_id=approved.id)
+    assert card.title == "Post this video on LinkedIn now?"
+    assert "Caren's profile" in card.lines[1] and card.lines[2] == "Caption: Approved words. #AI"
+
+    turn(chat, JOY, approved=True)
+    assert approved.posted == [(30, JOY.id, {"confirm_not_posted": False})]
+    out, text = call("post_video", {"video_id": approved.id})
+    assert out.cards[0]["made"] == "posting" and "NOT on LinkedIn yet" in text
+
+
+def test_saying_not_now_posts_nothing(agent_db, approved):  # noqa: F811
+    use_model(tool_response(("post_video", {"video_id": approved.id})), text_response("Fine, not posted."))
+    chat = new_chat(agent_db, JOY)
+    turn(chat, JOY, text="Post the first video")
+    turn(chat, JOY, approved=False)
+    assert approved.posted == []
+
+
+def test_a_video_is_scheduled_at_the_time_the_person_said(agent_db, approved):  # noqa: F811
+    when = {"video_id": approved.id, "time_ist": "2099-03-02 10:00"}
+    card = ask("schedule_video", **when)
+    assert card.title == "Schedule this video?" and card.lines[1] == "Time: Monday, 02 Mar 2099 at 10:00 IST"
+    assert "by itself on Caren's profile" in card.lines[2]
+    with acting(ctx()):
+        out, _ = call("schedule_video", when)
+    assert out.cards[0]["made"] == "scheduled"
+    with agent_db() as s:
+        saved = s.get(SavedVideo, 30)
+        assert saved.scheduled_for.replace(tzinfo=None) == datetime(2099, 3, 2, 4, 30) and saved.scheduled_by_id == JOY.id
+        assert s.query(AuditLog).filter_by(action="schedule_video").one().details["via"] == "assistant"
+    again = ask("schedule_video", video_id=approved.id, time_ist="2099-03-03 10:00")
+    assert again.title == "Change the time of this video?" and "02 Mar 2099" in again.warnings[0]
+    assert "Posting it now replaces that" in ask("post_video", video_id=approved.id).warnings[0]
+    assert approved.posted == []
+
+
+def test_without_a_time_or_with_a_past_one_nothing_is_scheduled(agent_db, approved):  # noqa: F811
+    asked = ask("schedule_video", video_id=approved.id)
+    assert not asked.is_error and "ask the person for the day and the time" in asked.content[0]["text"]
+    for time in ("2020-01-01 10:00", "tomorrow"):
+        assert ask("schedule_video", video_id=approved.id, time_ist=time).is_error
+    with agent_db() as s:
+        assert s.get(SavedVideo, 30).scheduled_for is None
+
+
+def test_a_video_that_isnt_approved_or_may_be_posted_already_is_never_posted(agent_db, approved):  # noqa: F811
+    def why(status: str | None = None, attempt: str | None = None) -> str:
+        with agent_db() as s:
+            if status:
+                s.query(VideoReview).one().status = status
+            if attempt:
+                s.add(VideoPostAttempt(saved_video_id=30, state=attempt, attempted_by_id=JOY.id,
+                                       attempted_at=datetime.now(timezone.utc)))
+        texts = set()
+        for name, more in (("post_video", {}), ("schedule_video", {"time_ist": "2099-03-02 10:00"})):
+            args = {"video_id": approved.id, **more}
+            card, (out, _) = ask(name, **args), call(name, args)  # refused by the card, and by the action itself
+            assert card.is_error and out.is_error
+            texts.add(card.content[0]["text"])
+        assert len(texts) == 1
+        return texts.pop()
+
+    assert "in Director review" in why(status="pending")
+    assert "a draft" in why(status="rejected")
+    assert "right now" in why(status="approved", attempt="Sending")
+    assert "may be there already" in why(attempt="Unknown")
+    assert approved.posted == []
+
+
+def test_when_the_app_cant_post_the_person_hears_why(agent_db, approved):  # noqa: F811
+    approved.status.update(can_post=False, message="The LinkedIn token has expired.")
+    assert "token has expired" in ask("post_video", video_id=approved.id).content[0]["text"]
+    card = ask("schedule_video", video_id=approved.id, time_ist="2099-03-02 10:00")
+    assert "token has expired" in card.warnings[0]  # it can still be scheduled: it may be fixed by then
+
+
+# ---------------------------------------------------------------------------
+# taking it off LinkedIn
+
+URN = "urn:li:ugcPost:7000000000000000001"
+
+
+@pytest.fixture
+def on_linkedin(agent_db, approved, monkeypatch):  # noqa: F811
+    """The approved video, posted by the app; deleting on LinkedIn only notes which post."""
+    seen = SimpleNamespace(id=approved.id, deleted=[], error=None)
+
+    def delete(known_id, link):
+        if seen.error:
+            raise seen.error
+        seen.deleted.append(known_id)
+
+    monkeypatch.setattr(linkedin, "delete_published", delete)
+    monkeypatch.setattr(video_posting, "get_session", agent_db)
+    with agent_db() as s:
+        saved = s.get(SavedVideo, 30)
+        saved.posted_at, saved.posted_by_id = datetime(2026, 12, 20, 5, tzinfo=timezone.utc), JOY.id
+        saved.platform_post_id, saved.post_url = URN, f"https://www.linkedin.com/feed/update/{URN}"
+    return seen
+
+
+def as_mia(name: str, args: dict, *, card: bool = False):
+    who = ToolContext(conversation_id=7, user_id=MIA.id, user_name=MIA.name, user_role=MIA.role, run=None,
+                      tool_use_id="t1", step_key="k1")
+    if card:
+        return confirm_preview(who, {"name": name, "input": args})
+    with acting(who):
+        return execute_tool(who, {"id": "t1", "name": name, "input": args})
+
+
+REMOVE = "remove_video_from_linkedin"
+
+
+def test_a_video_is_deleted_from_linkedin_only_after_go_ahead(agent_db, on_linkedin):  # noqa: F811
+    use_model(tool_response((REMOVE, {"video_id": on_linkedin.id})), text_response("It is off LinkedIn."))
+    chat = new_chat(agent_db, MIA)
+    events = turn(chat, MIA, text="Delete the first video from LinkedIn")
+    assert of_type(events, "confirm") and on_linkedin.deleted == []
+    card = as_mia(REMOVE, {"video_id": on_linkedin.id}, card=True)
+    assert card.title == "Delete this video from LinkedIn?" and "20 Dec 2026" in card.lines[1]
+    assert "can't be brought back" in card.warnings[0]
+
+    events = turn(chat, MIA, approved=True)
+    assert on_linkedin.deleted == [URN]
+    assert of_type(events, "card")[0]["card"]["made"] == "removed"
+    with agent_db() as s:
+        saved = s.get(SavedVideo, 30)
+        assert saved.posted_at is None and saved.scheduled_for is None
+        assert s.query(AuditLog).filter_by(action=REMOVE).one().details["via"] == "assistant"
+    again = as_mia(REMOVE, {"video_id": on_linkedin.id}, card=True)
+    assert again.is_error and "isn't on LinkedIn" in again.content[0]["text"]
+
+
+def test_saying_not_now_deletes_nothing(agent_db, on_linkedin):  # noqa: F811
+    use_model(tool_response((REMOVE, {"video_id": on_linkedin.id})), text_response("Left as it is."))
+    chat = new_chat(agent_db, MIA)
+    turn(chat, MIA, text="Delete the first video from LinkedIn")
+    turn(chat, MIA, approved=False)
+    assert on_linkedin.deleted == []
+
+
+def test_a_user_cant_delete_a_video_from_linkedin_from_the_chat(agent_db, on_linkedin):  # noqa: F811
+    for args in ({"video_id": on_linkedin.id}, {}):
+        assert ask(REMOVE, **args).is_error  # no card
+        out, text = call(REMOVE, args)
+        assert out.is_error and "only a Marketing Head, a Director or an Admin" in text
+    assert on_linkedin.deleted == []
+
+
+def test_without_a_video_it_names_the_posted_ones_to_choose_from(agent_db, on_linkedin):  # noqa: F811
+    out = as_mia(REMOVE, {}, card=True)
+    text = out.content[0]["text"]
+    assert not out.is_error and f"[video {on_linkedin.id}]" in text and "ask_user" in text and on_linkedin.deleted == []
+    with agent_db() as s:
+        s.get(SavedVideo, 30).posted_at = None
+    assert "no video from the app is on LinkedIn" in as_mia(REMOVE, {}, card=True).content[0]["text"]
+
+
+def test_one_posted_by_hand_is_left_to_the_person_and_a_refusal_changes_nothing(agent_db, on_linkedin):  # noqa: F811
+    on_linkedin.error = linkedin.LinkedInError("LinkedIn refused this.")
+    out = as_mia(REMOVE, {"video_id": on_linkedin.id})
+    assert out.is_error and "LinkedIn refused this." in out.content[0]["text"]
+    with agent_db() as s:
+        saved = s.get(SavedVideo, 30)
+        assert saved.posted_at is not None
+        saved.platform_post_id = saved.post_url = None
+    out = as_mia(REMOVE, {"video_id": on_linkedin.id}, card=True)
+    assert out.is_error and "posted by hand" in out.content[0]["text"]

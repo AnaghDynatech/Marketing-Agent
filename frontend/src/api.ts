@@ -456,7 +456,7 @@ export interface ContentConfig {
 
 export interface ContentPostSummary {
   id: number;
-  /** Who created the post; nobody reviews their own. */
+  /** Who created the post. */
   owner_id: number | null;
   topic_id: number | null;
   topic_name: string | null;
@@ -1051,9 +1051,9 @@ export interface VideoReviewItem extends VideoReviewStep {
   file_ready: boolean;
   /** The caption as sent, hashtags included. */
   caption: string;
+  /** Its words that aren't from the video. */
+  not_in_video: NotInVideo[];
   saved_by: string | null;
-  /** Why the current user can't review it (their own video), or null. */
-  review_blocked: string | null;
 }
 
 /** Review steps (pending ones by default) of the stages the user reviews, newest first. */
@@ -1228,9 +1228,7 @@ export interface ApprovalRequestItem {
   reviewed_by: string | null;
   reviewed_at: string | null;
   review_note: string | null;
-  /** Why the signed-in user can't review this one (their own post), or null if they can. */
-  review_blocked: string | null;
-  /** Why Approve would be refused although they may review (another version of the post is already approved). */
+  /** Why Approve would be refused (another version of the post is already approved). */
   approve_blocked: string | null;
 }
 
@@ -1242,6 +1240,31 @@ export function listApprovalRequests(
   const params = new URLSearchParams({ status });
   if (stage) params.set("stage", stage);
   return request<ApprovalRequestItem[]>(`/content/approval-requests?${params}`, {}, token);
+}
+
+/** One open approval request, of a post version or a video (backend/app/pending_reviews.py). */
+export interface PendingReview {
+  kind: "post" | "video";
+  request_id: number;
+  stage: ReviewStage;
+  /** It waits for this person's review; otherwise they sent it and someone else reviews it. */
+  for_me: boolean;
+  requested_by: string;
+  requested_at: string | null;
+  post_id: number | null;
+  video_id: number | null;
+  version_number: number | null;
+  platform: string | null;
+  title: string;
+  /** Its caption; only the start of it in the chat's card. */
+  caption: string;
+  /** Why Approve would be refused (another version of the post is already approved). */
+  approve_blocked: string | null;
+}
+
+/** Everything waiting that the signed-in person reviews (by role) or sent, newest first. Any role. */
+export function listPendingReviews(token: string): Promise<PendingReview[]> {
+  return request<PendingReview[]>("/reviews/pending", {}, token);
 }
 
 export function approveRequest(token: string, requestId: number): Promise<ContentPostDetail> {
@@ -1937,10 +1960,11 @@ export interface AssistantVideosCard {
   notes: string[];
 }
 
-/** A video's LinkedIn caption the Assistant wrote, changed or only showed (backend/agent/tools/videos.py). */
+/** A video's LinkedIn caption the Assistant wrote, changed, only showed or sent for approval, or the video it started
+ * posting on LinkedIn, scheduled or removed from LinkedIn (backend/agent/tools/videos.py). */
 export interface AssistantCaptionCard {
   kind: "caption";
-  made: "written" | "changed" | "same";
+  made: "written" | "changed" | "same" | "submitted" | "posting" | "scheduled" | "removed";
   video: AssistantFoundVideo;
   /** The whole post text, hashtags included. */
   text: string;
@@ -1952,7 +1976,22 @@ export interface AssistantCaptionCard {
   could_not?: string;
 }
 
-export type AssistantCard = AssistantPostCard | AssistantTopicsCard | AssistantVideosCard | AssistantCaptionCard;
+/** The approval requests waiting when the person asked, by their role (backend/agent/tools/reviews.py). */
+export interface AssistantReviewsCard {
+  kind: "reviews";
+  /** Their role reviews posts and videos. */
+  reviewer: boolean;
+  total: number;
+  /** What waits for their review first, then what they sent. */
+  items: PendingReview[];
+}
+
+export type AssistantCard =
+  | AssistantPostCard
+  | AssistantTopicsCard
+  | AssistantVideosCard
+  | AssistantCaptionCard
+  | AssistantReviewsCard;
 
 /** One piece of an edit's before and after: a run of unchanged paragraphs (counted only), or a paragraph taken out or
  * put in. */

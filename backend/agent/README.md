@@ -109,13 +109,27 @@ with "Run the Video Agent" is the go-ahead (`tools/direct.py`), and the steps sh
 - **The videos** come back as a card (`kind: "videos"`) with the ones kept and the ones left out, with reasons. Where each
   video is now (saving, saved, posted) the page reads itself.
 - **Saving.** Save in the card, or `save_videos` when the person asks in words, starts the page's own background
-  download. Approval and posting stay with the person (Preview in the card).
+  download. Approving and posting stay with the person.
 - **Captions.** `write_video_caption` writes a video's caption, or changes it, from its stored transcript and the
   person's own words (`app/video_captions.py`, `video_agent/caption.py`; the Preview uses the same). The request wins
   over the usual shape, length and hashtags. The caption is always written: what the person gives that the video
   doesn't say goes in and is marked (`not_in_video`, also numbers, links and DynaTech's name the code finds itself);
   what nobody gave is left out and said (`could_not`). The marks stay for as long as the words do. The result is a card
   (`kind: "caption"`) with the caption, the marked words highlighted, or its before and after. Each caption keeps the one it replaced, for undo.
+- **Sending for approval.** `submit_video_for_review` sends the saved video with its caption as it is now to Marketing
+  (the function of `POST /videos/saved/{id}/submit-for-review`), after a "Go ahead?" card with the caption. The Send for
+  approval button under a caption in the chat does the same without the model.
+- **Posting.** `post_video` posts an approved video on LinkedIn (the function of `POST /videos/saved/{id}/publish`, which
+  uploads in the background), and `schedule_video` sets or changes the time at which the app posts it. Both always wait
+  for Go ahead on a card with the account, the time and the caption, and check the approval again when they run. A try
+  LinkedIn didn't confirm is left to the person (Post on the video).
+- **Removing.** `remove_video_from_linkedin` deletes a posted video from LinkedIn (the function of `POST
+  /videos/saved/{id}/remove-from-linkedin`), after a "Go ahead?" card, for a Marketing Head, a Director or an Admin (the
+  tool checks the role itself). Without an id it names the posted videos, for the Assistant to ask which one. One posted
+  by hand can't be deleted: the person does that on LinkedIn.
+
+`tools/reviews.py` (`list_pending_requests`) shows the open approval requests of the person's role and the ones they sent
+(`app/pending_reviews.py`) in a card (`kind: "reviews"`). The page reads `GET /reviews/pending` to show which still wait.
 - Its model calls (the scope check) count on the usage page as the Video Agent's.
 
 ## Files in a chat
@@ -167,7 +181,7 @@ People add documents and images to a chat as reference material (`files.py`; rou
 | `usage_report.py` | the Admin's usage numbers (per person, per model, per reply) |
 | `runs.py` | background runs, the live event buffer, Stop |
 | `files.py` | files people add to a chat: checks, reading the text, describing images, storage by id, the `<files>` and state blocks |
-| `tools/` | the tool registry and the tools: `read.py` (look-ups), `notes.py` (notebook), `ask.py` (questions), `posts.py` (post actions), `research.py` (`run_research`), `videos.py` (`run_video_agent`, `save_videos`, `write_video_caption`), `direct.py` (a message that is itself the go-ahead), `files.py` (`read_file`) |
+| `tools/` | the tool registry and the tools: `read.py` (look-ups), `notes.py` (notebook), `ask.py` (questions), `posts.py` (post actions), `research.py` (`run_research`), `videos.py` (`run_video_agent`, `save_videos`, `write_video_caption`, `submit_video_for_review`, `post_video`, `schedule_video`, `remove_video_from_linkedin`), `reviews.py` (`list_pending_requests`), `direct.py` (a message that is itself the go-ahead), `files.py` (`read_file`) |
 | `notebook.py` | the shared notebook: reading it for the snapshot, saving and changing notes, Activity-log rows |
 | `prompts/` | the prompts as Markdown files |
 | `store.py` | the one place agent code gets database sessions (tests patch it) |

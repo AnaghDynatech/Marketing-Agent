@@ -9,13 +9,19 @@ Stop ends it at the next step; videos it had already saved stay.
 save_videos starts the page's own Save: the download runs in the background and the card in the chat follows it.
 
 write_video_caption writes a video's LinkedIn caption from its stored transcript, or changes it, the way the person asks
-in their own words (app/video_captions.py; the same caption as in the video's Preview). Sending it for approval and
-posting stay with the person, in the Preview and on the Saved videos page.
+in their own words (app/video_captions.py; the same caption as in the video's Preview). submit_video_for_review
+sends it to Marketing for approval. Once the Director approved it, post_video posts it on LinkedIn and schedule_video
+sets the time at which the app posts it. Each of these three runs only after the person says go ahead on a card that
+shows the caption. Approving stays with the people who review.
+
+remove_video_from_linkedin deletes a posted video from LinkedIn, also only after go ahead, and only for the roles that
+may (a Marketing Head, a Director or an Admin).
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException
@@ -25,8 +31,10 @@ from agent.acting import current_user
 from agent.outcome import ToolOutcome
 from agent.tools.direct import asked_directly
 from agent.tools.registry import ConfirmPreview, ToolContext, obj, register
-from app import video_captions
+from app import linkedin, video_captions, video_reviews
+from app import linkedin_video_posting as video_posting
 from app.db.models import Industry, SavedVideo, Source, Video
+from app.workflow import ATTEMPT_SENDING, ATTEMPT_UNKNOWN, IST, LINKEDIN_REMOVE_ROLES, parse_ist_schedule
 from content_agent import progress as writing
 from research_agent import progress
 from video_agent.agent import DEFAULT_VIDEOS_PER_RUN, MAX_AGE_DAYS, MAX_VIDEOS_PER_RUN, video_item
@@ -265,7 +273,7 @@ def t_save_videos(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
     return ToolOutcome.text(
         "\n".join(lines)
         + "\n\nThe person follows the download in a card in the chat, and presses Preview there when it is done to watch "
-        "it, write its LinkedIn caption and send it for approval. Say so in one short sentence.",
+        "it, write its LinkedIn caption and send it for approval (or asks you to). Say so in one short sentence.",
         summary=f"Saving {_n(started, 'video')}" if started else "Already saved",
         cards=[videos_card("saved", items)],
     )
@@ -373,9 +381,387 @@ def t_write_video_caption(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
     return ToolOutcome.text(
         f"{head} of video {video['id']} ({video['title']}):\n{text}\n" + "".join(f"\nNote: {n}" for n in notes)
         + "\n\nThe person sees the caption in a card in the chat, so don't repeat it. Reply in one or two short "
-        "sentences: what it focuses on or what changed. They can ask for another change here, or press Preview in the "
-        "card to edit it by hand and send it for approval.",
+        "sentences: what it focuses on or what changed. They can ask for another change here, press Preview in the "
+        "card to edit it by hand, or press Send for approval under the caption (or ask you to send it).",
         summary={"written": "Caption written", "changed": "Caption changed", "same": "Caption not changed"}[made]
         if request or a.get("undo") or made != "same" else "Showing the caption",
         cards=[card],
+    )
+
+
+# ---------------------------------------------------------------------------
+# sending it for approval
+
+
+def _to_send(video_id: int) -> tuple[dict[str, Any], int, dict[str, Any]] | ToolOutcome:
+    """The video, its saved copy's id and the caption that would be sent, or why it can't be sent now."""
+    with store.get_session() as s:
+        row = s.get(Video, video_id)
+        if row is None:
+            return ToolOutcome.error(f"There is no video {video_id}. Use list_videos to find its id.")
+        saved = s.query(SavedVideo).filter_by(video_id=video_id).one_or_none()
+        if saved is None:
+            return ToolOutcome.error(
+                f"Not sent: video {video_id} isn't saved and has no caption. Offer to write its caption "
+                "(write_video_caption), which saves the video too."
+            )
+        latest = video_reviews.latest_review(s, saved.id)
+        stage = video_reviews.stage_of(saved, latest)
+        if stage != video_reviews.DRAFT:
+            return ToolOutcome.error(f"Not sent: this video is {video_reviews.stage_words(stage)}. Tell the person.")
+        if saved.status != "ready":
+            return ToolOutcome.error(
+                "Not sent: the video is still downloading. Tell the person to send it once it is saved."
+                if saved.status == "saving" else
+                "Not sent: the video couldn't be saved. Tell the person to press Try again on it first."
+            )
+        caption = video_reviews.current_caption(s, saved, latest, {})
+        if caption is None or not caption["text"].strip():
+            return ToolOutcome.error(
+                f"Not sent: video {video_id} has no caption yet. Offer to write it (write_video_caption) first."
+            )
+        if len(caption["text"]) > video_reviews.CAPTION_MAX_CHARS:
+            return ToolOutcome.error("Not sent: the caption is longer than LinkedIn allows. Offer to shorten it first.")
+        return video_item(row), saved.id, caption
+
+
+def _preview_send(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | ToolOutcome:
+    found = _to_send(a["video_id"])
+    if isinstance(found, ToolOutcome):
+        return found
+    video, _, caption = found
+    marks = [f"“{m['text']}” isn't from the video: {m['why']}" for m in caption["not_in_video"]]
+    return ConfirmPreview(
+        title="Send this video for approval?",
+        lines=[
+            f"“{video['title']}”",
+            f"Caption: {caption['text']}",
+            "Marketing Heads and Admins are told to review it. Nothing is posted: Marketing reviews it, then the "
+            "Director. The caption can't change while it is reviewed.",
+        ],
+        warnings=marks,
+    )
+
+
+@register(
+    "submit_video_for_review",
+    "Send a saved video, with its LinkedIn caption as it is now, to Marketing for approval, as Send for approval in the "
+    "video's Preview does. Anyone can. Marketing Heads and Admins are notified; nothing is posted. The app shows the "
+    "caption and asks the person to go ahead first, so don't ask them yourself. Call it only when the person asks to "
+    "send or submit the video. Needs the video's id, from a videos or caption result or list_videos.",
+    obj({"video_id": {"type": "integer"}}, ["video_id"]),
+    label=lambda a: "Sending the video for approval",
+    confirm=_preview_send,
+)
+def t_submit_video_for_review(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
+    from app.routers import video_reviews as router
+
+    found = _to_send(a["video_id"])  # again: it may have changed while the card waited
+    if isinstance(found, ToolOutcome):
+        return found
+    video, saved_id, caption = found
+    try:
+        router.submit_video_for_review(saved_id, router.SubmitVideoRequest(caption=caption["text"]), current_user(ctx))
+    except HTTPException as e:
+        return ToolOutcome.error(f"{e.detail} Tell the person in plain words.")
+    card = {"kind": "caption", "made": "submitted", "video": _facts(video), "text": caption["text"].strip()}
+    if caption["not_in_video"]:
+        card["not_in_video"] = caption["not_in_video"]
+    return ToolOutcome.text(
+        f"Sent video {video['id']} ({video['title']}) to Marketing for approval; Marketing Heads and Admins were "
+        "notified. It waits on the Video approvals page; after Marketing the Director reviews it. The person sees it in "
+        "a card, so say it in one short sentence.",
+        summary="Video sent for approval",
+        cards=[card],
+    )
+
+
+# ---------------------------------------------------------------------------
+# posting it on LinkedIn, now or at a time
+
+
+@dataclass
+class _Approved:
+    video: dict[str, Any]
+    saved_id: int
+    caption: str
+    marks: list[dict[str, str]]
+    scheduled_for: datetime | None
+
+
+def _ist(when: datetime) -> str:
+    if when.tzinfo is None:  # SQLite hands back naive datetimes; the app stores UTC
+        when = when.replace(tzinfo=timezone.utc)
+    return when.astimezone(IST).strftime("%A, %d %b %Y at %H:%M IST")
+
+
+def _approved(video_id: int) -> _Approved | ToolOutcome:
+    """The approved video that can be posted or scheduled now, or why it can't be."""
+    with store.get_session() as s:
+        row = s.get(Video, video_id)
+        if row is None:
+            return ToolOutcome.error(f"There is no video {video_id}. Use list_videos to find its id.")
+        saved = s.query(SavedVideo).filter_by(video_id=video_id).one_or_none()
+        if saved is None:
+            return ToolOutcome.error(
+                f"Not done: video {video_id} isn't saved. It needs a caption and the approval of Marketing and the "
+                "Director first. Tell the person, and offer to write its caption."
+            )
+        latest = video_reviews.latest_review(s, saved.id)
+        stage = video_reviews.stage_of(saved, latest)
+        if stage not in video_reviews.POSTABLE:
+            more = "" if stage == video_reviews.POSTED else (
+                " A video can be posted or scheduled only after Marketing and the Director approved its caption."
+            )
+            return ToolOutcome.error(f"Not done: this video is {video_reviews.stage_words(stage)}.{more} Tell the person.")
+        if saved.status != "ready":
+            return ToolOutcome.error("Not done: the video's file isn't saved now. Tell the person to save it again first.")
+        attempt = video_posting.attempt_view(video_posting.latest_attempt(s, saved.id)) or {}
+        if attempt.get("state") == ATTEMPT_SENDING:
+            return ToolOutcome.error("Not done: the app is posting this video on LinkedIn right now. Tell the person.")
+        if attempt.get("state") == ATTEMPT_UNKNOWN:
+            return ToolOutcome.error(
+                "Not done: LinkedIn didn't confirm the last try, so the video may be there already. Tell the person to "
+                "look on LinkedIn, and then to press Post on the video: it lets them mark it as posted or try again."
+            )
+        caption = latest.caption or ""
+        return _Approved(video_item(row), saved.id, caption, video_captions.marks_in(s, video_id, caption),
+                         saved.scheduled_for)
+
+
+def _account(status: dict[str, Any]) -> str:
+    if status.get("target") == "page":
+        return "the company page"
+    return f"{status['author_name']}'s profile" if status.get("author_name") else "the LinkedIn account set up in the app"
+
+
+def _warnings(found: _Approved) -> list[str]:
+    return [f"“{m['text']}” isn't from the video: {m['why']}" for m in found.marks]
+
+
+def _posting_card(made: str, found: _Approved) -> dict[str, Any]:
+    card = {"kind": "caption", "made": made, "video": _facts(found.video), "text": found.caption}
+    if found.marks:
+        card["not_in_video"] = found.marks
+    return card
+
+
+def _preview_post(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | ToolOutcome:
+    found = _approved(a["video_id"])
+    if isinstance(found, ToolOutcome):
+        return found
+    status = linkedin.status()
+    if not status["can_post"]:
+        return ToolOutcome.error(
+            f"Not posted: the app can't post on LinkedIn now. {status.get('message') or ''} Tell the person; they can "
+            "still post it by hand with Post on the video."
+        )
+    warnings = _warnings(found)
+    if found.scheduled_for:
+        warnings.insert(0, f"It is scheduled for {_ist(found.scheduled_for)}. Posting it now replaces that.")
+    return ConfirmPreview(
+        title="Post this video on LinkedIn now?",
+        lines=[
+            f"“{found.video['title']}”",
+            f"Posted on {_account(status)}, where everyone can see it",
+            f"Caption: {found.caption}",
+            "Takes a few minutes. You get a notification when it is on LinkedIn.",
+        ],
+        warnings=warnings,
+    )
+
+
+@register(
+    "post_video",
+    "Post an approved video on LinkedIn now, with the caption the Director approved, as Post on LinkedIn does. Everyone "
+    "on LinkedIn sees it. Anyone may, once Marketing and the Director approved it. The app shows what is posted, and "
+    "where, and asks the person to go ahead first, so don't ask them yourself. Call it only when the person clearly asks "
+    "to post the video now; for a later time use schedule_video. Needs the video's id.",
+    obj({"video_id": {"type": "integer"}}, ["video_id"]),
+    label=lambda a: "Posting the video on LinkedIn",
+    confirm=_preview_post,
+)
+def t_post_video(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
+    found = _approved(a["video_id"])  # again: it may have changed while the card waited
+    if isinstance(found, ToolOutcome):
+        return found
+    try:
+        _router().publish_video(found.saved_id, None, current_user(ctx))
+    except HTTPException as e:
+        return ToolOutcome.error(f"Not posted: {e.detail} Tell the person in plain words.")
+    return ToolOutcome.text(
+        f"Started posting video {found.video['id']} ({found.video['title']}) on LinkedIn. It is uploading and is NOT on "
+        "LinkedIn yet: that takes a few minutes, and it can still fail. The person follows it in the card and gets a "
+        "notification when it is done. Say that in one short sentence; don't say it is posted.",
+        summary="Posting on LinkedIn started",
+        cards=[_posting_card("posting", found)],
+    )
+
+
+def _time(a: dict[str, Any]) -> datetime | ToolOutcome:
+    asked = " ".join(str(a.get("time_ist") or "").split())
+    now = f"It is {_ist(datetime.now(timezone.utc))} now."
+    if not asked:
+        return ToolOutcome.text(
+            f"Not scheduled yet: ask the person for the day and the time (India time), then call this again. {now}",
+            summary="Asking when to post it",
+        )
+    try:
+        return parse_ist_schedule(asked)
+    except ValueError as e:
+        return ToolOutcome.error(f"Not scheduled: {e} {now} Ask the person for another time.")
+
+
+def _preview_schedule(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | ToolOutcome:
+    found = _approved(a["video_id"])
+    if isinstance(found, ToolOutcome):
+        return found
+    when = _time(a)
+    if isinstance(when, ToolOutcome):
+        return when
+    status = linkedin.status()
+    warnings = _warnings(found)
+    if found.scheduled_for:
+        warnings.insert(0, f"It is scheduled for {_ist(found.scheduled_for)} now. This changes the time.")
+    if status["configured"]:
+        how = f"At that time the app posts it by itself on {_account(status)}, where everyone can see it"
+        if not status["can_post"]:
+            warnings.insert(0, f"The app can't post on LinkedIn right now: {status.get('message') or ''} If that isn't "
+                               "fixed by then, you get a reminder to post it by hand.")
+    else:
+        how = "LinkedIn isn't set up in the app, so you get a reminder at that time to post it by hand"
+    return ConfirmPreview(
+        title="Change the time of this video?" if found.scheduled_for else "Schedule this video?",
+        lines=[f"“{found.video['title']}”", f"Time: {_ist(when)}", how, f"Caption: {found.caption}"],
+        warnings=warnings,
+    )
+
+
+@register(
+    "schedule_video",
+    "Schedule an approved video, or change its time: the app posts it on LinkedIn by itself at that time, with the "
+    "caption the Director approved. Anyone may, once Marketing and the Director approved it. The app shows the time and "
+    "the caption and asks the person to go ahead first, so don't ask them yourself. Needs the video's id. Without a "
+    "time, call it with the video only: it tells you the time now, and to ask the person.",
+    obj(
+        {
+            "video_id": {"type": "integer"},
+            "time_ist": {
+                "type": "string",
+                "description": "When to post it, in India time, as YYYY-MM-DD HH:MM (24 hours). Only a day and a time the "
+                               "person said ('tomorrow at 10 am'); never your own choice",
+            },
+        },
+        ["video_id"],
+    ),
+    label=lambda a: "Scheduling the video",
+    confirm=_preview_schedule,
+)
+def t_schedule_video(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
+    found = _approved(a["video_id"])
+    if isinstance(found, ToolOutcome):
+        return found
+    when = _time(a)  # again: the time may have passed while the card waited
+    if isinstance(when, ToolOutcome):
+        return when
+    router = _router()
+    try:
+        router.schedule_video(found.saved_id, router.ScheduleVideoRequest(scheduled_at_ist=a["time_ist"]), current_user(ctx))
+    except HTTPException as e:
+        return ToolOutcome.error(f"Not scheduled: {e.detail} Tell the person in plain words.")
+    return ToolOutcome.text(
+        f"Scheduled video {found.video['id']} ({found.video['title']}) for {_ist(when)}. The person sees it in a card. Say "
+        "the day and time in one short sentence. They can ask for another time here, or cancel it in the video's Preview.",
+        summary=f"Scheduled for {_ist(when)}",
+        cards=[_posting_card("scheduled", found)],
+    )
+
+
+# ---------------------------------------------------------------------------
+# taking it off LinkedIn
+
+POSTED_LISTED = 10  # posted videos named when the person didn't say which one
+
+
+def _which_posted() -> ToolOutcome:
+    with store.get_session() as s:
+        rows = (
+            s.query(SavedVideo, Video).join(Video, Video.id == SavedVideo.video_id)
+            .filter(SavedVideo.posted_at.is_not(None)).order_by(SavedVideo.posted_at.desc()).limit(POSTED_LISTED).all()
+        )
+        lines = [f"- [video {v.id}] {v.title} · posted {_ist(saved.posted_at)}" for saved, v in rows]
+    if not lines:
+        return ToolOutcome.text("Nothing to remove: no video from the app is on LinkedIn now. Tell the person.",
+                                summary="No video is on LinkedIn")
+    return ToolOutcome.text(
+        "Nothing removed yet: ask the person which video, with ask_user and the newest ones as options, then call this "
+        "again with its id. Videos posted on LinkedIn, newest first:\n" + "\n".join(lines),
+        summary="Asking which video to remove",
+    )
+
+
+def _on_linkedin(ctx: ToolContext, a: dict[str, Any]) -> tuple[dict[str, Any], int, str, datetime] | ToolOutcome:
+    """(video, saved id, caption, when it was posted) of the video to remove, or why it can't be removed."""
+    if ctx.user_role not in LINKEDIN_REMOVE_ROLES:  # the router's own role check doesn't run when it's called from here
+        return ToolOutcome.error("Not removed: only a Marketing Head, a Director or an Admin can take a video off "
+                                 "LinkedIn. Tell the person to ask one of them.")
+    if a.get("video_id") is None:
+        return _which_posted()
+    with store.get_session() as s:
+        row = s.get(Video, a["video_id"])
+        if row is None:
+            return ToolOutcome.error(f"There is no video {a['video_id']}. Use list_videos to find its id.")
+        saved = s.query(SavedVideo).filter_by(video_id=row.id).one_or_none()
+        if saved is None or saved.posted_at is None:
+            return ToolOutcome.error("Not removed: this video isn't on LinkedIn from the app. Tell the person.")
+        if linkedin.deletable_urn(saved.platform_post_id, saved.post_url) is None:
+            return ToolOutcome.error(
+                "Not removed: it was posted by hand, so the app doesn't know which LinkedIn post it is. Tell the person "
+                "to delete it on LinkedIn themselves, and then to press Move back beside the video, which puts it back "
+                "in Ready to post in the app."
+            )
+        latest = video_reviews.latest_review(s, saved.id)
+        return video_item(row), saved.id, (latest.caption if latest else "") or "", saved.posted_at
+
+
+def _preview_remove(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | ToolOutcome:
+    found = _on_linkedin(ctx, a)
+    if isinstance(found, ToolOutcome):
+        return found
+    video, _saved_id, _caption, posted_at = found
+    return ConfirmPreview(
+        title="Delete this video from LinkedIn?",
+        lines=[
+            f"“{video['title']}”",
+            f"Posted {_ist(posted_at)}",
+            "In the app it goes back to Ready to post, so it can be posted again",
+        ],
+        warnings=["The post is deleted on LinkedIn with its likes and comments. They can't be brought back."],
+    )
+
+
+@register(
+    "remove_video_from_linkedin",
+    "Delete a posted video from LinkedIn; in the app it goes back to Ready to post. Only for a Marketing Head, a "
+    "Director or an Admin. The app shows which video and asks the person to go ahead first, so don't ask them that "
+    "yourself. Call it only when the person clearly asks to delete or remove a video from LinkedIn. When they didn't "
+    "say which one, call it without an id: it names the posted videos to ask about. Never pick one for them.",
+    obj({"video_id": {"type": "integer"}}, []),
+    label=lambda a: "Removing the video from LinkedIn",
+    confirm=_preview_remove,
+)
+def t_remove_video_from_linkedin(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
+    found = _on_linkedin(ctx, a)  # again: it may have changed while the card waited
+    if isinstance(found, ToolOutcome):
+        return found
+    video, saved_id, caption, _posted_at = found
+    try:
+        _router().remove_video_from_linkedin(saved_id, None, current_user(ctx))
+    except HTTPException as e:
+        return ToolOutcome.error(f"Not removed: {e.detail} Tell the person in plain words.")
+    return ToolOutcome.text(
+        f"Deleted video {video['id']} ({video['title']}) from LinkedIn. It is back in Ready to post in the app, not "
+        "scheduled. Say so in one short sentence.",
+        summary="Removed from LinkedIn",
+        cards=[{"kind": "caption", "made": "removed", "video": _facts(video), "text": caption}],
     )

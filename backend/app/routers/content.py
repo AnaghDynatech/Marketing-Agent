@@ -1299,8 +1299,8 @@ def list_approval_requests(
     current_user: CurrentUser = Depends(require_roles("marketing_head", "director", "admin")),
 ) -> list[dict]:
     """Review requests. A Marketing Head sees the Marketing stage, a Director the Director stage, an Admin both;
-    `stage` narrows it. Each pending row says whether the current user may act on it (not on their own post) and
-    whether Approve would be refused (another version of the post is already approved)."""
+    `stage` narrows it. Each pending row says whether Approve would be refused (another version of
+    the post is already approved)."""
     allowed = stages_for_role(current_user.role)
     if stage is not None and stage not in allowed:
         raise HTTPException(status_code=403, detail="You can't see reviews for that stage.")
@@ -1346,15 +1346,8 @@ def list_approval_requests(
                     "reviewed_by": reviewer.name if reviewer else None,
                     "reviewed_at": req.reviewed_at.isoformat() if req.reviewed_at else None,
                     "review_note": req.review_note,
-                    "review_blocked": (
-                        review_refusal(
-                            current_user.role, req.stage, current_user.id, post.owner_id if post else None, req.requested_by_id
-                        )
-                        if req.status == "pending"
-                        else None
-                    ),
-                    # Why Approve would be refused although the user may review (another version of the post is
-                    # already approved); sending it back still works.
+                    # Why Approve would be refused (another version of the post is already approved); sending it
+                    # back still works.
                     "approve_blocked": (
                         f"{refusal} Send this version back instead."
                         if req.status == "pending" and (refusal := another_version_approved(approved, req.version_number))
@@ -1370,7 +1363,7 @@ class RejectApprovalRequest(BaseModel):
 
 
 def _review_context(session, request_id: int, current_user: CurrentUser):
-    """The pending request plus its post, platform and versions, after the role and own-post checks."""
+    """The pending request plus its post, platform and versions, after the role check."""
     req = session.get(ApprovalRequest, request_id)
     if req is None:
         raise HTTPException(status_code=404, detail="Approval request not found.")
@@ -1380,7 +1373,7 @@ def _review_context(session, request_id: int, current_user: CurrentUser):
     platform = session.get(Platform, req.platform_id)
     if post is None or platform is None:
         raise HTTPException(status_code=404, detail="Post not found.")
-    refusal = review_refusal(current_user.role, req.stage, current_user.id, post.owner_id, req.requested_by_id)
+    refusal = review_refusal(current_user.role, req.stage)
     if refusal:
         raise HTTPException(status_code=403, detail=refusal)
     versions = session.query(PostVersion).filter_by(post_id=req.post_id, platform_id=req.platform_id).all()
@@ -1405,7 +1398,8 @@ def approve_request(
         req.reviewed_by_id = current_user.id
         req.reviewed_at = datetime.now(timezone.utc)
         label = _topic_label(session, post, req.version_number)
-        people = [post.owner_id, req.requested_by_id]
+        # Who hears how it goes, unless they approved it themselves.
+        people = {post.owner_id, req.requested_by_id} - {current_user.id}
 
         if req.stage == STAGE_MARKETING:
             session.add(
@@ -1417,15 +1411,16 @@ def approve_request(
                     requested_by_id=req.requested_by_id,
                 )
             )
+            reviewers = _users_with_roles(session, STAGE_ROLES[STAGE_DIRECTOR], {current_user.id})
             _notify(
                 session,
-                _users_with_roles(session, STAGE_ROLES[STAGE_DIRECTOR], {current_user.id, *people}),
+                reviewers,
                 "review_requested",
                 f"Marketing approved {label} ({platform.name}). It needs the Director's approval.",
                 req.post_id,
             )
             _notify(
-                session, people, "review_progress",
+                session, people - set(reviewers), "review_progress",
                 f"Marketing approved {label}. It is now with the Director.", req.post_id,
             )
             action = "approve_marketing"
@@ -1476,7 +1471,7 @@ def reject_request(
         stage_name = "Marketing" if req.stage == STAGE_MARKETING else "the Director"
         _notify(
             session,
-            [post.owner_id, req.requested_by_id],
+            {post.owner_id, req.requested_by_id} - {current_user.id},
             "review_changes_requested",
             f"{stage_name} asked for changes to {_topic_label(session, post, req.version_number)}: {comment}",
             req.post_id,

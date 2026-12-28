@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Button, Modal, Table, Textarea, Tooltip } from "@mantine/core";
+import { Button, Table, Tooltip } from "@mantine/core";
 import {
   IconCheck,
   IconClipboardCheck,
   IconEye,
   IconMoodEmpty,
   IconRefresh,
-  IconSend,
 } from "@tabler/icons-react";
 import { notify } from "../lib/notify";
 import { formatDateTime, formatRelative, formatTime } from "../lib/format";
@@ -21,16 +20,22 @@ import { ChoiceBar } from "../components/ui/ChoiceBar";
 import { FreshnessIndicator } from "../components/ui/FreshnessIndicator";
 import { EmptyPanel } from "../components/ui/EmptyPanel";
 import { Notice } from "../components/ui/Notice";
-import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { IconButton } from "../components/ui/IconButton";
 import { Chip } from "../components/ui/Chip";
 import { ReviewVersionDialog } from "../components/ReviewVersionDialog";
+import { useReviewDecision, type ReviewSubject } from "../components/useReviewDecision";
 
 type Stage = "marketing" | "director";
 
 /** A version under review is named like its card on the Content board: "<topic> V2". */
 const versionName = (r: api.ApprovalRequestItem) => `${r.topic_name ?? "(topic removed)"} V${r.version_number}`;
-const MAX_COMMENT = 500;
+const subjectOf = (r: api.ApprovalRequestItem): ReviewSubject => ({
+  kind: "post",
+  id: r.id,
+  stage: r.stage,
+  name: versionName(r),
+  requested_by: r.requested_by,
+});
 const POLL_MS = 15_000;
 
 type LoadResult = { items: api.ApprovalRequestItem[] | null; error: string | null };
@@ -55,10 +60,7 @@ export default function Approvals() {
   // The version shown in the preview dialog (kept after closing so the dialog keeps its content while it animates out).
   const [previewing, setPreviewing] = useState<api.ApprovalRequestItem | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [approving, setApproving] = useState<api.ApprovalRequestItem | null>(null);
-  const [rejecting, setRejecting] = useState<api.ApprovalRequestItem | null>(null);
-  const [comment, setComment] = useState("");
-  const [busy, setBusy] = useState(false);
+  const { decision, dialogs: decisionDialogs } = useReviewDecision(token, reload);
 
   const applyLoaded = useCallback((result: LoadResult, silent: boolean) => {
     if (result.error) {
@@ -100,56 +102,6 @@ export default function Approvals() {
   };
   const rows = all.filter((r) => r.stage === stage);
   const showSkeleton = loading && items === null;
-
-  async function handleApprove() {
-    if (!token || !approving) return;
-    setBusy(true);
-    try {
-      await api.approveRequest(token, approving.id);
-      notify.success(
-        approving.stage === "marketing"
-          ? { title: "Approved for the Director", message: `"${versionName(approving)}" is now with the Director.` }
-          : { title: "Approved", message: `"${versionName(approving)}" is ready to post. Find it on the Approved page.` },
-      );
-      setApproving(null);
-      reload();
-    } catch (err) {
-      notify.error({
-        title: "Could not approve this post",
-        message: err instanceof ApiError ? err.message : "Please try again.",
-      });
-      setApproving(null);
-      reload();
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleReject() {
-    if (!token || !rejecting) return;
-    if (!comment.trim()) {
-      notify.warning({ title: "Add a comment", message: "Tell the creator what to change." });
-      return;
-    }
-    setBusy(true);
-    try {
-      await api.rejectRequest(token, rejecting.id, comment.trim());
-      notify.neutral({
-        title: "Sent back",
-        message: `"${versionName(rejecting)}" is back with ${rejecting.requested_by}, with your comment.`,
-      });
-      setRejecting(null);
-      setComment("");
-      reload();
-    } catch (err) {
-      notify.error({
-        title: "Could not send this back",
-        message: err instanceof ApiError ? err.message : "Please try again.",
-      });
-    } finally {
-      setBusy(false);
-    }
-  }
 
   let body;
   if (showSkeleton) {
@@ -248,28 +200,20 @@ export default function Approvals() {
                   >
                     <IconEye size={20} stroke={1.75} aria-hidden="true" />
                   </IconButton>
-                  {r.review_blocked ? (
-                    <span className="ui-review-blocked" title={r.review_blocked}>
-                      Your own post
-                    </span>
-                  ) : (
-                    <>
-                      <Button variant="default" onClick={() => { setRejecting(r); setComment(""); }}>
-                        Request changes
+                  <Button variant="default" onClick={() => decision.requestChanges(subjectOf(r))}>
+                    Request changes
+                  </Button>
+                  <Tooltip label={r.approve_blocked} disabled={!r.approve_blocked} multiline w={280}>
+                    <span>
+                      <Button
+                        leftSection={<IconCheck size={18} stroke={1.75} aria-hidden="true" />}
+                        disabled={!!r.approve_blocked}
+                        onClick={() => decision.approve(subjectOf(r))}
+                      >
+                        Approve
                       </Button>
-                      <Tooltip label={r.approve_blocked} disabled={!r.approve_blocked} multiline w={280}>
-                        <span>
-                          <Button
-                            leftSection={<IconCheck size={18} stroke={1.75} aria-hidden="true" />}
-                            disabled={!!r.approve_blocked}
-                            onClick={() => setApproving(r)}
-                          >
-                            Approve
-                          </Button>
-                        </span>
-                      </Tooltip>
-                    </>
-                  )}
+                    </span>
+                  </Tooltip>
                 </div>
               </Table.Td>
             </Table.Tr>
@@ -339,64 +283,15 @@ export default function Approvals() {
         onClose={() => setPreviewOpen(false)}
         onApprove={(r) => {
           setPreviewOpen(false);
-          setApproving(r);
+          decision.approve(subjectOf(r));
         }}
         onRequestChanges={(r) => {
           setPreviewOpen(false);
-          setRejecting(r);
-          setComment("");
+          decision.requestChanges(subjectOf(r));
         }}
       />
 
-      <ConfirmDialog
-        opened={approving !== null}
-        title={approving?.stage === "director" ? "Approve and make it ready to post?" : "Approve and send to the Director?"}
-        confirmLabel="Approve"
-        loading={busy}
-        onClose={() => !busy && setApproving(null)}
-        onConfirm={handleApprove}
-      >
-        {approving?.stage === "director"
-          ? `"${approving ? versionName(approving) : "This version"}" becomes ready to post. Anyone can then post it or schedule it.`
-          : `"${approving ? versionName(approving) : "This version"}" goes to the Director for the final approval.`}
-      </ConfirmDialog>
-
-      <Modal opened={rejecting !== null} onClose={() => !busy && setRejecting(null)} title="Request changes" size={520} centered>
-        <p className="ui-dialog-lede">
-          "{rejecting ? versionName(rejecting) : "This version"}" goes back to {rejecting?.requested_by}, who can edit it or
-          request it again. Other versions of the post keep their reviews.
-        </p>
-        <div className="ui-counted">
-          <Textarea
-            label="What should change?"
-            placeholder="e.g. Shorten the hook and drop the second paragraph."
-            rows={4}
-            maxLength={MAX_COMMENT}
-            value={comment}
-            onChange={(e) => setComment(e.currentTarget.value)}
-            required
-            data-autofocus
-          />
-          <span className="ui-field-count" aria-hidden="true">
-            {comment.length} / {MAX_COMMENT}
-          </span>
-        </div>
-        <div className="ui-dialog-footer">
-          <p className="ui-dialog-footer-note">The creator sees your comment.</p>
-          <Button variant="default" onClick={() => setRejecting(null)} disabled={busy}>
-            Cancel
-          </Button>
-          <Button
-            variant="danger"
-            loading={busy}
-            disabled={!comment.trim()}
-            leftSection={<IconSend size={18} stroke={1.75} aria-hidden="true" />}
-            onClick={handleReject}
-          >
-            Send back
-          </Button>
-        </div>
-      </Modal>
+      {decisionDialogs}
     </>
   );
 }

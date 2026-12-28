@@ -11,6 +11,7 @@ import {
   type AssistantConfirm,
   type AssistantMessage,
   type AssistantPostCard,
+  type AssistantReviewsCard,
   type AssistantQuestion,
   type AssistantStep,
   type AssistantTopicsCard,
@@ -34,6 +35,10 @@ export const ACTION_TOOLS: ReadonlySet<string> = new Set([
   "run_video_agent",
   "save_videos",
   "write_video_caption",
+  "submit_video_for_review",
+  "post_video",
+  "schedule_video",
+  "remove_video_from_linkedin",
 ]);
 
 type Base<T extends string> = { type: T };
@@ -247,6 +252,8 @@ export interface LiveStep {
   topicCards: AssistantTopicsCard[];
   /** Videos a Video Agent run kept, or ones being saved, and captions written for videos. */
   videoCards: (AssistantVideosCard | AssistantCaptionCard)[];
+  /** Approval requests waiting for the person, or sent by them. */
+  reviewCards: AssistantReviewsCard[];
   done: boolean;
   stopped: boolean;
 }
@@ -301,6 +308,7 @@ export function applyEvent(run: LiveRun, event: AgentEvent): LiveRun {
             cards: [],
             topicCards: [],
             videoCards: [],
+            reviewCards: [],
             done: false,
             stopped: false,
           },
@@ -338,6 +346,7 @@ export function applyEvent(run: LiveRun, event: AgentEvent): LiveRun {
       return updateStep(run, event.key, (s) => {
         if (card.kind === "topics") return { ...s, topicCards: [...s.topicCards, card] };
         if (card.kind === "videos" || card.kind === "caption") return { ...s, videoCards: [...s.videoCards, card] };
+        if (card.kind === "reviews") return { ...s, reviewCards: [...s.reviewCards, card] };
         return { ...s, cards: [...s.cards, card] };
       });
     }

@@ -22,6 +22,7 @@ from app.routers import (
     linkedin,
     notifications,
     research,
+    reviews,
     sources,
     topics,
     video_reviews,
@@ -78,6 +79,7 @@ app.include_router(sources.router)
 app.include_router(topics.router)
 app.include_router(videos.router)
 app.include_router(video_reviews.router)
+app.include_router(reviews.router)
 app.include_router(content_rules.router)  # before content's routes, so /content/rules is never read as a post path
 app.include_router(content.router)
 app.include_router(assets.router)

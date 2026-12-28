@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@mantine/core";
-import { IconBrandLinkedin, IconCalendarEvent, IconCalendarOff, IconLinkOff, IconSend } from "@tabler/icons-react";
+import { IconBrandLinkedin, IconCalendarEvent, IconCalendarOff, IconCheck, IconLinkOff, IconSend } from "@tabler/icons-react";
 import * as api from "../api";
 import { ApiError } from "../api";
 import { useAuth } from "../auth/AuthContext";
@@ -10,11 +10,14 @@ import { isPostableStage, qualityLabel, savedDetails } from "../lib/savedVideos"
 import { canRemoveFromLinkedIn } from "../lib/status";
 import VideoPreviewModal from "./VideoPreviewModal";
 import { DownloadButton } from "./DownloadVideoButton";
+import { MarkedCaption, NotInVideoNotice } from "./NotInVideo";
 import { ScheduleDialog } from "./ScheduleDialog";
 import { LINKEDIN_MAX_CHARS, VideoCaptionPanel } from "./VideoCaptionPanel";
 import { VideoPostDialog } from "./VideoPostDialog";
+import type { ReviewDecision, ReviewSubject } from "./useReviewDecision";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { IconButton } from "./ui/IconButton";
+import { Notice } from "./ui/Notice";
 
 // The links that play and download one saved video, once loaded. They work for an hour; reused for 50 minutes.
 type LoadedLinks = { savedId: number; links: api.SavedVideoLinks; loadedAt: number };
@@ -27,7 +30,7 @@ const TYPE_TICKS = 45;
 type Draft = { text: string; base: string };
 
 // What a saved video offers wherever it is listed (the Video Agent's table, the Saved videos page, the Approved page):
-// Preview (plays it here, with its LinkedIn caption), Schedule and Post on LinkedIn (once the Director approved the
+// Preview (plays it here, with its LinkedIn caption), Send for approval (shows the caption and asks), Schedule and Post on LinkedIn (once the Director approved the
 // caption, as for an approved post), Remove from LinkedIn (Marketing Head, Director, Admin) and Download. Render
 // `dialogs` once in the page; `onUpdated` hears of videos that changed (sent for approval, scheduled, posted, removed,
 // or a saved file found missing), to show them in place.
@@ -38,7 +41,14 @@ type Draft = { text: string; base: string };
 // read-only; a reviewer can send it back with a comment. Once approved, Post on LinkedIn publishes it from the app
 // after a "Post on LinkedIn now?" question (VideoPostDialog: the upload runs on the server for a few minutes), or
 // walks the person through posting it by hand; Schedule sets an IST time at which the app posts it by itself.
-export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: api.VideoItem[]) => void) {
+//
+// With `decision` (the chat), the Preview of a video waiting for the person's own review also offers Approve and
+// Request changes.
+export function useSavedVideoDialogs(
+  token: string | null,
+  onUpdated: (fresh: api.VideoItem[]) => void,
+  decision?: ReviewDecision,
+) {
   const { user } = useAuth();
   const mayRemove = canRemoveFromLinkedIn(user?.role);
   const [previewing, setPreviewing] = useState<api.VideoItem | null>(null); // the video playing in Preview
@@ -59,6 +69,7 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
   const [typing, setTyping] = useState(false); // a new caption is typing itself into the box
   const [confirmRewrite, setConfirmRewrite] = useState(false);
   const [sending, setSending] = useState(false);
+  const [asking, setAsking] = useState<api.VideoItem | null>(null); // asked to send it for approval, outside the Preview
   const [scheduling, setScheduling] = useState<api.VideoItem | null>(null); // the video in the Schedule dialog
   const [unscheduling, setUnscheduling] = useState<api.VideoItem | null>(null); // asked to cancel its schedule
   const [scheduleBusy, setScheduleBusy] = useState(false);
@@ -285,8 +296,14 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
     if (savedId !== undefined) drafts.current.set(savedId, { text, base: review?.caption?.text ?? "" });
   }
 
-  async function sendForApproval() {
-    const video = previewing;
+  // Send for approval without opening the Preview: the caption is read again, shown, and sent as it is once they confirm.
+  function openSend(video: api.VideoItem) {
+    setAsking(video);
+    focus(video);
+    setReview(null); // one read before may be old: the caption can have changed in the chat since
+  }
+
+  async function sendForApproval(video: api.VideoItem | null) {
     const saved = video?.saved;
     if (!token || !video || !saved) return;
     const again = review?.changes_requested ?? false;
@@ -296,6 +313,7 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
       drafts.current.delete(saved.id);
       if (current.current === saved.id) showReview(saved.id, sent);
       refreshListed(video);
+      setAsking(null);
       notify.success({
         title: again ? "Sent again" : "Sent for approval",
         message: `“${video.title}” is with Marketing now. You'll get a notification when it's reviewed.`,
@@ -454,7 +472,25 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
   const previewSaved = previewing?.saved ?? null;
   const previewReview = review && previewSaved && review.saved_video_id === previewSaved.id ? review : null;
   const postReview = review && posting?.saved && review.saved_video_id === posting.saved.id ? review : null;
+  const askReview = review && asking?.saved && review.saved_video_id === asking.saved.id ? review : null;
+  const askable = askReview?.stage === "draft" && askReview.file_ready;
+  const askTooLong = caption.length > LINKEDIN_MAX_CHARS;
   const previewPostable = previewReview && isPostableStage(previewReview.stage) ? previewReview : null;
+
+  // The review that waits for this person, of the video in the Preview.
+  const openStep = previewReview?.history[0];
+  const deciding: ReviewSubject | null =
+    decision && previewing && previewReview && openStep?.status === "pending" && decision.mayReview(openStep.stage)
+      ? {
+          kind: "video",
+          id: openStep.id,
+          stage: openStep.stage,
+          name: previewing.title,
+          requested_by: openStep.requested_by,
+          caption: previewReview.caption?.text ?? "",
+          not_in_video: previewReview.caption?.not_in_video,
+        }
+      : null;
 
   let sendButton = null;
   if (previewReview?.stage === "draft" && (previewReview.caption || typing)) {
@@ -464,7 +500,7 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
         leftSection={<IconSend size={18} stroke={1.75} aria-hidden="true" />}
         loading={sending}
         disabled={!caption.trim() || tooLong || typing || writing || !previewReview.file_ready}
-        onClick={sendForApproval}
+        onClick={() => void sendForApproval(previewing)}
         title={tooLong ? `Shorten the caption to ${LINKEDIN_MAX_CHARS.toLocaleString("en-IN")} characters first.` : undefined}
       >
         {previewReview.changes_requested ? "Send again" : "Send for approval"}
@@ -497,6 +533,57 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
           onChanged={postChanged}
         />
       )}
+
+      <ConfirmDialog
+        opened={asking !== null}
+        title={askReview?.changes_requested ? "Send it for approval again?" : "Send for approval?"}
+        confirmLabel={askReview?.changes_requested ? "Send again" : "Send for approval"}
+        loading={sending}
+        confirmDisabled={!askable || !caption.trim() || askTooLong}
+        onClose={() => !sending && setAsking(null)}
+        onConfirm={() => void sendForApproval(asking)}
+        details={
+          <div className="ui-video-send">
+            {askReview ? (
+              askReview.stage !== "draft" ? (
+                <Notice tone="info">{askReview.caption_locked ?? "This video is already sent."}</Notice>
+              ) : !askReview.file_ready ? (
+                <Notice tone="warning">The video's file isn't saved. Save it again, then send it for approval.</Notice>
+              ) : !caption.trim() ? (
+                <Notice tone="warning">There is no caption yet. Write it first, then send the video for approval.</Notice>
+              ) : (
+                <>
+                  <div className="ui-video-caption-text">
+                    <MarkedCaption text={caption} marks={askReview.caption?.not_in_video} />
+                  </div>
+                  <NotInVideoNotice text={caption} marks={askReview.caption?.not_in_video} before="send" />
+                  {askTooLong && (
+                    <Notice tone="warning">
+                      Shorten the caption to {LINKEDIN_MAX_CHARS.toLocaleString("en-IN")} characters first.
+                    </Notice>
+                  )}
+                </>
+              )
+            ) : reviewError ? (
+              <Notice
+                tone="error"
+                action={
+                  <Button variant="default" onClick={() => asking?.saved && void loadReview(asking.saved.id)}>
+                    Retry
+                  </Button>
+                }
+              >
+                Couldn't load the caption. {reviewError}
+              </Notice>
+            ) : (
+              <div className="ui-sk ui-video-review-sk" aria-hidden="true" />
+            )}
+          </div>
+        }
+      >
+        “{asking?.title ?? "This video"}” goes to Marketing with the caption below, then to the Director. The caption
+        can't change while it is reviewed.
+      </ConfirmDialog>
 
       <ScheduleDialog
         opened={scheduling !== null}
@@ -605,6 +692,28 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
             <>
               <DownloadButton links={previewLinks} error={null} onRetry={retry(previewing)} />
               {sendButton}
+              {decision && deciding && (
+                <>
+                  <Button
+                    variant="default"
+                    onClick={() => {
+                      closePreview();
+                      decision.requestChanges(deciding);
+                    }}
+                  >
+                    Request changes
+                  </Button>
+                  <Button
+                    leftSection={<IconCheck size={18} stroke={1.75} aria-hidden="true" />}
+                    onClick={() => {
+                      closePreview();
+                      decision.approve(deciding);
+                    }}
+                  >
+                    Approve
+                  </Button>
+                </>
+              )}
               {previewPostable?.stage === "scheduled" && (
                 <IconButton label="Cancel schedule" onClick={() => openUnschedule(previewing)}>
                   <IconCalendarOff size={18} stroke={1.75} aria-hidden="true" />
@@ -651,5 +760,5 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
     </>
   );
 
-  return { openPreview, openPost, openSchedule, openUnschedule, openRemove, download, mayRemove, dialogs };
+  return { openPreview, openPost, openSend, openSchedule, openUnschedule, openRemove, download, mayRemove, dialogs };
 }

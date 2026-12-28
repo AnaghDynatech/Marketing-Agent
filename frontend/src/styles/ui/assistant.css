@@ -638,7 +638,10 @@
 a.ui-found-name {
   text-decoration: none;
 }
-.ui-found-name:hover {
+.ui-found-name:disabled {
+  cursor: default;
+}
+.ui-found-name:hover:not(:disabled) {
   color: var(--text-link);
   text-decoration: underline;
 }
@@ -695,6 +698,28 @@ a.ui-found-name {
   font-size: 13px;
   line-height: 20px;
   color: var(--text-secondary);
+}
+/* Pending requests: what waits for the person, and what they sent */
+.ui-found-group {
+  margin: 0;
+  padding: 8px 16px;
+  border-top: 1px solid var(--border-default);
+  background-color: var(--surface-subtle);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+.ui-found-group-count {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.ui-found-clamp {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 /* The videos a Video Agent run left out, folded under the ones it kept */
 .ui-found-left-out {
@@ -1119,6 +1144,7 @@ a.ui-found-name {
   font-size: 13px;
   line-height: 20px;
   color: var(--text-secondary);
+  white-space: pre-line;
   overflow-wrap: anywhere;
 }
 .ui-goahead-warnings {

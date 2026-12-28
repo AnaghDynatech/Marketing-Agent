@@ -549,12 +549,6 @@
     transition: none;
   }
 }
-.ui-review-blocked {
-  padding: 0 10px;
-  font-size: 13px;
-  color: var(--text-tertiary);
-  white-space: nowrap;
-}
 
 /* ---- Approvals: the version preview dialog ---- */
 .ui-review-preview {

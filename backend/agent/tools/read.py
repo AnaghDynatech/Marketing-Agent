@@ -187,7 +187,8 @@ def t_read_topic(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
     "search_posts",
     "Find LinkedIn posts made by the Content Agent, newest first: id, date, topic, review status and the start of the "
     "caption. `query` keeps posts whose topic or captions contain all its words; `status` filters by where the post "
-    "is. Use it for 'have we posted about X', 'what is waiting for approval', 'what did we post last week'.",
+    "is. Use it for 'have we posted about X', 'what did we post last week'. For what is waiting for approval use "
+    "list_pending_requests, unless they ask for everyone's posts at a status.",
     obj(
         {
             "query": {"type": "string"},

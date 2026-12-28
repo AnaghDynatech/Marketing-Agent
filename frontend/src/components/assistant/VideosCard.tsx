@@ -12,7 +12,7 @@ import { IconButton } from "../ui/IconButton";
 import { LeftOutLine } from "../ui/ListNotice";
 import { VideoRowCaption } from "./VideoRowCaption";
 
-// Where the video is now: Save, its progress, Preview, Post or Posted, as on the Video Agent page.
+// Where the video is now: Save, its progress, Preview, Post or Posted, as on the Video Agent page, and Schedule.
 export function VideoAction({ video, videos }: { video: AssistantFoundVideo; videos: ChatVideos }) {
   const now = videos.byId.get(video.id);
   if (now) {
@@ -23,6 +23,8 @@ export function VideoAction({ video, videos }: { video: AssistantFoundVideo; vid
         onSave={() => videos.onSave(now)}
         onPreview={() => videos.onPreview(now)}
         onPost={() => videos.onPost(now)}
+        onSchedule={() => videos.onSchedule(now)}
+        onRemove={videos.onRemove && (() => videos.onRemove?.(now))}
       />
     );
   }
@@ -95,14 +97,14 @@ function VideoRow({
         )}
         <VideoAction video={v} videos={videos} />
       </div>
-      {open && now && <VideoRowCaption id={captionId} video={now} onWrite={onWriteCaption} busy={busy} />}
+      {open && now && <VideoRowCaption id={captionId} video={now} videos={videos} onWrite={onWriteCaption} busy={busy} />}
     </li>
   );
 }
 
 // The videos a Video Agent run kept, or the ones the Assistant is saving, in the chat: each opens on YouTube and can be
-// saved, previewed (with its LinkedIn caption to write and send for approval) and, once approved, posted here; the
-// caption icon shows its caption under the row. Under them, the videos the run left out and why.
+// saved, previewed (with its LinkedIn caption to write and send for approval) and, once approved, posted or scheduled here; the
+// caption icon shows its caption under the row, with Send for approval. Under them, the videos the run left out and why.
 export function VideosCard({
   card,
   videos,

@@ -11,7 +11,7 @@ an Admin).
 3. A reviewer who asks for changes says what to change; the video goes back to draft with that comment, and sending it
    again starts at Marketing.
 
-Nobody reviews a video they saved or sent for approval. While a review is open, and once the caption is approved, it
+A reviewer may review a video they saved or sent themselves (the user's choice, 28 Dec 2026). While a review is open, and once the caption is approved, it
 is locked: AI can't write it again.
 
 Where a saved video is (review_stage): draft | marketing_review | director_review | ready_to_post | scheduled |
@@ -41,7 +41,6 @@ IN_REVIEW = "in_review"  # the Saved videos page's filter for both review stages
 CAPTION_MAX_CHARS = 3000  # LinkedIn's limit for a post's text
 NOTE_MAX_CHARS = 500  # a reviewer's comment
 
-OWN = "a video you saved or sent for approval"  # review_refusal's sentence
 
 REVIEWER_LINK = "/video-approvals"
 STAGE_NAMES = {STAGE_MARKETING: "Marketing", STAGE_DIRECTOR: "The Director"}  # who asked for changes
