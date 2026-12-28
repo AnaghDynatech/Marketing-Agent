@@ -28,6 +28,23 @@ def _mine(model, stages: list[str], user_id: int):
     return model.status == PENDING, or_(model.stage.in_(stages), model.requested_by_id == user_id)
 
 
+def approved_versions(session, post_ids: set[int]) -> dict[tuple[int, int], list[int]]:
+    """The approved version numbers of these posts, by (post id, platform id), in one query."""
+    approved: dict[tuple[int, int], list[int]] = {}
+    if post_ids:
+        for post_id, platform_id, number in session.query(
+            PostVersion.post_id, PostVersion.platform_id, PostVersion.version_number
+        ).filter(PostVersion.is_approved.is_(True), PostVersion.post_id.in_(post_ids)):
+            approved.setdefault((post_id, platform_id), []).append(number)
+    return approved
+
+
+def approve_blocked(approved: dict[tuple[int, int], list[int]], r: ApprovalRequest) -> str | None:
+    """Why Approve would be refused (another version of the post is already approved); sending it back still works."""
+    refusal = another_version_approved(approved.get((r.post_id, r.platform_id), []), r.version_number)
+    return f"{refusal} Send this version back instead." if refusal else None
+
+
 def pending_for(session, user_id: int, role: str) -> list[dict[str, Any]]:
     """The open requests this person reviews or sent, newest first. for_me: it waits for their review (their own ones
     too, when they review that stage); otherwise they sent it and someone else reviews it now.
@@ -54,16 +71,7 @@ def pending_for(session, user_id: int, role: str) -> list[dict[str, Any]]:
         .all()
     )
 
-    approved: dict[tuple[int, int], list[int]] = {}  # the approved versions of these posts, per platform
-    if posts:
-        for post_id, platform_id, number in session.query(
-            PostVersion.post_id, PostVersion.platform_id, PostVersion.version_number
-        ).filter(PostVersion.is_approved.is_(True), PostVersion.post_id.in_({r.post_id for r, *_rest in posts})):
-            approved.setdefault((post_id, platform_id), []).append(number)
-
-    def blocked(r: ApprovalRequest) -> str | None:
-        refusal = another_version_approved(approved.get((r.post_id, r.platform_id), []), r.version_number)
-        return f"{refusal} Send this version back instead." if refusal else None
+    approved = approved_versions(session, {r.post_id for r, *_rest in posts})
 
     def item(request, sender: str | None, **rest: Any) -> dict[str, Any]:
         return {
@@ -77,7 +85,8 @@ def pending_for(session, user_id: int, role: str) -> list[dict[str, Any]]:
 
     out = [
         item(r, sender, kind=POST, post_id=r.post_id, video_id=None, version_number=r.version_number,
-             platform=platform, title=topic or "(topic removed)", caption=caption or "", approve_blocked=blocked(r))
+             platform=platform, title=topic or "(topic removed)", caption=caption or "",
+             approve_blocked=approve_blocked(approved, r))
         for r, topic, platform, caption, sender in posts
     ] + [
         item(r, sender, kind=VIDEO, post_id=None, video_id=video.id, version_number=None, platform=None,

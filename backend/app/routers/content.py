@@ -46,6 +46,7 @@ from app.db.models import Source as SourceRow
 from app.db.models import Topic as TopicRow
 from app.content_rules import default_versions_per_post, find_angle, load_rules
 from app.db.session import get_session
+from app.pending_reviews import approve_blocked, approved_versions
 from app.routers.topics import topic_sources
 from app.storage import resolve_asset_path, resolve_generated_image_path, save_generated_image
 from app.workflow import (
@@ -1327,58 +1328,49 @@ def list_approval_requests(
     allowed = stages_for_role(current_user.role)
     if stage is not None and stage not in allowed:
         raise HTTPException(status_code=403, detail="You can't see reviews for that stage.")
+    requester, reviewer = aliased(User), aliased(User)
     with get_session() as session:
-        requests = (
-            session.query(ApprovalRequest)
+        # Read together, not request by request: the database is remote (about a quarter of a second a query).
+        rows = (
+            session.query(
+                ApprovalRequest, TopicRow.topic_name, Platform.name, PostVersion.caption, PostVersion.image_link,
+                requester.name, requester.email, reviewer.name,
+            )
+            .outerjoin(Post, Post.id == ApprovalRequest.post_id)
+            .outerjoin(TopicRow, TopicRow.id == Post.topic_id)
+            .outerjoin(Platform, Platform.id == ApprovalRequest.platform_id)
+            .outerjoin(PostVersion, (PostVersion.post_id == ApprovalRequest.post_id)
+                       & (PostVersion.platform_id == ApprovalRequest.platform_id)
+                       & (PostVersion.version_number == ApprovalRequest.version_number))
+            .outerjoin(requester, requester.id == ApprovalRequest.requested_by_id)
+            .outerjoin(reviewer, reviewer.id == ApprovalRequest.reviewed_by_id)
             .filter(ApprovalRequest.status == status, ApprovalRequest.stage.in_([stage] if stage else allowed))
-            .order_by(ApprovalRequest.requested_at.desc())
+            .order_by(ApprovalRequest.requested_at.desc(), ApprovalRequest.id.desc())
             .all()
         )
-        out = []
-        for req in requests:
-            post = session.get(Post, req.post_id)
-            topic = session.get(TopicRow, post.topic_id) if post and post.topic_id else None
-            platform = session.get(Platform, req.platform_id)
-            requester = session.get(User, req.requested_by_id)
-            reviewer = session.get(User, req.reviewed_by_id) if req.reviewed_by_id else None
-            version = (
-                session.query(PostVersion)
-                .filter_by(post_id=req.post_id, platform_id=req.platform_id, version_number=req.version_number)
-                .one_or_none()
-            )
-            approved = [
-                n
-                for (n,) in session.query(PostVersion.version_number).filter_by(
-                    post_id=req.post_id, platform_id=req.platform_id, is_approved=True
-                )
-            ]
-            out.append(
-                {
-                    "id": req.id,
-                    "post_id": req.post_id,
-                    "stage": req.stage,
-                    "topic_name": topic.topic_name if topic else None,
-                    "caption": version.caption if version else None,
-                    "image_url": f"/content/images/{version.image_link}" if version and version.image_link else None,
-                    "platform": platform.name if platform else None,
-                    "version_number": req.version_number,
-                    "status": req.status,
-                    "requested_by": requester.name if requester else "Unknown",
-                    "requested_by_email": requester.email if requester else None,
-                    "requested_at": req.requested_at.isoformat() if req.requested_at else None,
-                    "reviewed_by": reviewer.name if reviewer else None,
-                    "reviewed_at": req.reviewed_at.isoformat() if req.reviewed_at else None,
-                    "review_note": req.review_note,
-                    # Why Approve would be refused (another version of the post is already approved); sending it
-                    # back still works.
-                    "approve_blocked": (
-                        f"{refusal} Send this version back instead."
-                        if req.status == "pending" and (refusal := another_version_approved(approved, req.version_number))
-                        else None
-                    ),
-                }
-            )
-        return out
+        # Only a pending request can be blocked by another approved version.
+        approved = approved_versions(session, {req.post_id for req, *_rest in rows if req.status == "pending"})
+        return [
+            {
+                "id": req.id,
+                "post_id": req.post_id,
+                "stage": req.stage,
+                "topic_name": topic_name,
+                "caption": caption,
+                "image_url": f"/content/images/{image_link}" if image_link else None,
+                "platform": platform_name,
+                "version_number": req.version_number,
+                "status": req.status,
+                "requested_by": requested_by or "Unknown",
+                "requested_by_email": requested_by_email,
+                "requested_at": req.requested_at.isoformat() if req.requested_at else None,
+                "reviewed_by": reviewed_by,
+                "reviewed_at": req.reviewed_at.isoformat() if req.reviewed_at else None,
+                "review_note": req.review_note,
+                "approve_blocked": approve_blocked(approved, req) if req.status == "pending" else None,
+            }
+            for req, topic_name, platform_name, caption, image_link, requested_by, requested_by_email, reviewed_by in rows
+        ]
 
 
 class RejectApprovalRequest(BaseModel):

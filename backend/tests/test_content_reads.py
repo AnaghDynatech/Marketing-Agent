@@ -1,5 +1,5 @@
-"""The Content and Approved lists and a single post are read together, not post by post: the database is remote (about a
-quarter of a second a query), so the number of queries must stay the same however many posts there are. And a post's
+"""The Content, Approved and Approvals lists and a single post are read together, not one by one: the
+database is remote (about a quarter of a second a query), so the number of queries must stay the same however many posts there are. And a post's
 image is kept by the browser.
 
 No real database: an in-memory SQLite database stands in for Postgres.
@@ -15,7 +15,19 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.db.models import Base, Industry, Platform, Post, PostPlatform, PostVersion, SelectedContent, Topic, User
+from app.auth import CurrentUser
+from app.db.models import (
+    ApprovalRequest,
+    Base,
+    Industry,
+    Platform,
+    Post,
+    PostPlatform,
+    PostVersion,
+    SelectedContent,
+    Topic,
+    User,
+)
 from app.routers import content
 
 
@@ -94,6 +106,35 @@ def test_one_post_is_read_in_four_queries(db):
     count, post = counted(db, lambda: content.get_post(1))
     assert count <= 4
     assert [v["version_number"] for v in post["platforms"][0]["versions"]] == [1, 2]
+
+
+def test_more_requests_do_not_mean_more_queries(db):
+    ada = CurrentUser(2, "ada@example.com", "Ada", "admin")
+    pending = lambda: content.list_approval_requests(status="pending", stage=None, current_user=ada)  # noqa: E731
+    with db() as s:
+        s.add(User(id=2, email="ada@example.com", name="Ada", role="admin"))
+    assert counted(db, pending) == (1, [])
+    add_posts(db, 1, 9)  # version 2 of each is approved already
+    with db() as s:
+        s.add(ApprovalRequest(post_id=1, platform_id=1, version_number=1, requested_by_id=1))
+    one, _ = counted(db, pending)
+    with db() as s:
+        s.add_all([ApprovalRequest(post_id=n, platform_id=1, version_number=n % 2 + 1, requested_by_id=1)
+                   for n in range(2, 10)])
+        s.add(ApprovalRequest(post_id=1, platform_id=1, version_number=2, requested_by_id=1, status="approved",
+                              reviewed_by_id=2))
+    nine, rows = counted(db, pending)
+    assert one == nine == 2
+    assert {(r["topic_name"], r["caption"], r["requested_by"], r["platform"]) for r in rows} == {
+        ("Topic 1", "Caption 1.1", "Joy", "LinkedIn"),
+        *((f"Topic {n}", f"Caption {n}.{n % 2 + 1}", "Joy", "LinkedIn") for n in range(2, 10)),
+    }
+    # The approved version itself isn't blocked; the other version of each post is, in words.
+    assert all((r["approve_blocked"] is None) == (r["version_number"] == 2) for r in rows)
+    blocked = [r["approve_blocked"] for r in rows if r["version_number"] == 1]
+    assert all(b.endswith("Send this version back instead.") for b in blocked)
+    done = content.list_approval_requests(status="approved", stage=None, current_user=ada)
+    assert [(r["reviewed_by"], r["approve_blocked"]) for r in done] == [("Ada", None)]
 
 
 def test_the_browser_keeps_a_posts_image(monkeypatch, tmp_path):
