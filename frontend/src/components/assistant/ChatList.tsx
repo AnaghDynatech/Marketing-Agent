@@ -19,9 +19,9 @@ export function ChatList({
   onDelete,
 }: {
   chats: AssistantChat[] | null;
-  activeId: number | null;
+  activeId: string | null;
   /** The chat whose reply is being written on this page. */
-  liveId: number | null;
+  liveId: string | null;
   error: string | null;
   onRetry: () => void;
   onNew: () => void;

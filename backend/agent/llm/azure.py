@@ -110,6 +110,14 @@ def to_responses_tools(tools: list[ToolSpec] | None) -> list[dict[str, Any]] | N
     ]
 
 
+def to_responses_tool_choice(tools: list[ToolSpec] | None, must_use: tuple[str, ...]) -> dict[str, Any] | None:
+    """Makes the model start with one of `must_use`. All the tools are still sent, so the cached prompt still matches."""
+    names = [t.name for t in tools or [] if t.name in must_use]
+    if not names:
+        return None
+    return {"type": "allowed_tools", "mode": "required", "tools": [{"type": "function", "name": n} for n in names]}
+
+
 def response_to_llm(resp: Any, provider: str, model: str) -> LLMResponse:
     """A Responses API `Response` as the neutral LLMResponse (its output items kept as raw, for replay)."""
     text_parts: list[str] = []
@@ -247,10 +255,14 @@ class AzureProvider(LLMProvider):
         messages: list[ChatMessage],
         tools: list[ToolSpec] | None = None,
         max_tokens: int | None = None,
+        must_use: tuple[str, ...] = (),
     ) -> Iterator[StreamEvent]:
         from openai import APIError
 
         kwargs = self._kwargs(max_tokens or self.max_output_tokens, system, tools)
+        choice = to_responses_tool_choice(tools, must_use)
+        if choice:
+            kwargs["tool_choice"] = choice
         stream, model = self._create(messages, kwargs, stream=True)
         final = None
         wrote_in: tuple[Any] | None = None  # which message the last words were for

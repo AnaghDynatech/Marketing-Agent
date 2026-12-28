@@ -10,6 +10,7 @@ the main path first... PostgreSQL tables... foundation").
 from __future__ import annotations
 
 import datetime as dt
+import uuid
 
 from sqlalchemy import (
     JSON,
@@ -535,14 +536,21 @@ class AuditLog(Base):
 # Created by scripts/create_agent_tables.py. A chat is private to the person who started it.
 
 
+def new_chat_id() -> str:
+    """A random UUID: a chat's id in its address, which can't be guessed or counted up."""
+    return str(uuid.uuid4())
+
+
 class AgentConversation(Base):
-    """One chat on the Assistant page. `current_leaf_id` is the newest message of the chat (messages form a tree
+    """One chat on the Assistant page. `public_id` is its id outside the server (the page's address and the API);
+    `id` links its messages, runs and files and never leaves the server. `current_leaf_id` is the newest message of the chat (messages form a tree
     through parent_id, so a reply can later be regenerated as a branch); `summary` replaces the messages up to
     `summary_upto_id` when the chat grows too long for the model (agent/context.py)."""
 
     __tablename__ = "agent_conversations"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(36), unique=True, default=new_chat_id)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     title: Mapped[str] = mapped_column(String(200), default="New chat")
     current_leaf_id: Mapped[int | None] = mapped_column(Integer, nullable=True)

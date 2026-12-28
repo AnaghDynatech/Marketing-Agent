@@ -217,6 +217,21 @@ def test_streaming_text_and_tool_calls(monkeypatch):
     assert call["include"] == ["reasoning.encrypted_content"] and call["reasoning"] == {"effort": "medium"}
     assert SPLIT_MARK not in call["instructions"]
     assert call["tools"][0]["name"] == "list_topics"
+    assert "tool_choice" not in call  # the model decides
+
+
+def test_a_reply_that_must_look_something_up_first(monkeypatch):
+    final = response(call_item("list_topics", "{}"))
+    p, fake = provider(monkeypatch, [stream_of(NS(type="response.completed", response=final)) for _ in range(2)])
+    ask = {"system": "rules", "messages": [ChatMessage("user", [{"type": "text", "text": "x"}])], "must_use": ("list_topics", "read_topic")}
+    tools = [ToolSpec(n, "d", {"type": "object", "properties": {}}) for n in ("list_topics", "save_note")]
+    list(p.stream(**ask, tools=tools))
+    list(p.stream(**ask))  # nothing to use
+    assert fake.calls[0]["tool_choice"] == {
+        "type": "allowed_tools", "mode": "required", "tools": [{"type": "function", "name": "list_topics"}],
+    }
+    assert [t["name"] for t in fake.calls[0]["tools"]] == ["list_topics", "save_note"]  # all of them, as always
+    assert "tool_choice" not in fake.calls[1]
 
 
 def test_prompt_cache_key_ignores_the_changing_part_of_the_system_prompt(monkeypatch):

@@ -68,6 +68,7 @@ class PathMessage:
 @dataclass
 class ChatState:
     conversation_id: int
+    public_id: str  # the chat's id as the page knows it
     summary: str | None
     summary_upto_id: int | None
     path: list[PathMessage]
@@ -109,6 +110,7 @@ def load_state(session, conversation: AgentConversation, leaf_id: int | None = N
     leaf = leaf_id if leaf_id is not None else conversation.current_leaf_id
     return ChatState(
         conversation_id=conversation.id,
+        public_id=conversation.public_id,
         summary=conversation.summary,
         summary_upto_id=conversation.summary_upto_id,
         path=load_path(session, conversation.id, leaf),

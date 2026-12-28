@@ -19,7 +19,7 @@ interface Upload {
   key: string;
   /** The order it was added in: its chip keeps that place in the message box, also once it is uploaded. */
   seq: number;
-  chatId: number;
+  chatId: string;
   file: File;
   folder: string | null;
   status: "waiting" | "uploading" | "error";
@@ -43,18 +43,18 @@ export function useChatFiles({
   ensureChat,
 }: {
   token: string | null;
-  chatId: number | null;
+  chatId: string | null;
   /** The open chat's id, making the chat first when none is open (a new chat). */
-  ensureChat: () => Promise<number>;
+  ensureChat: () => Promise<string>;
 }) {
   // The server's list for one chat, and what this tab did since.
-  const [loaded, setLoaded] = useState<{ chat: number; files: api.AssistantFile[] } | null>(null);
+  const [loaded, setLoaded] = useState<{ chat: string; files: api.AssistantFile[] } | null>(null);
   const [uploaded, setUploaded] = useState<{ file: api.AssistantFile; seq: number }[]>([]);
   const [removed, setRemoved] = useState<ReadonlySet<number>>(new Set());
   const [sent, setSent] = useState<ReadonlyMap<number, number>>(new Map());
-  const [error, setError] = useState<{ chat: number; text: string } | null>(null);
+  const [error, setError] = useState<{ chat: string; text: string } | null>(null);
   const [uploads, setUploads] = useState<Upload[]>([]);
-  const [note, setNote] = useState<{ chat: number | null; text: string } | null>(null);
+  const [note, setNote] = useState<{ chat: string | null; text: string } | null>(null);
 
   const chatRef = useRef(chatId);
   const loadSeq = useRef(0);
@@ -152,7 +152,7 @@ export function useChatFiles({
     const { ok, note: why } = sortPicked(picked, Math.max(0, room));
     setNote(why ? { chat: chatRef.current, text: why } : null);
     if (!ok.length) return;
-    let chat: number;
+    let chat: string;
     try {
       chat = await ensureChat();
     } catch (e) {

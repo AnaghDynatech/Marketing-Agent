@@ -56,8 +56,9 @@ class FakeProvider(LLMProvider):
         messages: list[ChatMessage],
         tools: list[ToolSpec] | None = None,
         max_tokens: int | None = None,
+        must_use: tuple[str, ...] = (),
     ) -> Iterator[StreamEvent]:
-        self.calls.append({"system": system, "messages": messages, "tools": tools})
+        self.calls.append({"system": system, "messages": messages, "tools": tools, "must_use": must_use})
         resp = self._next(self.script, system, messages, tools)
         text = resp.text
         for i in range(0, len(text), 12):

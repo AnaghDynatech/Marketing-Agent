@@ -355,6 +355,7 @@ def test_upload_list_download_and_remove_by_the_owner_only(client, agent_db, fil
         "name": "Q4 notes.txt", "folder": "Launch/Q4", "kind": "document", "ext": "txt", "type_name": "Text file",
         "parts": 1, "status": "ready", "message_id": None,
     }
+    assert f["conversation_id"] == chat  # the chat's public id, as the page knows it
     assert f["chars"] == len(RELEASE) and "stored_path" not in f and "text" not in f
     stored = on_disk(files_dir)
     assert len(stored) == 1 and stored[0].endswith(".txt") and "Q4" not in stored[0]  # a name the server made

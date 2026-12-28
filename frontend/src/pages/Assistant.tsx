@@ -71,7 +71,7 @@ export default function Assistant() {
   const { token, user } = useAuth();
   const navigate = useNavigate();
   const params = useParams();
-  const chatId = params.chatId ? Number(params.chatId) : null;
+  const chatId = params.chatId ?? null;
   const phone = useMediaQuery(PHONE_QUERY);
   const { ref: bodyRef, width: measured } = useElementSize<HTMLDivElement>();
 
@@ -93,14 +93,14 @@ export default function Assistant() {
   const [panelOpen, setPanelOpen] = useLocalStorage({ key: "assistant-panel-open", defaultValue: true });
   const [panelWidth, setPanelWidth] = useLocalStorage({ key: "assistant-panel-width", defaultValue: PANEL_DEFAULT });
   // What the person picked in the panel; it holds until the Assistant works on something else (the key changes).
-  const [tabPick, setTabPick] = useState<{ chat: number | null; key: string; tab: PanelTab } | null>(null);
-  const [pick, setPick] = useState<{ chat: number | null; key: string; post?: number; topic?: number } | null>(null);
+  const [tabPick, setTabPick] = useState<{ chat: string | null; key: string; tab: PanelTab } | null>(null);
+  const [pick, setPick] = useState<{ chat: string | null; key: string; post?: number; topic?: number } | null>(null);
   const [postTopic, setPostTopic] = useState<{ postId: number; topicId: number | null } | null>(null);
   const [noteEditing, setNoteEditing] = useState(false);
   // Notes the Assistant saved or changed while this chat is open, marked New in the notebook.
-  const [newNotes, setNewNotes] = useState<{ chat: number | null; ids: Set<number> }>({ chat: null, ids: new Set() });
+  const [newNotes, setNewNotes] = useState<{ chat: string | null; ids: Set<number> }>({ chat: null, ids: new Set() });
   // The paragraph the person pointed at in the Post tab ("Ask about this"): their next message in that chat is about it.
-  const [quote, setQuote] = useState<{ chat: number | null; quote: ParagraphQuote } | null>(null);
+  const [quote, setQuote] = useState<{ chat: string | null; quote: ParagraphQuote } | null>(null);
   // The post and version the Post tab shows, for the message box's "/" commands.
   const [shownVersion, setShownVersion] = useState<{ postId: number; version: number; hasImage: boolean } | null>(null);
 
@@ -108,7 +108,7 @@ export default function Assistant() {
   const started = useRef<{ chat: api.AssistantChatDetail; runId: number } | null>(null);
   // A chat made for the first file added in a new chat: opened without loading it.
   const drafted = useRef<api.AssistantChat | null>(null);
-  const creating = useRef<Promise<number> | null>(null);
+  const creating = useRef<Promise<string> | null>(null);
   const [creatingChat, setCreatingChat] = useState(false);
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
@@ -271,7 +271,7 @@ export default function Assistant() {
   // ---- files ---------------------------------------------------------------
 
   // Files belong to a chat: the first file added in a new chat makes the chat (and opens it).
-  const ensureChat = useCallback(async (): Promise<number> => {
+  const ensureChat = useCallback(async (): Promise<string> => {
     if (chatIdRef.current !== null) return chatIdRef.current;
     if (!token) throw new Error("Sign in again to add files.");
     if (!creating.current) {
@@ -299,7 +299,7 @@ export default function Assistant() {
   // ---- sending -------------------------------------------------------------
 
   const startTurn = async (
-    send: (id: number) => Promise<api.AssistantTurnStart>,
+    send: (id: string) => Promise<api.AssistantTurnStart>,
     onStarted?: (turn: api.AssistantTurnStart) => void,
   ): Promise<boolean> => {
     if (!token) return false;

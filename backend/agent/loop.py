@@ -37,6 +37,7 @@ from agent.tools import (
     tool_specs,
     validate_tool_input,
 )
+from agent.tools.direct import CHECKS_NOW, asks_for_action_now
 from app.db.models import AgentConversation, AgentMessage, AgentRun, AgentTraceEvent
 
 log = logging.getLogger(__name__)
@@ -273,6 +274,18 @@ def message_dict(m: AgentMessage | PathMessage, created_at: datetime | None = No
     }
 
 
+def _latest_words(m: PathMessage | None) -> str:
+    """What the person wrote to start this run: their message, or what they typed instead of answering a card."""
+    if m is None:
+        return ""
+    if m.role == "user":
+        return "".join(b.get("text", "") for b in m.content if b.get("type") == "text")
+    confirm = (m.meta or {}).get("confirm") or {}
+    if confirm:
+        return (confirm.get("note") or "") if confirm.get("decision") == "declined" else ""
+    return (m.meta or {}).get("answer_note") or ""
+
+
 def run_agent(handle: RunHandle, conversation_id: int, trigger_message_id: int | None, person: Person) -> None:
     provider = get_provider()
     cfg = load_config()
@@ -295,7 +308,7 @@ def run_agent(handle: RunHandle, conversation_id: int, trigger_message_id: int |
         s.query(AgentRun).filter(AgentRun.id == handle.id).update(
             {AgentRun.model: provider.model or ""}, synchronize_session=False
         )
-    handle.emit("run_started", run_id=handle.id, conversation_id=conversation_id, trigger_message_id=trigger_message_id)
+    handle.emit("run_started", run_id=handle.id, conversation_id=state.public_id, trigger_message_id=trigger_message_id)
 
     ctx = ToolContext(
         conversation_id=conversation_id, user_id=person.id, user_name=person.name, user_role=person.role,
@@ -310,6 +323,8 @@ def run_agent(handle: RunHandle, conversation_id: int, trigger_message_id: int |
         allowed = _approved_action(state.path[-1] if state.path else None)
         if allowed is not None:
             _run_approved_action(ctx, handle, tracer, state, state.path[-1], allowed, totals)
+        # "Publish post 80" is checked every time: the model may not say no from what it read earlier in the chat.
+        look_first = asks_for_action_now(_latest_words(state.path[-1] if state.path else None))
         for step in range(cfg.max_steps):
             if handle.cancelled:
                 status = "stopped"
@@ -331,7 +346,10 @@ def run_agent(handle: RunHandle, conversation_id: int, trigger_message_id: int |
             response = None
             partial: list[str] = []
             interrupted = False
-            events = provider.stream(system=built.system, messages=built.messages, tools=tools)
+            events = provider.stream(
+                system=built.system, messages=built.messages, tools=tools,
+                must_use=CHECKS_NOW if look_first and step == 0 else (),
+            )
             try:
                 for ev in events:
                     if handle.cancelled:
@@ -541,7 +559,7 @@ def _maybe_title(provider, state: ChatState, tracer: Tracer, handle: RunHandle) 
     except Exception:  # noqa: BLE001 - a title is not worth failing the run for
         log.exception("Could not save the title of chat %s", state.conversation_id)
         return
-    handle.emit("title", conversation_id=state.conversation_id, title=title)
+    handle.emit("title", conversation_id=state.public_id, title=title)
 
 
 def fail_interrupted_runs() -> int:

@@ -1866,7 +1866,8 @@ export function deleteSource(token: string, sourceId: number): Promise<{ id: num
 
 /** One chat on the Assistant page (private to the person who started it). */
 export interface AssistantChat {
-  id: number;
+  /** A random UUID: also the chat's page address. */
+  id: string;
   title: string;
   created_at: string | null;
   updated_at: string | null;
@@ -2119,7 +2120,7 @@ export interface AssistantFileRef {
 
 /** A file someone added to their chat, as reference material for the Assistant (backend/agent/files.py file_dict). */
 export interface AssistantFile extends AssistantFileRef {
-  conversation_id: number;
+  conversation_id: string;
   /** The message it was sent with; null while it waits in the message box. */
   message_id: number | null;
   status: "ready";
@@ -2167,7 +2168,6 @@ export interface AssistantNote {
   by_user_id: number | null;
   by_user_name: string | null;
   updated_by_name: string | null;
-  conversation_id: number | null;
   created_at: string | null;
   updated_at: string | null;
 }
@@ -2191,11 +2191,11 @@ export function createAssistantChat(token: string, title?: string): Promise<Assi
   return request<AssistantChat>("/assistant/conversations", { method: "POST", body: JSON.stringify({ title }) }, token);
 }
 
-export function getAssistantChat(token: string, chatId: number): Promise<AssistantChatDetail> {
+export function getAssistantChat(token: string, chatId: string): Promise<AssistantChatDetail> {
   return request<AssistantChatDetail>(`/assistant/conversations/${chatId}`, {}, token);
 }
 
-export function renameAssistantChat(token: string, chatId: number, title: string): Promise<AssistantChat> {
+export function renameAssistantChat(token: string, chatId: string, title: string): Promise<AssistantChat> {
   return request<AssistantChat>(
     `/assistant/conversations/${chatId}`,
     { method: "PATCH", body: JSON.stringify({ title }) },
@@ -2203,7 +2203,7 @@ export function renameAssistantChat(token: string, chatId: number, title: string
   );
 }
 
-export function deleteAssistantChat(token: string, chatId: number): Promise<void> {
+export function deleteAssistantChat(token: string, chatId: string): Promise<void> {
   return request<void>(`/assistant/conversations/${chatId}`, { method: "DELETE" }, token);
 }
 
@@ -2211,7 +2211,7 @@ export function deleteAssistantChat(token: string, chatId: number): Promise<void
  * be files alone. */
 export function sendAssistantMessage(
   token: string,
-  chatId: number,
+  chatId: string,
   text: string,
   fileIds: number[] = [],
 ): Promise<AssistantTurnStart> {
@@ -2226,7 +2226,7 @@ export function sendAssistantMessage(
  * image (a few seconds); a file it can't use is refused with the reason (400). `folder`: the folder it came from. */
 export function uploadAssistantFile(
   token: string,
-  chatId: number,
+  chatId: string,
   file: File,
   folder: string | null,
   signal?: AbortSignal,
@@ -2242,7 +2242,7 @@ export function uploadAssistantFile(
 }
 
 /** The chat's files, the oldest first: sent ones and ones waiting for the next message. */
-export function listAssistantFiles(token: string, chatId: number): Promise<AssistantFile[]> {
+export function listAssistantFiles(token: string, chatId: string): Promise<AssistantFile[]> {
   return request<AssistantFile[]>(`/assistant/conversations/${chatId}/files`, {}, token);
 }
 
@@ -2277,7 +2277,7 @@ export async function downloadAssistantFile(token: string, fileId: number): Prom
 
 export function answerAssistantQuestions(
   token: string,
-  chatId: number,
+  chatId: string,
   answers: Record<string, string>,
   note?: string,
 ): Promise<AssistantTurnStart> {
@@ -2291,7 +2291,7 @@ export function answerAssistantQuestions(
 /** Go ahead (approved) or Not now on the action waiting in the chat; Go ahead runs it in the reply this starts. */
 export function confirmAssistantAction(
   token: string,
-  chatId: number,
+  chatId: string,
   approved: boolean,
   note?: string,
 ): Promise<AssistantTurnStart> {
@@ -2302,7 +2302,7 @@ export function confirmAssistantAction(
   );
 }
 
-export function stopAssistantReply(token: string, chatId: number): Promise<{ stopping: boolean }> {
+export function stopAssistantReply(token: string, chatId: string): Promise<{ stopping: boolean }> {
   return request<{ stopping: boolean }>(`/assistant/conversations/${chatId}/stop`, { method: "POST" }, token);
 }
 

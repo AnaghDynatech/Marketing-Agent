@@ -13,6 +13,7 @@ from agent import turns
 from agent.acting import acting
 from agent.llm.fake import text_response, tool_response
 from agent.tools import registry
+from agent.tools.direct import CHECKS_NOW, asks_for_action_now
 from agent.tools.posts import caption_change
 from agent.tools.registry import ConfirmPreview, ToolContext, execute_tool
 from app import activity, linkedin, linkedin_posting
@@ -841,6 +842,49 @@ def test_a_post_is_posted_only_after_go_ahead_with_what_was_approved(agent_db, a
     assert approved.posted == [(approved.id, JOY.id, {"confirm_not_posted": False})]
     done = of_type(events, "card")[0]["card"]
     assert (done["action"], done["version_number"], done["post_url"]) == ("posted", 2, approved.outcome.post_url)
+
+
+def test_a_request_to_publish_is_checked_every_time_not_answered_from_memory(agent_db, approved):
+    """Post 80, 28 Dec: the Assistant had read "waits for the Director", the Director approved it on the Approvals page
+    a moment later, and three requests to publish were refused from memory."""
+    chat = new_chat(agent_db, JOY)
+    model = use_model(
+        text_response("It waits for the Director."),
+        tool_response(("publish_post", {"post_id": approved.id})),
+        text_response("Fine."),
+    )
+    turn(chat, JOY, text="Where does the post stand?")
+    events = turn(chat, JOY, text=f"Publish post {approved.id} on LinkedIn now.")
+    assert of_type(events, "confirm")[0]["confirm"]["title"] == "Post this on LinkedIn now?"
+    turn(chat, JOY, text=f"Schedule post {approved.id} for tomorrow at 10 instead")  # typed while the card waits
+    assert [bool(c["must_use"]) for c in model.calls if not c.get("side")] == [False, True, True]
+
+
+def test_only_the_first_step_has_to_look(agent_db, approved):
+    model = use_model(tool_response(("read_post", {"post_id": approved.id})), text_response("It is approved."))
+    turn(new_chat(agent_db, JOY), JOY, text="Publish it")
+    assert [c["must_use"] for c in model.calls if not c.get("side")] == [CHECKS_NOW, ()]
+    assert set(CHECKS_NOW) <= {t.name for t in registry.tool_specs()}
+
+
+@pytest.mark.parametrize("text", [
+    "Publish post 80 on LinkedIn now.", "Publish a post on LinkedIn now.", "Schedule post 80 for 2026-12-30 10:00 (India time).",
+    "Schedule a post on LinkedIn.", "Remove post 80 from LinkedIn.", "Remove a post from LinkedIn.",
+    "Submit post 80 version 2 for review.", "Send for approval the video 12", "Post on LinkedIn now the video 12",
+    "Schedule the video 12 for tomorrow 10:00", "Delete a video from LinkedIn.",
+    "ok, publish it", "Yes please post it now", "can you schedule this for Monday?", "post the second one", "republish post 4", "take post 80 off LinkedIn", "Now publish the approved post",
+])
+def test_words_that_ask_for_something_now(text):
+    assert asks_for_action_now(text)
+
+
+@pytest.mark.parametrize("text", [
+    "", "Post ideas for next week", "Post 80 looks good, thanks", "Posts about Copilot?", "What did we publish last week?",
+    "How do I schedule a post?", "Make a LinkedIn post from topic 12.", "Remove the third paragraph", "Delete that sentence",
+    "Send me the best topics", "Show the approved posts that are ready to post.", "Video ideas", "Try again", "Check post 80 version 2",
+])
+def test_words_that_do_not(text):
+    assert not asks_for_action_now(text)
 
 
 def test_not_now_posts_nothing(agent_db, approved):

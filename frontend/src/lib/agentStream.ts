@@ -48,7 +48,7 @@ export const ACTION_TOOLS: ReadonlySet<string> = new Set([
 type Base<T extends string> = { type: T };
 
 export type AgentEvent =
-  | (Base<"run_started"> & { run_id: number; conversation_id: number; trigger_message_id: number | null })
+  | (Base<"run_started"> & { run_id: number; conversation_id: string; trigger_message_id: number | null })
   | (Base<"message_started"> & { key: string; parent_id: number | null })
   | (Base<"text_delta"> & { key: string; text: string })
   | (Base<"tool_started"> & { key: string; tool_use_id: string; name: string; label?: string })
@@ -91,7 +91,7 @@ export type AgentEvent =
   | Base<"selection_updated">
   | (Base<"notice"> & { message: string })
   | (Base<"error"> & { message: string })
-  | (Base<"title"> & { conversation_id: number; title: string })
+  | (Base<"title"> & { conversation_id: string; title: string })
   | (Base<"run_completed"> & { run_id: number; status: RunStatus; usage?: Record<string, number> })
   | Base<"ping">;
 

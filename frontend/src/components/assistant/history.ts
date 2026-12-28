@@ -19,7 +19,7 @@ export function joinPrompts(...lists: string[][]): string[] {
 }
 
 /** The person's messages, oldest first: their recent ones in any chat, then this chat's. */
-export function usePromptHistory(token: string | null, chatId: number | null, turns: Turn[]): string[] {
+export function usePromptHistory(token: string | null, chatId: string | null, turns: Turn[]): string[] {
   const [recent, setRecent] = useState<string[]>([]);
   useEffect(() => {
     if (!token) return;

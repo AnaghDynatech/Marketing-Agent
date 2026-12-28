@@ -2,7 +2,7 @@
 the shared notebook.
 
 - Everyone signed in can use the Assistant. A chat is private to the person who started it: anyone else (an Admin
-  too) gets 404.
+  too) gets 404. Outside the server a chat goes by its random UUID (public_id), never by its number.
 - A message starts a run in the background (agent/runs.py) and returns its id at once; the page then reads
   GET /assistant/runs/{id}/events, a live stream (server-sent events) it can re-attach to after a reload.
 - Notebook: anyone can add a note; only a Marketing Head, Director or Admin can change or archive one. Every change
@@ -50,8 +50,8 @@ def _iso(value: datetime | None) -> str | None:
     return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).isoformat()
 
 
-def _own_chat(session, conversation_id: int, user: CurrentUser) -> AgentConversation:
-    conv = session.get(AgentConversation, conversation_id)
+def _own_chat(session, chat_id: str, user: CurrentUser) -> AgentConversation:
+    conv = session.query(AgentConversation).filter(AgentConversation.public_id == chat_id).one_or_none()
     if conv is None or conv.user_id != user.id:
         raise HTTPException(status_code=404, detail="Chat not found.")
     return conv
@@ -60,7 +60,7 @@ def _own_chat(session, conversation_id: int, user: CurrentUser) -> AgentConversa
 def _chat_dict(conv: AgentConversation) -> dict[str, Any]:
     active = run_manager.active_run(conv.id)
     return {
-        "id": conv.id,
+        "id": conv.public_id,
         "title": conv.title,
         "created_at": _iso(conv.created_at),
         "updated_at": _iso(conv.updated_at),
@@ -124,11 +124,11 @@ def create_chat(body: NewChat, user: CurrentUser = Depends(get_current_user)) ->
         return _chat_dict(conv)
 
 
-@router.get("/conversations/{conversation_id}")
-def get_chat(conversation_id: int, user: CurrentUser = Depends(get_current_user)) -> dict:
+@router.get("/conversations/{chat_id}")
+def get_chat(chat_id: str, user: CurrentUser = Depends(get_current_user)) -> dict:
     """The chat and its messages from the first to the newest (the path to current_leaf_id)."""
     with store.get_session() as s:
-        conv = _own_chat(s, conversation_id, user)
+        conv = _own_chat(s, chat_id, user)
         rows = s.query(AgentMessage).filter(AgentMessage.conversation_id == conv.id).all()
         by_id = {m.id: m for m in rows}
         path: list[AgentMessage] = []
@@ -142,22 +142,22 @@ def get_chat(conversation_id: int, user: CurrentUser = Depends(get_current_user)
         return {**_chat_dict(conv), "messages": [message_dict(m) for m in path]}
 
 
-@router.patch("/conversations/{conversation_id}")
-def rename_chat(conversation_id: int, body: RenameChat, user: CurrentUser = Depends(get_current_user)) -> dict:
+@router.patch("/conversations/{chat_id}")
+def rename_chat(chat_id: str, body: RenameChat, user: CurrentUser = Depends(get_current_user)) -> dict:
     with store.get_session() as s:
-        conv = _own_chat(s, conversation_id, user)
+        conv = _own_chat(s, chat_id, user)
         conv.title = body.title.strip() or NEW_CHAT_TITLE
         s.flush()
         s.refresh(conv)
         return _chat_dict(conv)
 
 
-@router.delete("/conversations/{conversation_id}", status_code=204)
-def delete_chat(conversation_id: int, user: CurrentUser = Depends(get_current_user)) -> None:
+@router.delete("/conversations/{chat_id}", status_code=204)
+def delete_chat(chat_id: str, user: CurrentUser = Depends(get_current_user)) -> None:
     """Deletes the chat with its messages, runs, traces and files (the files on disk too). Notes saved from it stay in
     the notebook, and posts made with its files keep what they took from them."""
     with store.get_session() as s:
-        _own_chat(s, conversation_id, user)
+        conversation_id = _own_chat(s, chat_id, user).id
     handle = run_manager.active_run(conversation_id)
     if handle is not None:
         run_manager.cancel(conversation_id)
@@ -195,8 +195,10 @@ class SendDecision(BaseModel):
     note: str | None = None
 
 
-def _start(conversation_id: int, user: CurrentUser, **kwargs: Any) -> dict:
+def _start(chat_id: str, user: CurrentUser, **kwargs: Any) -> dict:
     person = _person(user)
+    with store.get_session() as s:
+        conversation_id = _own_chat(s, chat_id, user).id
     try:
         turn = begin_turn(conversation_id, person, **kwargs)
         start_run(turn, person)
@@ -205,30 +207,30 @@ def _start(conversation_id: int, user: CurrentUser, **kwargs: Any) -> dict:
     return {"run_id": turn.run_id, "message": turn.message}
 
 
-@router.post("/conversations/{conversation_id}/messages", status_code=202)
-def send_message(conversation_id: int, body: SendMessage, user: CurrentUser = Depends(get_current_user)) -> dict:
+@router.post("/conversations/{chat_id}/messages", status_code=202)
+def send_message(chat_id: str, body: SendMessage, user: CurrentUser = Depends(get_current_user)) -> dict:
     """Sends a message, with the files in file_ids, and starts the Assistant's reply. While the Assistant is waiting
     for answers to its questions, the message is taken as the answer."""
-    return _start(conversation_id, user, text=body.text, file_ids=body.file_ids)
+    return _start(chat_id, user, text=body.text, file_ids=body.file_ids)
 
 
-@router.post("/conversations/{conversation_id}/answer", status_code=202)
-def answer_questions(conversation_id: int, body: SendAnswers, user: CurrentUser = Depends(get_current_user)) -> dict:
+@router.post("/conversations/{chat_id}/answer", status_code=202)
+def answer_questions(chat_id: str, body: SendAnswers, user: CurrentUser = Depends(get_current_user)) -> dict:
     """Answers the Assistant's waiting questions (question -> answer; none = skipped) and lets it carry on."""
-    return _start(conversation_id, user, answers=body.answers, note=body.note)
+    return _start(chat_id, user, answers=body.answers, note=body.note)
 
 
-@router.post("/conversations/{conversation_id}/confirm", status_code=202)
-def confirm_action(conversation_id: int, body: SendDecision, user: CurrentUser = Depends(get_current_user)) -> dict:
+@router.post("/conversations/{chat_id}/confirm", status_code=202)
+def confirm_action(chat_id: str, body: SendDecision, user: CurrentUser = Depends(get_current_user)) -> dict:
     """Go ahead (approved) or Not now on the action the Assistant is waiting to do (making a post, submitting it).
     Go ahead runs it in the reply this starts; Not now tells the Assistant, which carries on without it."""
-    return _start(conversation_id, user, approved=body.approved, note=body.note)
+    return _start(chat_id, user, approved=body.approved, note=body.note)
 
 
-@router.post("/conversations/{conversation_id}/stop")
-def stop_reply(conversation_id: int, user: CurrentUser = Depends(get_current_user)) -> dict:
+@router.post("/conversations/{chat_id}/stop")
+def stop_reply(chat_id: str, user: CurrentUser = Depends(get_current_user)) -> dict:
     with store.get_session() as s:
-        _own_chat(s, conversation_id, user)
+        conversation_id = _own_chat(s, chat_id, user).id
     return {"stopping": run_manager.cancel(conversation_id)}
 
 
@@ -286,9 +288,9 @@ def _own_file(session, file_id: int, user: CurrentUser) -> AgentFile:
     return f
 
 
-@router.post("/conversations/{conversation_id}/files", status_code=201)
+@router.post("/conversations/{chat_id}/files", status_code=201)
 def upload_file(
-    conversation_id: int,
+    chat_id: str,
     file: UploadFile = File(...),
     folder: str | None = Form(None, max_length=1000),
     user: CurrentUser = Depends(get_current_user),
@@ -296,7 +298,7 @@ def upload_file(
     """Adds a file to the chat (it is sent with the next message): checked, its text read (an image described), and
     kept under a name the server makes. `folder`: the folder it came from, when a folder was added (shown only)."""
     with store.get_session() as s:
-        _own_chat(s, conversation_id, user)
+        conversation_id = _own_chat(s, chat_id, user).id
         count = s.query(AgentFile).filter(AgentFile.conversation_id == conversation_id).count()
     if count >= chat_files.MAX_FILES_PER_CHAT:
         raise HTTPException(
@@ -312,7 +314,7 @@ def upload_file(
     stored = chat_files.store_bytes(ready.ext, data)
     try:
         with store.get_session() as s:
-            _own_chat(s, conversation_id, user)  # still there
+            _own_chat(s, chat_id, user)  # still there
             row = AgentFile(
                 conversation_id=conversation_id, user_id=user.id, name=ready.name, folder=ready.folder,
                 kind=ready.kind, ext=ready.ext, size_bytes=len(data), stored_path=stored, text=ready.text,
@@ -321,19 +323,19 @@ def upload_file(
             s.add(row)
             s.flush()
             s.refresh(row)
-            return chat_files.file_dict(row)
+            return chat_files.file_dict(row, chat_id)
     except Exception:
         chat_files.remove_stored(stored)
         raise
 
 
-@router.get("/conversations/{conversation_id}/files")
-def list_files(conversation_id: int, user: CurrentUser = Depends(get_current_user)) -> list[dict]:
+@router.get("/conversations/{chat_id}/files")
+def list_files(chat_id: str, user: CurrentUser = Depends(get_current_user)) -> list[dict]:
     """The chat's files, the oldest first: sent ones (message_id) and ones waiting for the next message."""
     with store.get_session() as s:
-        _own_chat(s, conversation_id, user)
+        conversation_id = _own_chat(s, chat_id, user).id
         rows = s.query(AgentFile).filter(AgentFile.conversation_id == conversation_id).order_by(AgentFile.id).all()
-        return [chat_files.file_dict(f) for f in rows]
+        return [chat_files.file_dict(f, chat_id) for f in rows]
 
 
 @router.delete("/files/{file_id}", status_code=204)

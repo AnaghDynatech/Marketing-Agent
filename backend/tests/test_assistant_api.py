@@ -6,6 +6,7 @@ Admin's usage numbers (app/routers/admin.py), which never show what a chat says.
 from __future__ import annotations
 
 import json
+import uuid
 
 import pytest
 from fastapi import FastAPI
@@ -18,7 +19,7 @@ from agent.runs import run_manager
 from agent.tools import registry
 from app import activity
 from app.auth import CurrentUser, get_current_user
-from app.db.models import AgentMessage, AgentNote, AgentRun, AgentTraceEvent, AuditLog
+from app.db.models import AgentConversation, AgentMessage, AgentNote, AgentRun, AgentTraceEvent, AuditLog
 from app.routers import admin, assistant
 from agent_fakes import ADA, JOY, MIA, agent_db, use_model  # noqa: F401
 
@@ -62,7 +63,7 @@ def events_of(body: str) -> list[dict]:
     return out
 
 
-def send(client, chat_id: int, text: str) -> dict:
+def send(client, chat_id: str, text: str) -> dict:
     r = client.post(f"/assistant/conversations/{chat_id}/messages", json={"text": text})
     assert r.status_code == 202, r.text
     run_manager.get(r.json()["run_id"]).join(10)
@@ -145,16 +146,39 @@ def test_questions_and_answers(api):
     assert messages[-1]["content"] == [{"type": "text", "text": "LinkedIn it is."}]
 
 
-def test_one_reply_at_a_time_and_stop(api):
+def test_one_reply_at_a_time_and_stop(api, agent_db):
     use_model()
     chat_id = api.post("/assistant/conversations", json={}).json()["id"]
-    run_manager.active[chat_id] = 999
+    with agent_db() as s:
+        number = s.query(AgentConversation.id).filter_by(public_id=chat_id).scalar()
+    run_manager.active[number] = 999
     run_manager.runs[999] = type("H", (), {"done": False, "id": 999, "cancelled": False})()
     r = api.post(f"/assistant/conversations/{chat_id}/messages", json={"text": "Hi"})
     assert r.status_code == 409 and "still answering" in r.json()["detail"]
     assert api.get(f"/assistant/conversations/{chat_id}").json()["active_run_id"] == 999
     assert api.post(f"/assistant/conversations/{chat_id}/stop").json() == {"stopping": True}
     assert run_manager.runs[999].cancelled is True
+
+
+def test_a_chat_goes_by_a_random_uuid_never_its_number(api, agent_db):
+    use_model(text_response("Hello"), text_response("Hello again"))
+    chats = [api.post("/assistant/conversations", json={}).json()["id"] for _ in range(2)]
+    assert len(set(chats)) == 2
+    for chat_id in chats:
+        assert str(uuid.UUID(chat_id)) == chat_id
+    with agent_db() as s:
+        number = s.query(AgentConversation.id).filter_by(public_id=chats[0]).scalar()
+    for path in ("", "/files"):
+        assert api.get(f"/assistant/conversations/{number}{path}").status_code == 404
+    for path in ("/messages", "/stop"):
+        assert api.post(f"/assistant/conversations/{number}{path}", json={"text": "Hi"}).status_code == 404
+    assert api.delete(f"/assistant/conversations/{number}").status_code == 404
+
+    run_id = send(api, chats[0], "Hi")["run_id"]
+    events = events_of(api.get(f"/assistant/runs/{run_id}/events").text)
+    told = {e["conversation_id"] for e in events if "conversation_id" in e}
+    assert told == {chats[0]}  # the live events too, which the page matches with its chats
+    assert api.get(f"/assistant/conversations/{chats[0]}").json()["id"] == chats[0]
 
 
 def test_an_empty_message_is_refused(api):

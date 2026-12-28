@@ -526,10 +526,10 @@ def file_ref(f) -> dict[str, Any]:
             "type_name": type_name(f.ext), "size_bytes": f.size_bytes, "parts": f.parts}
 
 
-def file_dict(f) -> dict[str, Any]:
-    """A file as the Assistant page reads it (never where it is on disk)."""
+def file_dict(f, chat_id: str) -> dict[str, Any]:
+    """A file as the Assistant page reads it (never where it is on disk). `chat_id`: its chat's public id."""
     created = f.created_at.isoformat() if getattr(f, "created_at", None) else None
-    return {**file_ref(f), "conversation_id": f.conversation_id, "message_id": f.message_id, "status": f.status,
+    return {**file_ref(f), "conversation_id": chat_id, "message_id": f.message_id, "status": f.status,
             "error": f.error, "chars": len(f.text or ""), "cut": bool((f.meta or {}).get("cut")),
             "created_at": created}
 

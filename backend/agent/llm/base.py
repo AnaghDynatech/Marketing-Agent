@@ -28,9 +28,11 @@ class LLMProvider(ABC):
         messages: list[ChatMessage],
         tools: list[ToolSpec] | None = None,
         max_tokens: int | None = None,
+        must_use: tuple[str, ...] = (),
     ) -> Iterator[StreamEvent]:
         """One model call, streamed. The last event is type="done" and carries the LLMResponse. The model may use any
-        of `tools` or none (tool choice "auto")."""
+        of `tools` or none; with `must_use` it has to start with one of those named, so it
+        can't answer from memory."""
 
     @abstractmethod
     def complete(

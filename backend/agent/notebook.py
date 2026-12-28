@@ -98,7 +98,6 @@ def note_dict(note: AgentNote, names: dict[int, str] | None = None) -> dict[str,
         "by_user_id": note.by_user_id,
         "by_user_name": names.get(note.by_user_id) if note.by_user_id else None,
         "updated_by_name": names.get(note.updated_by_id) if note.updated_by_id else None,
-        "conversation_id": note.conversation_id,
         "created_at": note.created_at.isoformat() if note.created_at else None,
         "updated_at": note.updated_at.isoformat() if note.updated_at else None,
     }
