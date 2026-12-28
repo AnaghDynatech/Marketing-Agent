@@ -403,3 +403,86 @@ def test_an_angle_the_notebook_has_not_is_refused_naming_the_live_ones(agent_db,
     assert "“Problem to fix”, “Feature explainer”, “By team”" in text
     out, text, _ = act("generate_post", {"topic_id": topic, "angle": "Bottom line first"})
     assert out.is_error and pipeline["write"] == []
+
+
+# ---- Section 2 never says Section 1 again (the user, 24 Dec 2026, after post 74) ------------------------------------
+FABRIC = [
+    {"title": "What's New with Microsoft Fabric", "body": "", "bullets": [
+        "Data engineering agent: Agentic assistance for building and managing data systems.",
+        "Osmos acquisition: Accelerates autonomous data engineering in Fabric.",
+        "Fabric Policies (Preview): More granular, auditable governance than tenant-wide controls.",
+        "OneLake Catalog (Generally Available): Centralized place to understand and govern the Fabric data estate.",
+        "Eventstreams and AI Skills: Turn mixed events into real-time action with agent-built pipelines.",
+        "Dataflow Gen2: Faster data transformation at lower cost, per published benchmarks."]},
+    {"title": "Why It Matters", "body": "", "bullets": [
+        "Faster data engineering: Agents reduce time to build and operate data systems.",
+        "Stronger governance: Fabric Policies and OneLake centralize controls with auditable rules.",
+        "Lower transformation costs: Dataflow Gen2 reduces transform time and cost.",
+        "Improved risk response: Govern Skills help identify risks, reason over environments, and act at scale.",
+        "Real-time actions: Eventstreams shapes, enriches and promotes live data into business action.",
+        "Easier modernization: Guided paths simplify migrating from Azure Data Factory and Synapse to Fabric."]},
+]
+
+
+def test_a_section_2_item_that_says_a_section_1_item_again_is_sent_back():
+    problems = lc.restated_items(FABRIC, "AI-Era Highlights in Microsoft Fabric")
+    assert [p.split(" again")[0] for p in problems] == [
+        'section 2 item 2 says section 1 item 3 ("Fabric Policies")',
+        'section 2 item 3 says section 1 item 6 ("Dataflow Gen2")',
+        'section 2 item 5 says section 1 item 5 ("Eventstreams")',  # one part of "Eventstreams and AI Skills"
+    ]
+    assert "a different kind of point, as the page's angle says" in problems[0]
+    g = dict(GRAPHIC, headline="AI-Era Highlights in Microsoft Fabric", sections=FABRIC)
+    assert sum("says section 1 item" in p for p in lc.check_graphic(g, "one_pager", [])) == 3
+
+
+def test_naming_a_feature_to_say_something_new_about_it_is_fine():
+    fits = [
+        {"title": "Key Capabilities", "bullets": [
+            "Copilot agents: Automate routine follow-ups across teams.",
+            "Live dashboards: See stock and orders in one view."]},
+        {"title": "Where It Fits", "bullets": [
+            "Manufacturing: Copilot agents flag supply delays before lines stop.",  # the feature, a new point
+            "Retail: Live dashboards help stores plan staff for busy weekends."]},
+    ]
+    assert lc.restated_items(fits) == []
+    by_team = [
+        {"title": "Copilot for Your Teams", "bullets": ["Merchandiser: Get promotions live before an opportunity passes."]},
+        {"title": "What Your Teams Gain", "bullets": [
+            "Faster promotions: Merchandisers can publish offers before opportunities pass."]},  # the same point
+    ]
+    assert len(lc.restated_items(by_team)) == 1
+
+
+def test_under_a_challenges_heading_section_2_may_answer_section_1_in_its_words():
+    answers = [
+        {"title": "The Challenges It Solves", "bullets": ["Phishing pages: Fake sign-in pages hide on public portals."]},
+        {"title": "How the Agent Helps", "bullets": ["Phishing pages removed: Fake sign-in pages on public portals are "
+                                                     "taken down."]},
+    ]
+    assert lc.restated_items(answers) == []
+    assert lc.restated_items(GRAPHIC["sections"], GRAPHIC["headline"]) == []
+    assert lc.restated_items([FABRIC[0]]) == [] and lc.restated_items([]) == []
+
+
+def test_a_page_with_a_repeat_is_written_once_more():
+    repeat = copy.deepcopy(GOOD)
+    repeat["versions"][0]["graphic"]["sections"] = [
+        {"title": "Key Capabilities", "body": "", "bullets": [
+            "Continuous scanning: The agent scans public sites around the clock for phishing.",
+            "Clear alerts: Admins see every detection in one admin center.",
+            "Quick recovery: Restore a site flagged by mistake with one click.",
+            "Automatic action: Confirmed phishing pages are taken down at once.",
+            "Built in: Security runs inside Power Pages with nothing to install."]},
+        {"title": "Why It Matters", "body": "", "bullets": [
+            "Always protected: Continuous scanning checks public sites around the clock.",  # says item 1 again
+            "Faster response: Admins act on threats before visitors are tricked.",
+            "Less downtime: Legitimate sites come back without waiting for support.",
+            "Peace of mind: Security runs in the background while teams work.",
+            "Visitor trust: People keep using your portal with confidence."]},
+    ]
+    llm, fake = _content([repeat, GOOD])
+    [v] = llm.generate_versions(**TOPIC, sources=SOURCES, source_fetcher=_pages)
+    assert len(fake.calls) == 2
+    assert 'section 2 item 1 says section 1 item 1 ("Continuous scanning") again' in fake.calls[1]["input"]
+    assert v["graphic"]["sections"][0]["title"] == "The Challenges It Solves"  # the second answer was kept

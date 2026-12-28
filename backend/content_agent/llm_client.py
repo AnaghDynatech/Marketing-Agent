@@ -423,7 +423,7 @@ Consultancy". Use "we" and "our" for the company and "you" and "your" for the re
 team in everyday words, and leave out tool, code and format terms (command-line tools, file or table formats, \
 notebooks, code, settings names): write "test a change before it goes live", not "deploy with azd and GitHub \
 Actions"; "reads the data where it already is", not "credential vending". Product and feature names are fine; prefer \
-"AI" or "Copilot" over technical terms. A code check sends back developer terms such as CLI, SDK, notebook, Spark, \
+"AI" or "Copilot" over technical terms. A code check sends back developer terms such as CLI, SDK, Git, notebook, Spark, metadata, service principal, file names, slash commands, \
 Delta table, schema, endpoint, runtime or ETL.
 - Never name another company's platform or product anywhere - caption, graphic or picture (for example AWS, Amazon, \
 Google, BigQuery, Snowflake, Salesforce, SAP, Oracle, Workday, ServiceNow). Describe it generically instead ("other \
@@ -996,6 +996,7 @@ def tidy_graphic(g: Any, layout: str) -> dict:
     keeps them."""
     g = g if isinstance(g, dict) else {}
     out: dict[str, Any] = {k: _s(g.get(k)) for k in ("headline", "subheadline", "intro", "bottom_line", "cta_line")}
+    out["intro"] = " ".join(out["intro"].split())  # one paragraph, even when the model broke its lines
     out["boxes"] = [
         {"title": _s(b.get("title")), "detail": _s(b.get("detail"))}
         for b in g.get("boxes") or [] if isinstance(b, dict) and _s(b.get("title"))
@@ -1067,13 +1068,25 @@ _JARGON = (
     r"CLI", r"command[- ]line", r"azd", r"SDKs?", r"YAML", r"JSON", r"repos?", r"repositor(?:y|ies)",
     r"pull requests?", r"notebooks?", r"Delta (?:tables?|Lake)", r"Parquet", r"schemas?", r"endpoints?",
     r"credential vending", r"runtimes?", r"least[- ]privilege", r"ETL", r"CI/CD",
+    # From the 24 Dec 2026 pages on Catalog Federation, prompt agents and the Foundry plugin. Marketing's own pages use
+    # none of these; they do use "configurations", "environment" and "low-latency", so those stay allowed.
+    r"service principals?", r"OIDC", r"OAuth", r"OpenID Connect", r"(?:federated|temporary|scoped) credentials?",
+    r"metadata", r"query engines?", r"main branch", r"environment variables?", r"config(?:uration)? files?",
+    r"(?<!context )protocol",  # not the Model Context Protocol, nor a team's "safety protocols"
 )
 _JARGON_RE = re.compile(r"(?<![\w/])(?:" + "|".join(_JARGON) + r")(?![\w/])", re.IGNORECASE)
-_SPARK_RE = re.compile(r"(?<!\w)Spark(?!\w)")
+# Only as written: Spark (not "spark new ideas"), Git (GitHub is a product name) and a REST API (not "the rest").
+_SPARK_RE = re.compile(r"(?<!\w)(?:Spark|Git|REST)(?!\w)")
+# A file or folder name ("azure.yaml", ".gitignore", ".azure") or a slash command ("/open-foundry-canvas").
+_FILE_RE = re.compile(
+    r"(?<![\w./])(?:[\w-]+\.(?:ya?ml|json|toml|xml|ini|ps1|sh|py|cs|ts|js|md|env|config|csproj)|"
+    r"\.(?:gitignore|env|azure|git|github|vscode))(?![\w/])|(?<![^\s(\"'])/[a-z][\w-]+(?![\w/])", re.IGNORECASE)
 
 
 def _jargon_found(text: str) -> list[str]:
-    hits = [m.group(0) for m in _JARGON_RE.finditer(text or "")] + [m.group(0) for m in _SPARK_RE.finditer(text or "")]
+    files = [m.group(0) for m in _FILE_RE.finditer(text or "")]
+    text = _FILE_RE.sub(" ", text or "")  # "azure.yaml" is named once, as the file
+    hits = [m.group(0) for rx in (_JARGON_RE, _SPARK_RE) for m in rx.finditer(text)] + files
     return [" ".join(h.split()) for h in hits]
 
 
@@ -1148,12 +1161,50 @@ _SETUP_LINE_RE = re.compile(
 _STATUS_ITEM_RE = re.compile(
     r"\b(?:(?:public |private )?preview|generally available|general availability|(?:is|are) planned|planned for|"
     r"future(?!-)|roadmap|coming soon|supports? only|only supports?|limited to)\b", re.IGNORECASE)
+# A cost, a fee or a caveat is no outcome either ("Cost Consideration: ... can incur Azure charges", "Client Telemetry
+# Note: Browser page views require separate browser telemetry", 24 Dec 2026), unless the item says it goes away ("No extra
+# licensing costs", "Avoid additional storage charges").
+_COST_ITEM_RE = re.compile(
+    r"\b(?:incurs?|(?:extra|additional|separate|usage|Azure) (?:\w+ )?(?:charges?|costs?|fees?|licen[cs]es?|licensing)|"
+    r"(?:requires?|needs?) (?:an? )?(?:separate|additional|extra)|(?:billed|charged|licensed|sold) separately|"
+    r"(?:not|isn[\u2019']?t|aren[\u2019']?t) (?:yet |currently )?(?:included|supported|available))\b", re.IGNORECASE)
+# A cost put as advice: "Predictable Testing Costs: Plan for token and tool usage ..." (28 Dec 2026).
+_PLAN_FOR_COST_RE = re.compile(
+    r"\b(?:plan|budget|allow|account) for\b[^.]*\b(?:usage|costs?|charges?|fees?|tokens?|consumption)\b", re.IGNORECASE)
+_CAVEAT_TITLE_RE = re.compile(
+    r"\b(?:notes?|considerations?|caveats?|limitations?|prerequisites?|requirements?)$", re.IGNORECASE)
+_GOES_AWAY_RE = re.compile(
+    r"\b(?:no|without|never|avoid\w*|fewer|less|lower\w*|reduc\w*|cut\w*|sav\w*|remov\w*|eliminat\w*|stop\w*|end)\b",
+    re.IGNORECASE)
+
+
+# Section 1 headings that promise features: a cost or a caveat is none ("Test Cost Awareness: ... can incur usage costs").
+_FEATURE_HEADING_RE = re.compile(
+    r"\b(?:capabilit(?:y|ies)|features?|can do|inside|included|what[\u2019']?s new)\b", re.IGNORECASE)
+# Section 2 titles that already say an outcome, so a line that starts with a verb is fine ("Lower storage cost risk: Keep
+# a single copy ...", "Cleaner alerts: Select which ..."). Not in _BENEFIT_TITLE_RE: under a challenges heading "Lower
+# productivity" and "Higher costs" are real problems.
+_OUTCOME_TITLE_RE = re.compile(
+    r"^(?:lower|higher|cleaner|clearer|stronger|safer|quicker|sharper|smoother|simplified|reduced|greater|more|shorter|"
+    r"tighter|closer|deeper|richer)\b", re.IGNORECASE)
+
+
+def _cost_or_caveat(item: str) -> str:
+    """The words that make a benefits item a cost or a caveat, else ""."""
+    lead = item.partition(":")[0].strip()
+    title = _CAVEAT_TITLE_RE.search(lead)
+    if title and not _GOES_AWAY_RE.search(lead):
+        return lead
+    found = _COST_ITEM_RE.search(item) or _PLAN_FOR_COST_RE.search(item)
+    return found.group(0) if found and not _GOES_AWAY_RE.search(item[: found.start()]) else ""
+
+
 # Section 2 lists outcomes only under a heading that promises them ("How Dynamics 365 Helps", "Key Benefits", "Why It
 # Matters", "What It Means for Your Business", "What the Shift Brings"). Marketing's page angles (page_angles.py, 24 Dec
 # 2026) also head Section 2 with steps or tips ("How to Get Started"), teams or industries ("Where It Delivers Impact"):
 # their items are no outcomes, so they are not checked as such.
 _BENEFIT_HEADING_RE = re.compile(
-    r"\b(?:helps?|benefits?|matters|means|valu(?:e|able)|brings?|gains?|outcomes?|advantages?|results?)\b",
+    r"\b(?:helps?|benefits?|matters|means|valu(?:e|able)|different|brings?|gains?|outcomes?|advantages?|results?)\b",
     re.IGNORECASE)
 
 
@@ -1174,16 +1225,27 @@ def placement_problems(sections: list) -> list[str]:
             elif _META_ITEM_RE.search(line):
                 problems.append(f'section 1 item {j} ("{lead.strip()}") only says this is a pain point or a request; '
                                 "say what goes wrong for the reader")
+    if secs and _FEATURE_HEADING_RE.search(_s(secs[0].get("title"))):
+        for j, item in enumerate(secs[0].get("bullets") or [], 1):
+            cost = _cost_or_caveat(_s(item))
+            if cost:
+                problems.append(f'section 1 item {j} names a cost or a caveat ("{cost}"), not a feature; give a feature, '
+                                "and keep the cost or caveat for the caption if readers need it")
     if len(secs) > 1 and _BENEFIT_HEADING_RE.search(_s(secs[1].get("title"))):
         for j, item in enumerate(secs[1].get("bullets") or [], 1):
             found = _STATUS_ITEM_RE.search(_s(item))
+            cost = _cost_or_caveat(_s(item))
             lead, _, line = _s(item).partition(":")
             if found:
                 problems.append(f'section 2 item {j} names a release status or a limit ("{found.group(0)}"), not an '
                                 "outcome for the reader; give an outcome, and keep the status for the intro or the "
                                 "caption")
+            elif cost:
+                problems.append(f'section 2 item {j} names a cost or a caveat ("{cost}"), not something the reader '
+                                "gains; give an outcome, and keep the cost or caveat for the caption if readers need it")
             elif _STEP_TITLE_RE.match(lead.strip()) or (
-                    _SETUP_LINE_RE.match(line.strip()) and not _BENEFIT_TITLE_RE.match(lead.strip())):
+                    _SETUP_LINE_RE.match(line.strip()) and not _BENEFIT_TITLE_RE.match(lead.strip())
+                    and not _OUTCOME_TITLE_RE.match(lead.strip())):
                 problems.append(f'section 2 item {j} ("{lead.strip()}") reads like a step or advice, not an outcome; '
                                 'Section 2 says what the reader gains (titles like "No blind rollouts" or "Faster '
                                 'sign-off"), so give the outcome or leave the point out')
@@ -1237,6 +1299,55 @@ def repeated_items(sections: list, headline: str = "") -> list[str]:
             if shared >= least and shared / min(len(w1), len(w2)) >= ratio:
                 problems.append(f"section {i1} item {j1} and section {i2} item {j2} make the same point; merge them "
                                 "or replace one with a different point from the sources")
+    return problems
+
+
+# Section 2 saying a Section 1 item again (the user, 24 Dec 2026, after post 74: "Lower transformation costs: Dataflow
+# Gen2 reduces transform time and cost" under "Dataflow Gen2: Faster data transformation at lower cost"). A Section 2
+# item repeats one when it names that item's feature, team or industry (its title, or a part of it: "Eventstreams" of
+# "Eventstreams and AI Skills") AND shares at least this many more words with it. Naming a feature to say something new
+# about it ("Manufacturing: Copilot agents flag supply delays") is fine. Not under a challenges heading, where
+# Section 2 answers Section 1's problems in related words by design.
+ONE_PAGER_RESTATE_MIN_SHARED = 2
+_LABEL_PARTS_RE = re.compile(r"\s*(?:,|&|\+|/|\band\b)\s*", re.IGNORECASE)
+
+
+def _label_names(label: str) -> list[tuple[str, set[str]]]:
+    """A Section 1 item title's names: each part ("Eventstreams and AI Skills" -> "Eventstreams", "AI Skills"), its
+    release status in brackets left out, with its content words."""
+    names = []
+    for part in _LABEL_PARTS_RE.split(re.sub(r"\([^)]*\)", " ", label or "")):
+        part = " ".join(part.split())
+        words = _point_words(part)
+        if words and (len(words) > 1 or len(next(iter(words))) >= 4):
+            names.append((part, words))
+    return names
+
+
+def restated_items(sections: list, headline: str = "") -> list[str]:
+    """Section 2 items that say a Section 1 item again (see ONE_PAGER_RESTATE_MIN_SHARED), as problems."""
+    secs = [s for s in sections if isinstance(s, dict)]
+    if len(secs) < 2 or _CHALLENGE_HEADING_RE.search(_s(secs[0].get("title"))):
+        return []
+    skip = _point_words(headline)
+    firsts = []
+    for k, item in enumerate(secs[0].get("bullets") or [], 1):
+        label = _s(item).partition(":")[0]
+        # A name made only of the title's words is the product itself, which any item may name.
+        names = [(n, w) for n, w in _label_names(label) if not w <= skip]
+        firsts.append((k, names, _point_words(_s(item), skip)))
+    problems: list[str] = []
+    for j, item in enumerate(secs[1].get("bullets") or [], 1):
+        words, plain = _point_words(_s(item)), _point_words(_s(item), skip)
+        for k, names, first in firsts:
+            hit = next(((n, w) for n, w in names if w <= words), None)
+            if hit and len((first & plain) - hit[1]) >= ONE_PAGER_RESTATE_MIN_SHARED:
+                problems.append(
+                    f'section 2 item {j} says section 1 item {k} ("{hit[0]}") again; make it a different kind of '
+                    "point, as the page's angle says (a gain for the reader, a tip, a team or an industry), not "
+                    "section 1's point in other words"
+                )
+                break
     return problems
 
 
@@ -1331,6 +1442,7 @@ def _one_pager_problems(g: dict, headline: str, sections: list, text: str,
     if len(set(titles)) < len(titles):
         problems.append("the two sections have the same heading")
     problems += repeated_items(sections, headline)
+    problems += restated_items(sections, headline)
     problems += placement_problems(sections)
 
     total = _wc(text)

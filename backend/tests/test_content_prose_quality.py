@@ -235,3 +235,64 @@ def test_a_hook_that_keeps_an_examples_frame_is_sent_back_but_a_short_shape_may_
         assert lc.echoed_example(own) == "", own
     # An exact copy is reported once, as a copy.
     assert len(lc.copied_example_problems(f"{example}\n\nBody.", {"cta_line": ""})) == 1
+
+
+def test_developer_setup_from_the_24_dec_pages_is_sent_back():
+    # Real lines from the Catalog Federation, prompt agents and Foundry plugin pages.
+    for line, words in [
+        ("Commit config: Commit azure.yaml, .gitignore, and any project folders used.", ["azure.yaml", ".gitignore"]),
+        ("Exclude env state: Leave the .azure environment folder out of Git.", ["Git", ".azure"]),
+        ("Set up an app and service principal with an OIDC federated credential for main.",
+         ["service principal", "OIDC", "federated credential"]),
+        ("Open the Foundry canvas: Use /open-foundry-canvas, sign in, and select your project.",
+         ["/open-foundry-canvas"]),
+        ("Protocol-first: Built on the open Apache Iceberg REST catalog protocol.", ["Protocol", "REST"]),
+        ("Continuous sync: Keeps OneLake's metadata view aligned.", ["metadata"]),
+    ]:
+        assert lc.jargon_in(line) == words, line
+    # Everyday words that look alike.
+    for line in ("Secure sign-in/out for the rest of your team, on .NET sites and/or GitHub.",
+                 "Follow safety protocols in every plant.", "Connect agents with the Model Context Protocol.",
+                 "Refine configurations in Microsoft's secure environment.", "Track 24/7 and client/server activity."):
+        assert lc.jargon_in(line) == [], line
+
+
+def test_costs_and_caveats_are_not_listed_as_benefits():
+    def second(heading, *items):
+        return [{"title": "Key Capabilities", "bullets": []}, {"title": heading, "bullets": list(items)}]
+
+    caveats = ("Cost Consideration: Application Insights ingestion and retention can incur Azure charges.",
+               "Client Telemetry Note: Browser page views require separate browser telemetry.",
+               "Wider reach: Mobile use needs an additional license.", "Reports: Export is not yet supported.")
+    for heading in ("What Makes It Valuable?", "What Makes It Different?", "Key Benefits"):
+        problems = lc.placement_problems(second(heading, *caveats))
+        assert len(problems) == 4 and all("a cost or a caveat" in p for p in problems), heading
+    assert lc.placement_problems(second("How to Get Started", *caveats)) == []  # tips may warn about a cost
+    good = ("Lower spend: Teams avoid additional storage charges.", "No extra costs: It comes with your plan.",
+            "Fewer prerequisites: Setup takes minutes.", "Clear budgets: Leaders see spending in one place.")
+    assert lc.placement_problems(second("Key Benefits", *good)) == []
+
+
+def test_the_introduction_is_one_paragraph():
+    g = lc.tidy_graphic({"intro": "Business users expect a correct answer.\nPrepare the model\r\n\r\n first."}, "one_pager")
+    assert g["intro"] == "Business users expect a correct answer. Prepare the model first."
+
+
+def test_the_28_dec_retest_lines_costs_as_advice_and_outcomes_that_start_with_a_verb():
+    def page(first, one, second, two):
+        return [{"title": first, "bullets": one}, {"title": second, "bullets": two}]
+
+    costs = page("Key Capabilities", ["Test Cost Awareness: CI runs consume tokens, which can incur usage costs."],
+                 "Why It Matters", ["Predictable Testing Costs: Plan for token and tool usage as tests run.",
+                                    "Predictable costs: One price covers every team."])
+    assert [p.split(" names")[0] for p in lc.placement_problems(costs)] == ["section 1 item 1", "section 2 item 1"]
+    fine = page("Key Capabilities", ["Usage reports: Teams see spending in one place."], "What It Means for Your Business",
+                ["Lower storage cost risk: Keep a single copy of your data where it already lives.",
+                 "Cleaner alerts: Select which categories to export to reduce noise."])
+    assert lc.placement_problems(fine) == []
+    # A step is still a step, and what the product costs today is still a fair challenge.
+    assert len(lc.placement_problems(page("Key Capabilities", [], "Key Benefits", ["Git reviews: Keep it in one place.",
+                                                                                "Keep Working: Explore more."]))) == 2
+    assert lc.placement_problems(page("The Challenges It Solves", ["Higher costs: Every copy needs extra storage fees.",
+                                                                   "Lower productivity: Teams wait for reports."],
+                                      "Key Benefits", [])) == []
