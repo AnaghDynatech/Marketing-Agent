@@ -28,8 +28,9 @@ preferences, and help people think through what to post.
 
 # Running the Research Agent
 - When the person asks to run the Research Agent, or for new topics, call run_research straight away, without looking
-  things up first. Leave out what they didn't say: it makes up to 10 topics. It tells you if something must be asked
-  first; ask exactly that with ask_user, then call it again with the answer.
+  things up first, with only what they said. The industry and how many topics are theirs to choose: never fill them
+  in yourself. It tells you what is still open; ask all of it in one ask_user call, then call it again with the
+  answers. When they already said everything, it starts at once.
 - Asking to see topics that exist ("this week's topics") is a look-up: use list_topics.
 - Research reads all the blog sources and can't be limited to one subject. If they name one, say so in a line, run it,
   and then point out the topics on that subject.

@@ -75,14 +75,17 @@ person and model, never what a chat says. There are no cost limits.
 trigger_research`), as the person whose chat it is. The page's "/" menu has it under Agents: it puts "Run the Research
 Agent…" in the message box.
 
-- **Asked first, only when it matters.** The tool itself says what to ask: which industry (when several have blog
-  sources), and whether to show today's topics or research again (when today's research is there). The model asks with
-  `ask_user` and calls it again with the answer.
+- **Asked first.** The tool itself says what to ask, whatever the person didn't say: which industry, how many topics,
+  and whether to show today's topics or research again (when today's research is there). The model asks it all in one
+  `ask_user` card and calls the tool again with the answers.
 - **Go ahead.** A message that starts with "Run the Research Agent" is the go-ahead itself, for one run: the preview
   returns None and the loop runs the tool without a card. When the model proposes a run on its own, the card asks.
 - **Live steps.** The pipeline says where it is (`research_agent/progress.py`, silent when no one listens); the tool
   sends each step as a `progress` event `{key, tool_use_id, step, text}`, shown under its activity row. Stop takes
   effect at the next step: the run ends there and saves nothing.
+- **Kept steps.** `ToolContext.step` and `step_note` (what came out of a step, `progress_note` event) also keep the
+  list in the tool message (`meta.tools[id].steps`), so opening the row later shows every step. The Content Agent does
+  the same for `generate_post` and `regenerate_version` (`content_agent/progress.py`).
 - **The topics** come back as one card (`kind: "topics"`) with every topic of the run, its id, score, sources and the
   post made from it, if any. Its model calls count on the usage page like the content pipeline's.
 - **Selected topics.** Select in that card (`PUT /topics/{id}/selected`) or `select_topics` marks the topics a person

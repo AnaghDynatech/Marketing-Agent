@@ -108,7 +108,7 @@ import urllib.parse
 import urllib.request
 import zlib
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from typing import Any, Callable
 
@@ -121,8 +121,11 @@ from visual_agent.icons import CHECK, ICON_NAMES
 
 from . import citations as cites
 from . import page_angles as pa
+from . import page_review as pr
+from . import progress
 from . import usage as usage_log
 from . import validation
+from .config import page_review_on
 from .rules import (
     DEFAULT_RULES, ContentRules, avoided_words_text, caption_length_rule, normalize_phrase, style_notes_block,
 )
@@ -831,7 +834,9 @@ def _existing_versions_block(existing: list[dict] | None) -> str:
 # ---------------------------------------------------------------------------------------------
 # Output schema (strict: every key required, no unsupported keywords)
 # ---------------------------------------------------------------------------------------------
-def _tool_schema(layout: str = "auto") -> dict:
+def _tool_schema(layout: str = "auto", split_items: bool = False) -> dict:
+    """`split_items`: a section's items are given as {title, line}, put together by _item_text. Asked for more items as
+    plain "Title: line" texts, the model twice in 10 answers wrote broken data instead (28 Dec 2026)."""
     str_t = {"type": "string"}
     list_str = {"type": "array", "items": str_t}
 
@@ -853,7 +858,9 @@ def _tool_schema(layout: str = "auto") -> dict:
             "slides": {"type": "array", "items": obj({"title": str_t, "body": str_t})},
             "sections": {
                 "type": "array",
-                "items": obj({"title": str_t, "body": str_t, "bullets": list_str,
+                "items": obj({"title": str_t, "body": str_t,
+                              "bullets": {"type": "array", "items": obj({"title": str_t, "line": str_t})}
+                              if split_items else list_str,
                               "icons": {"type": "array", "items": {"type": "string", "enum": list(SECTION_ICONS)}}}),
             },
             "details": list_str,
@@ -980,7 +987,10 @@ def _item_text(raw: Any) -> str:
     if isinstance(raw, dict):
         title = _s(raw.get("title") or raw.get("label") or raw.get("lead"))
         line = _s(raw.get("detail") or raw.get("body") or raw.get("line") or raw.get("text") or raw.get("description"))
-        return f"{title}: {line}" if title and line else title or line
+        title = title.rstrip(": ")
+        if title and line.lower().startswith(f"{title.lower()}:"):  # the title said again in its line
+            line = line[len(title) + 1:].strip()
+        return f"{title}: {line[0].upper()}{line[1:]}" if title and line else title or line
     text = _BULLET_MARK_RE.sub("", _s(raw))
     found = _ITEM_AS_DATA_RE.match(text)
     if found:
@@ -2156,6 +2166,71 @@ class ContentLLMError(Exception):
     pass
 
 
+# Which line of a one-pager a broken rule is about (page_review's names), for the fix that writes only weak lines again.
+STRUCTURE = "structure"  # the page itself is at fault (a section or items missing): only a full second answer helps
+_PROBLEM_LINES = (
+    ("headline", pr.TITLE), ("the graphic has no headline", pr.TITLE), ("the title or subtitle must", pr.TITLE),
+    ("subheadline", pr.SUBTITLE), ("intro", pr.INTRO), ("cta_line", pr.FOOTER), ("the footer", pr.FOOTER),
+    ("the caption and the footer", pr.FOOTER),
+)
+_ITEM_PROBLEM_RE = re.compile(r"section (\d) item (\d+)")
+# validation.check_versions' problems that are about one caption's own text.
+_CAPTION_SHAPE_RE = re.compile(
+    r"^version \d+(?:'s opening sentence| has only \d+ paragraph| a paragraph has| starts with a banned| ends with a "
+    r"generic)")
+
+
+def _problem_lines(problem: str, g: dict, rules: ContentRules, allowed: str) -> list[str]:
+    """The lines a problem with the graphic is about; [STRUCTURE] when it is about the page as a whole."""
+    items = _ITEM_PROBLEM_RE.findall(problem) if problem.startswith("section ") else []
+    if items:
+        sec, item = items[-1] if "make the same point" in problem else items[0]
+        return [f"{sec}.{item}"]
+    lines = {n: t for n, t in pr.page_lines(g, "").items()}
+    if problem.startswith("the graphic text"):
+        found = [n for n, t in lines.items() if jargon_in(t, allowed)] if "developer terms" in problem else [
+            n for n, t in lines.items()
+            if wording_problems(t, "", rules) or _EMOJI_RE.search(t) or _URL_OR_EMAIL_RE.search(t)]
+        return found or [STRUCTURE]
+    line = next((name for start, name in _PROBLEM_LINES if problem.startswith(start)), STRUCTURE)
+    return [line if line in lines else STRUCTURE]
+
+
+def _spare_rules(rules: ContentRules) -> ContentRules:
+    """The rules as the writer sees them when a review follows: a few spare items a section (page_review.pick)."""
+    lo, hi = rules.items_asked
+    return replace(rules, items_asked=(lo + pr.SPARE_ITEMS, hi + pr.SPARE_ITEMS))
+
+
+def _own_words(problem: str, text: str, allowed: str) -> str:
+    """A page-wide "developer terms" problem said for one line, with that line's own words."""
+    if "uses developer terms" not in problem:
+        return problem
+    return f"uses technical words ({', '.join(jargon_in(text, allowed))}); say it in everyday words, or make another point"
+
+
+def _title_start(item: str) -> tuple[str, ...]:
+    words = re.findall(r"\w+", item.partition(":")[0].lower())
+    return tuple(words[:2]) if len(words) > 2 else ()
+
+
+def _fix_limits(rules: ContentRules) -> str:
+    lo, hi = ONE_PAGER_INTRO_WORDS
+    plo, phi = rules.caption_paragraphs
+    return "\n".join([
+        f"- An item: its title at most {ONE_PAGER_ITEM_LEAD_MAX_WORDS} words, one sentence after the colon, at most "
+        f"{ONE_PAGER_ITEM_MAX_WORDS} words with its title.",
+        f"- title: at most {ONE_PAGER_TITLE_MAX_WORDS} words, in Title Case, with the product's name as the sources "
+        f"write it. subtitle: at most {ONE_PAGER_SUBHEAD_MAX_WORDS} words. intro: 2 or 3 sentences, {lo} to {hi} words. "
+        f"footer: one call to action about this topic, at most {ONE_PAGER_CTA_MAX_WORDS} words.",
+        f"- caption (when it is weak, write all of it again and keep what was fine): {caption_length_rule(rules)} "
+        f"{plo} to {phi} short paragraphs with a blank line between them; the first is a hook of about "
+        f"{rules.hook_words} words, the last a question or a soft call to action of its own, not the footer's; "
+        f"sentences of about {CAPTION_SENTENCE_WORDS} words at most; no bullets, hashtags, links or emojis.",
+        f"- US English. Never use: {avoided_words_text(rules)}.",
+    ])
+
+
 def _function_call_item(response, name: str):
     return next(
         (
@@ -2259,6 +2334,12 @@ class ContentLLM:
         written as before, never not at all."""
         if not page_angles:
             return None
+        if not asked_angle and page_review_on():
+            progress.step("angle_check", "Checking which page angles suit the topic")
+            page_angles = self.fitting_angles(topic_name=topic_name, caption=caption, short_brief=short_brief,
+                                              sources=sources, page_angles=page_angles)
+        progress.step("plan", "Pulling the facts from the sources" if asked_angle
+                      else "Picking the page angle and pulling the facts from the sources")
         instructions = pa.plan_instructions(
             topic_name=topic_name, caption=caption, short_brief=short_brief, sources=sources, angles=page_angles,
             version_count=version_count, items=items_text(*rules.items_asked), recent=recent_angles,
@@ -2284,15 +2365,238 @@ class ContentLLM:
             payload = json.loads(call_item.arguments)
         except Exception as exc:  # noqa: BLE001 - the brief must never stop a post from being written
             logger.warning("The page brief failed (%s); writing the page without an angle", exc)
+            progress.note("Didn't work; writing the page without an angle")
             return None
         plan = pa.read_plan(payload, angles=page_angles, sources=sources, version_count=version_count,
                             recent=recent_angles, taken=taken_angles, asked=asked_angle)
         if plan is None:
             logger.warning("The page brief named no version; writing the page without an angle")
+            progress.note("No angle found; writing the page without one")
         else:
             logger.info("Page angles %s; %d point(s) dropped (their words are in no source)",
                         [v.angle for v in plan.versions], plan.dropped)
+            progress.note(f"{progress.listed([f'“{a}”' for a in dict.fromkeys(v.angle for v in plan.versions)])}, "
+                          f"with {progress.count(sum(len(v.points) for v in plan.versions), 'fact')}")
         return plan
+
+    def fitting_angles(self, *, topic_name: str, caption: str, short_brief: str, sources: list[cites.Source],
+                       page_angles: Sequence[pa.PageAngle]) -> list[pa.PageAngle]:
+        """The angles whose "Use when" holds for these sources, from a call that only checks. In one call with the
+        choice, the brief found a reason for the angle it liked ("Executive shift" for a single feature, 28 Dec 2026).
+        All of them when the call fails."""
+        try:
+            payload = self._ask(pa.FIT_PROMPT, pa.fit_input(topic_name=topic_name, caption=caption,
+                                                            short_brief=short_brief, sources=sources,
+                                                            angles=page_angles),
+                                pa.fit_schema(page_angles), "content_angle_check")
+        except Exception as exc:  # noqa: BLE001 - never a reason to write no post
+            logger.warning("The angle check failed (%s); every angle stays open", exc)
+            progress.note("Didn't work; every angle stays open")
+            return list(page_angles)
+        fitting = pa.read_fit(payload, page_angles)
+        logger.info("Angle check: about %s; open %s; ruled out %s", payload.get("subject"), [a.title for a in fitting],
+                    {r.get("angle"): r.get("rules_out") for r in payload.get("angles") or []
+                     if isinstance(r, dict) and r.get("true_here") is False})
+        out = [a.title for a in page_angles if a not in fitting]
+        progress.note(f"{len(fitting)} of {len(page_angles)} suit it" + (f"; not {progress.listed(out)}" if out else ""))
+        return fitting
+
+    def _ask(self, instructions: str, input_text: str, tool: dict, purpose: str) -> dict:
+        """One small model call that answers with `tool`; raises ContentLLMError when it gives no usable answer."""
+        def build_kwargs(deployment: str) -> dict[str, Any]:
+            return dict(model=deployment, instructions=instructions, input=input_text, tools=[tool],
+                        tool_choice={"type": "function", "name": tool["name"]})
+
+        response = self._call_with_fallback(build_kwargs)
+        usage_log.record(response, purpose)
+        call_item = _function_call_item(response, tool["name"])
+        if call_item is None:
+            raise ContentLLMError(f"model did not answer with {tool['name']}")
+        try:
+            payload = json.loads(call_item.arguments)
+        except json.JSONDecodeError as exc:
+            raise ContentLLMError(f"model returned invalid JSON: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise ContentLLMError("model returned a non-object payload")
+        return payload
+
+    def review_page(self, pages: Sequence[pr.Page], only: dict[int, set[str]] | None = None
+                    ) -> dict[int, dict[str, pr.Verdict]]:
+        """Every line of the pages (or only the ones named) judged against its angle's note (page_review.py)."""
+        payload = self._ask(pr.REVIEW_PROMPT, pr.review_input(pages, only), pr.review_schema(pages, only),
+                            "content_review")
+        verdicts = pr.read_review(payload, pages)
+        asked = sum(len([n for n in pr.page_lines(p.graphic, p.caption) if only is None or n in only.get(p.number, ())])
+                    for p in pages)
+        if sum(map(len, verdicts.values())) * 2 < asked:
+            raise ContentLLMError("the review judged fewer than half of the lines")
+        return verdicts
+
+    def fix_lines(self, pages: Sequence[pr.Page], weak: dict[int, dict[str, str]], points: dict[int, list[str]],
+                  sources: list[cites.Source], rules: ContentRules) -> dict[int, dict[str, pr.Fix]]:
+        """New text for the weak lines only, from the numbered sources."""
+        instructions = pr.FIX_PROMPT.format(
+            quote_min=cites.MIN_QUOTE_WORDS, quote_max=cites.MAX_QUOTE_WORDS, limits=_fix_limits(rules),
+            style_notes=("\n" + style_notes_block(rules)) if rules.style_notes else "")
+        payload = self._ask(instructions, pr.fix_input(pages, weak, points, sources),
+                            pr.fix_schema(weak, SECTION_ICONS), "content_fix")
+        return pr.read_fixes(payload, weak)
+
+    def review_and_fix(
+        self,
+        versions: list[dict],
+        *,
+        problems_of: Callable[[dict, str, int], list[tuple[str | None, str]]],
+        page_angles: Sequence[pa.PageAngle],
+        plan: pa.PagePlan,
+        sources: list[cites.Source],
+        rules: ContentRules,
+    ) -> list[dict] | None:
+        """Reads finished versions line by line and writes only their weak lines again (page_review.py).
+
+        `versions`: {slot, graphic, caption, citations} each. `problems_of(graphic, caption, i)`: the broken rules of
+        version i as (line, problem), as the code checks see them. Returns the versions with those three keys brought
+        up to date and `notes`: what the review still finds weak, for "Needs a look". None when the review or the fix
+        fails: the caller then does what it did before there was a review."""
+        def page(i: int) -> pr.Page:
+            v = versions[i]
+            angle = pa.match_angle(plan.versions[v["slot"]].angle, page_angles)
+            return pr.Page(number=i + 1, angle=angle.title if angle else "", note=angle.text if angle else "",
+                           graphic=v["graphic"], caption=v["caption"])
+
+        versions = [dict(v, notes=[]) for v in versions]
+        progress.step("review", "Reviewing every line against the page angle")
+        try:
+            pages = [page(i) for i in range(len(versions))]
+            verdicts = self.review_page(pages)
+            left_out = 0
+            judged = {p.number: pr.weak_lines(p, verdicts[p.number]) for p in pages}
+            for i, p in enumerate(pages):
+                found = judged[p.number]
+                code = {n: x for n, x in problems_of(p.graphic, p.caption, i) if n not in (None, STRUCTURE)}
+                g, names = pr.pick(p.graphic, {**code, **found}, found, rules.items_asked)
+                kept_items = set(names.values())
+                for n, text in pr.page_lines(p.graphic, p.caption).items():
+                    if pr.is_item(n) and n not in kept_items:
+                        left_out += 1
+                        logger.info("Page review, version %d [%s] not picked (%s): %r", i + 1, n,
+                                    found.get(n) or code.get(n) or "spare", text)
+                versions[i]["graphic"] = g
+                judged[p.number] = {**{n: why for n, why in found.items() if not pr.is_item(n)},
+                                    **{new: found[old] for new, old in names.items() if old in found}}
+            pages = [page(i) for i in range(len(versions))]
+            weak: dict[int, dict[str, str]] = {}
+            for i, p in enumerate(pages):
+                reasons: dict[str, list[str]] = {}
+                for line, why in judged[p.number].items():
+                    reasons.setdefault(line, []).append(why)
+                for line, problem in problems_of(p.graphic, p.caption, i):
+                    if line not in (None, STRUCTURE):
+                        reasons.setdefault(line, []).append(problem)
+                weak[p.number] = {n: "; ".join(dict.fromkeys(reasons[n])) for n in pr.page_lines(p.graphic, p.caption)
+                                  if n in reasons}
+            to_fix = sum(map(len, weak.values()))
+            progress.note("; ".join(filter(None, [
+                f"Kept the best points, left out {left_out}" if left_out else "",
+                f"{progress.count(to_fix, 'line')} to rewrite" if to_fix else "every line is fine" if left_out
+                else "Every line is fine"])))
+            if not to_fix:
+                logger.info("Page review: every line is fine")
+                return versions
+            points = {p.number: [f"{x.text} [source {x.source}: \"{x.quote}\"]"
+                                 for x in plan.versions[versions[p.number - 1]["slot"]].points] for p in pages}
+            progress.step("fix", f"Rewriting {progress.count(to_fix, 'weak line')} from the sources")
+            fixes = self.fix_lines(pages, weak, points, sources, rules)
+        except Exception as exc:  # noqa: BLE001 - the review must never stop a post from being written
+            logger.warning("The page review failed (%s); going on without it", exc)
+            progress.note("Didn't work; going on without it")
+            return None
+
+        changed: dict[int, set[str]] = {}
+        for i, v in enumerate(versions):
+            for line, fix in fixes[i + 1].items():
+                refused = self._put_line(v, line, fix, sources, lambda g, c, i=i: len(problems_of(g, c, i)))
+                old = pr.page_lines(pages[i].graphic, pages[i].caption)[line]
+                if refused:
+                    logger.info("Page review, version %d [%s] stays (%s): %r -> %r", i + 1, line, refused, old, fix.text)
+                else:
+                    changed.setdefault(i + 1, set()).add(line)
+                    logger.info("Page review, version %d [%s] %s: %r -> %r", i + 1, line, weak[i + 1][line], old,
+                                fix.text)
+
+        done = sum(map(len, changed.values()))
+        names = list(dict.fromkeys(pr.where(line) for p in pages for line in pr.page_lines(p.graphic, p.caption)
+                                   if line in changed.get(p.number, ())))
+        kept_old = f"; {to_fix - done} kept as before" if done < to_fix else ""
+        progress.note(f"Rewrote {progress.listed(names)}{kept_old}" if done else "Kept the lines as they were")
+        still = {n: {line: why for line, why in lines.items() if line not in changed.get(n, ())}
+                 for n, lines in judged.items()}
+        if changed:
+            progress.step("recheck", f"Checking the {progress.count(done, 'new line')} once more")
+            try:
+                again = [page(i) for i in range(len(versions)) if i + 1 in changed]
+                verdicts = self.review_page(again, changed)
+                for p in again:
+                    found = pr.weak_lines(p, {n: x for n, x in verdicts[p.number].items() if n in changed[p.number]})
+                    still[p.number].update(found)
+            except Exception as exc:  # noqa: BLE001 - the new lines passed the code checks; they stay
+                logger.warning("The re-check of the new lines failed (%s)", exc)
+                progress.note("Didn't work; the new lines passed the content rules")
+            else:
+                open_lines = sum(1 for n, lines in changed.items() for line in lines if line in still[n])
+                progress.note(f"{progress.count(open_lines, 'line needs', 'lines need')} a look" if open_lines
+                              else "All fine")
+
+        for i, v in enumerate(versions):
+            texts = pr.page_lines(v["graphic"], v["caption"])
+            for line, why in still[i + 1].items():
+                name = f' ("{texts[line].partition(":")[0]}")' if pr.is_item(line) else ""
+                v["notes"].append(f"{pr.where(line)}{name}: {why}")
+        return versions
+
+    @staticmethod
+    def _put_line(v: dict, line: str, fix: pr.Fix, sources: list[cites.Source],
+                  count_problems: Callable[[dict, str], int]) -> str:
+        """Puts one new line in the version, its citations with it; returns why not when it doesn't hold ("" when it
+        was put in)."""
+        text = fix.text
+        if not text:
+            return "the sources give nothing better"
+        if pr.is_item(line):
+            text = _item_text(text)
+            if ":" not in text:
+                return 'not "Title: one line"'
+            sec, item = pr.item_place(line)
+            others = [b for j, b in enumerate(v["graphic"]["sections"][sec]["bullets"]) if j != item]
+            if _title_start(text) and _title_start(text) in map(_title_start, others):
+                return "its title starts like another item's"
+        if not text.rstrip().endswith((".", "!", "?")) and (pr.is_item(line) or line in (pr.INTRO, pr.FOOTER)):
+            return "not a complete sentence"
+        g, caption = pr.with_line(v["graphic"], v["caption"], line, text,
+                                  fix.icon if line.startswith("1.") and fix.icon in SECTION_ICONS else "")
+        if line == pr.CAPTION:
+            new_lines = cites.caption_lines(caption)
+            old_lines = cites.caption_lines(v["caption"])
+            entries = fix.citations
+        else:
+            old_text = pr.page_lines(v["graphic"], v["caption"])[line]
+            pieces = validation.sentences if line == pr.INTRO else (lambda t: [t])
+            new_lines = [(cites.GRAPHIC, line, t) for t in pieces(text)]
+            old_lines = [(cites.GRAPHIC, line, t) for t in pieces(old_text)]
+            entries = fix.citations if line == pr.INTRO else [
+                {"text": text, "support": [s for c in fix.citations for s in c.get("support") or []]}]
+        if sources:
+            c = cites.check(entries, new_lines, sources, "the new line")
+            if c.not_found:
+                return "its quote is in no source"
+            if (pr.is_item(line) or line == pr.INTRO) and not any(e["support"] for e in c.entries):
+                return "it names no source"
+        if count_problems(g, caption) > count_problems(v["graphic"], v["caption"]):
+            return "it breaks more rules than the old line"
+        gone = {cites.bare(t) for _, _, t in old_lines}
+        kept = [e for e in v["citations"] or [] if not (isinstance(e, dict) and cites.bare(_s(e.get("text"))) in gone)]
+        v.update(graphic=g, caption=caption, citations=kept + entries)
+        return ""
 
     def build_instructions(
         self,
@@ -2366,6 +2670,97 @@ class ContentLLM:
             examples_block=_examples_block(layout, angled),
         )
 
+    @staticmethod
+    def _version_problems(
+        g: dict, caption: str, raw: dict, layout: str, rules: ContentRules, plain_ok: str, product_name: str,
+        source_text: str, spare: bool = False,
+    ) -> list[tuple[str | None, str]]:
+        """The rules one version breaks, each with the line it is about (page_review's names; STRUCTURE: the page as a
+        whole; None: something no reader sees on the page, such as the picture's description)."""
+        def on_graphic(problems: list[str]) -> list[tuple[str | None, str]]:
+            return [(line, p) for p in problems for line in _problem_lines(p, g, rules, plain_ok)]
+
+        close = closing_problems(caption, g) + copied_example_problems(caption, g)
+        if spare:  # spare items are fine, and the page's length is measured once they are gone
+            lo, hi = rules.items_asked
+            wide = replace(rules, items_asked=(lo, hi + pr.SPARE_ITEMS))
+            out = on_graphic([p for p in check_graphic(g, layout, raw.get("missing_info") or [], wide)
+                              if not p.startswith("the graphic has ")])
+        else:
+            out = on_graphic(check_graphic(g, layout, raw.get("missing_info") or [], rules))
+        out += [(pr.CAPTION, p) for p in check_caption_house(caption, layout, rules)]
+        out += [(None, p) for p in check_visual_direction(raw.get("visual_direction") or {})]
+        out += [(pr.CAPTION, p) for p in hook_problems(caption, _s(g.get("headline")), layout)]
+        out += [(pr.FOOTER if p.startswith(("the footer", "the caption and the footer")) else pr.CAPTION, p)
+                for p in close]
+        out += [(pr.CAPTION, p) for p in plain_language_problems(caption, "caption", plain_ok)]
+        out += on_graphic(plain_language_problems(graphic_text(g), "the graphic text", plain_ok))
+        if layout == "one_pager":
+            out += [(pr.TITLE if p.startswith("the title or subtitle") else None, p)
+                    for p in check_product_name(product_name, g, source_text)]
+        return out
+
+    def _review_answer(
+        self, state: dict, sources: list[cites.Source], page_angles: Sequence[pa.PageAngle], plan: pa.PagePlan,
+        rules: ContentRules, source_text: str, pick_only: bool = False,
+    ) -> dict | None:
+        """An answer (a `state` of generate_versions) after its line-by-line review, checked again in code; None when
+        the review could not be made. `pick_only`: no model call, only the spare items left out by the checks."""
+        layout, plain_ok, product_name, tag_warnings = state["context"]
+        kept, prepared = [dict(k) for k in state["kept"]], [dict(p) for p in state["prepared"]]
+
+        def problems_of(g: dict, caption: str, i: int) -> list[tuple[str | None, str]]:
+            lines = pr.page_lines(g, caption)
+            found = self._version_problems(g, caption, prepared[kept[i]["idx"]], layout, rules, plain_ok, product_name,
+                                           source_text)
+            return ([(n, _own_words(p, lines[n], plain_ok) if n in lines else p) for n, p in found]
+                    + [(pr.CAPTION, f"the caption {p}") for p in validation.check_single_caption(caption)]
+                    + unfound(g, caption, i))
+
+        def unfound(g: dict, caption: str, i: int) -> list[tuple[str | None, str]]:
+            """The lines whose quote is in no source."""
+            missing = {cites.bare(e["text"]) for e in state["checked"][i].entries if e["claimed"] and not e["support"]}
+            if not missing or not state["checked"][i].not_found:
+                return []
+            why = "its quote is in no source; state only what a source says"
+            lines = pr.page_lines(g, caption)
+            out = []
+            for name, text in lines.items():
+                pieces = [t for _, _, t in cites.caption_lines(text)] if name == pr.CAPTION else (
+                    validation.sentences(text) if name == pr.INTRO else [text])
+                if any(cites.bare(t) in missing for t in pieces):
+                    out.append((name, why))
+            return out
+
+        versions = [{"slot": k["idx"], "graphic": prepared[k["idx"]]["graphic"], "caption": k["caption"],
+                     "citations": prepared[k["idx"]].get("citations") or [], "notes": []} for k in kept]
+        if pick_only:
+            done = [dict(v, graphic=pr.pick(v["graphic"], {n: p for n, p in problems_of(v["graphic"], v["caption"], i)
+                                                           if n not in (None, STRUCTURE)}, (), rules.items_asked)[0])
+                    for i, v in enumerate(versions)]
+        else:
+            done = self.review_and_fix(versions, problems_of=problems_of, page_angles=page_angles, plan=plan,
+                                       sources=sources, rules=rules)
+        if done is None:
+            return None
+        checked, warnings = [], []
+        for i, (k, v) in enumerate(zip(kept, done)):
+            raw = prepared[k["idx"]]
+            sections = v["graphic"].get("sections") or []
+            if all(len(s.get("bullets") or []) >= rules.items_asked[0] for s in sections):
+                # "Source gives only 6 distinct points" was about the spare ones.
+                raw["missing_info"] = [m for m in raw.get("missing_info") or [] if not _THIN_SOURCE_RE.search(_s(m))]
+            raw.update(graphic=v["graphic"], citations=v["citations"], image_text=image_text_from(v["graphic"]))
+            k.update(caption=v["caption"], image_text=raw["image_text"])
+            checked.append(cites.check(v["citations"], cites.caption_lines(v["caption"]) + cites.graphic_lines(v["graphic"]),
+                                       sources, f"version {k['idx'] + 1}"))
+            found = self._version_problems(v["graphic"], v["caption"], raw, layout, rules, plain_ok, product_name,
+                                           source_text)
+            warnings.append(list(dict.fromkeys([p for _, p in found] + v["notes"])))
+        alike = check_version_set([k["caption"] for k in kept], [v["graphic"] for v in done])
+        return {**state, "reviewed": True, "kept": kept, "prepared": prepared, "checked": checked,
+                "warnings": [w + alike + tag_warnings for w in warnings]}
+
     def generate_versions(
         self,
         *,
@@ -2414,7 +2809,11 @@ class ContentLLM:
             raise ContentLLMError(f"unknown layout {layout!r}; use 'auto' or one of {list(LAYOUTS)}")
 
         # Read every source the topic is built from (all at once), numbered for the citations.
+        progress.step("sources", f"Reading {progress.count(len(sources or []), 'source')}" if sources
+                      else "Reading the topic")
         numbered, source_status = read_post_sources(sources, fetch_source, source_fetcher)
+        if numbered:
+            progress.note(f"Read {sum(1 for s in numbered if s.read)} of {len(numbered)} in full")
 
         # Step 1 of a one-pager with page angles: the source brief (page_angles.py). None: written as before.
         plan = None
@@ -2426,6 +2825,9 @@ class ContentLLM:
                 asked_angle=asked_angle,
             )
 
+        # A one-pager in an angle is reviewed line by line (page_review.py), in place of a full second answer unless
+        # the page itself is at fault. The writer then gives a few spare items a section; the review keeps the best.
+        review = spare = plan is not None and page_review_on()
         instructions = self.build_instructions(
             industry=industry,
             platform=platform,
@@ -2439,12 +2841,12 @@ class ContentLLM:
             layout=layout,
             angle_start=len(existing_versions or []),
             rotation=rotation,
-            rules=rules,
+            rules=_spare_rules(rules) if spare else rules,
             plan=plan,
             page_angles=page_angles,
-        )
+        ) + (pr.spare_note(*rules.items_asked) if spare else "")
         input_text = f"Write {version_count} version(s) for this post." + _existing_versions_block(existing_versions)
-        tool = _tool_schema(layout)
+        tool = _tool_schema(layout, split_items=spare)
 
         source_text = "\n".join(filter(None, [topic_name, caption, short_brief, *(s.text for s in numbered)]))
         topic_text_for_hashtags = f"{topic_name} {caption} {short_brief}"
@@ -2457,6 +2859,8 @@ class ContentLLM:
         best: dict | None = None  # the attempt with the fewest problems (a later one wins a tie)
         note = ""
         for attempt in (1, 2):
+            progress.step("write", "Writing the text on the image and the caption" if attempt == 1
+                          else "Writing it once more, told what to improve")
             try:
                 payload = self._request(instructions, input_text + note, tool)
             except ContentLLMError:
@@ -2500,6 +2904,7 @@ class ContentLLM:
                 attempt_prepared, version_count, source_text, is_first_attempt=(attempt == 1)
             )
             problems = list(problems)
+            shape_problems = list(problems)
             if 0 < len(attempt_kept) < version_count:
                 problems.append(f"only {len(attempt_kept)} usable version(s) came back; write all {version_count}")
             # Broken citation rules other than a quote found in no source: told to the model only when it is asked
@@ -2512,22 +2917,15 @@ class ContentLLM:
             graphics: list[dict] = []
             # Developer words the product's or the topic's own name uses are allowed (Marketing's review, 21 Dec).
             plain_ok = f"{_s(payload.get('product_name'))} {topic_name}"
+            product_name = _s(payload.get("product_name"))
+            by_line: list[list[tuple[str | None, str]]] = []  # each version's problems with the line they are about
             for k in attempt_kept:
                 g = attempt_prepared[k["idx"]].get("graphic") or {}
-                vd = attempt_prepared[k["idx"]].get("visual_direction") or {}
                 graphics.append(g)
-                vp = (
-                    check_graphic(g, attempt_layout, attempt_prepared[k["idx"]].get("missing_info") or [], rules)
-                    + check_caption_house(k["caption"], attempt_layout, rules)
-                    + check_visual_direction(vd)
-                    + hook_problems(k["caption"], _s(g.get("headline")), attempt_layout)
-                    + closing_problems(k["caption"], g)
-                    + copied_example_problems(k["caption"], g)
-                    + plain_language_problems(k["caption"], "caption", plain_ok)
-                    + plain_language_problems(graphic_text(g), "the graphic text", plain_ok)
-                )
-                if attempt_layout == "one_pager":
-                    vp += check_product_name(_s(payload.get("product_name")), g, source_text)
+                tagged = self._version_problems(g, k["caption"], attempt_prepared[k["idx"]], attempt_layout, rules,
+                                                plain_ok, product_name, source_text, spare=spare)
+                by_line.append(tagged)
+                vp = list(dict.fromkeys(p for _, p in tagged))
                 attempt_warnings.append(vp)
                 problems += [f"version {k['idx'] + 1}: {p}" for p in vp]
                 c = cites.check(
@@ -2552,6 +2950,16 @@ class ContentLLM:
             attempt_hashtags = _top_up_product_tags(attempt_hashtags, topic_text_for_hashtags, main_source_text, rules)
             tag_warnings = check_hashtags(attempt_hashtags, rules)
 
+            points = [len(s.get("bullets") or []) for g in graphics for s in g.get("sections") or []]
+            if points and spare:
+                progress.note(f"{progress.count(sum(points), 'point')} to choose from")
+            progress.step("check", "Checking it against the content rules")
+            progress.note(f"{progress.count(len(problems), 'thing')} to improve" if problems else "Nothing to improve")
+
+            # Only a full second answer mends these: a version, a section or its items missing, versions too alike.
+            broken_page = bool(set_problems) or len(attempt_kept) < version_count or any(
+                line == STRUCTURE for tagged in by_line for line, _ in tagged) or any(
+                not _CAPTION_SHAPE_RE.match(p) for p in shape_problems)
             # The same measure for both answers: every broken rule, quotes found in no source included.
             score = len(problems) + (0 if attempt == 1 else len(citation_problems))
             state = {
@@ -2562,11 +2970,21 @@ class ContentLLM:
                 "checked": attempt_checked,
                 "warnings": [w + set_problems + tag_warnings for w in attempt_warnings],
                 "rank": (0 if attempt_kept else 1, score),
+                "context": (attempt_layout, plain_ok, product_name, tag_warnings),
             }
             if best is None or state["rank"] <= best["rank"]:
                 best = state
             else:
                 logger.warning("The second answer broke more rules than the first; keeping the first")
+
+            if review and attempt == 1 and attempt_kept and not broken_page:
+                review = False
+                if problems:
+                    logger.info("Content answer to fix by line: %s", problems)
+                reviewed = self._review_answer(state, numbered, page_angles, plan, rules, source_text)
+                if reviewed is not None:
+                    best = reviewed
+                    break
 
             if not problems:
                 break
@@ -2575,6 +2993,10 @@ class ContentLLM:
 
         if best is None or not best["kept"]:
             raise ContentLLMError("model returned versions but none were usable after validation")
+        if review:  # the first page was at fault as a whole: the answer that is kept is reviewed now
+            best = self._review_answer(best, numbered, page_angles, plan, rules, source_text) or best
+        if spare and not best.get("reviewed"):  # no review: the checks in code choose which items stay
+            best = self._review_answer(best, numbered, page_angles, plan, rules, source_text, pick_only=True)
         kept, prepared, shared_hashtags, used_layout = best["kept"], best["prepared"], best["hashtags"], best["layout"]
         checked, per_version_warnings = best["checked"], best["warnings"]
 

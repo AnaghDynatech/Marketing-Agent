@@ -59,8 +59,9 @@ export function commandList({ post, hasFiles }: CommandContext): Command[] {
       group: "Agents",
       icon: IconTelescope,
       title: "Research Agent",
-      hint: "Finds up to 10 new topics and shows them here; takes a few minutes",
-      // A message that starts like this runs it without a "Go ahead?" card (backend/agent/tools/research.py ASKED_RE).
+      hint: "Asks for the industry and how many topics, then finds them; takes a few minutes",
+      // A message that starts like this runs it without a "Go ahead?" card, once its questions are answered
+      // (backend/agent/tools/research.py ASKED_RE).
       text: "Run the Research Agent to find new topics.",
     },
     {

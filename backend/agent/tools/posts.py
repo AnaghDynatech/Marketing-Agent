@@ -24,7 +24,7 @@ from app.content_rules import default_versions_per_post, find_angle, load_rules
 from app.db.models import AgentFile, Platform, Post, PostPlatform, PostVersion, Topic
 from app.workflow import AWAITING, DRAFTING
 from content_agent import citations as cites
-from content_agent import post_check, validation
+from content_agent import post_check, progress, validation
 from content_agent.edit_client import is_length_problem
 from content_agent.llm_client import word_count as _words
 from content_agent.config import MAX_VERSIONS_PER_POST, MIN_VERSIONS_PER_POST
@@ -566,9 +566,10 @@ def t_generate_post(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
         topic_id = topic["id"]
         added = f"Added topic {topic_id} “{topic['topic_name']}” by hand, from the files. "
     try:
-        made = content._generate_for_topic(
-            topic_id, PLATFORM, count, cfg, user, layout="auto", reference_files=files or None, angle=angle
-        )
+        with progress.listen(ctx.step, ctx.step_note):  # each step shows on this call's row, and stays with it
+            made = content._generate_for_topic(
+                topic_id, PLATFORM, count, cfg, user, layout="auto", reference_files=files or None, angle=angle
+            )
     except content._ContentGenerationError as e:
         return ToolOutcome.error(f"{added}The post could not be made: {e}")
     view = content.get_post(made["post_id"])
@@ -583,7 +584,7 @@ def t_generate_post(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
         + "\n\nNext: run check_post on the version you would recommend and fix the caption and hashtag items it finds "
         "in that version itself (save_as \"current\"; no need to ask), then tell the person briefly "
         "what you made" + (" and which version you recommend and why." if len(versions) > 1 else "."),
-        summary=f"Made post {view['id']} with {len(versions)} versions",
+        summary=f"Made post {view['id']} with {progress.count(len(versions), 'version')}",
         cards=[_card(view, pf, None, "made")],
     )
 
@@ -770,11 +771,12 @@ def t_regenerate_version(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
         return angle
     content = _content()
     try:
-        view = content.regenerate_version(
-            a["post_id"],
-            content.RegenerateVersionRequest(platform=PLATFORM, version_number=a["version_number"], angle=angle),
-            current_user(ctx),
-        )
+        with progress.listen(ctx.step, ctx.step_note):
+            view = content.regenerate_version(
+                a["post_id"],
+                content.RegenerateVersionRequest(platform=PLATFORM, version_number=a["version_number"], angle=angle),
+                current_user(ctx),
+            )
     except HTTPException as e:
         return _http(e)
     pf = _linkedin(view) or {}

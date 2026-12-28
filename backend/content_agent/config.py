@@ -19,6 +19,13 @@ class ContentConfig:
     azure: AzureOpenAIConfig
 
 
+def page_review_on() -> bool:
+    """Whether a new one-pager is read line by line after it is written and only its weak lines are written again
+    (content_agent/page_review.py). CONTENT_PAGE_REVIEW=0 switches it off: a page with problems is then written again
+    in full, as before 28 Dec 2026."""
+    return os.getenv("CONTENT_PAGE_REVIEW", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
 def load_config() -> ContentConfig:
     # Falls back to the Research deployment so Content works out of the box
     # against a Foundry resource that only has one model deployed; set

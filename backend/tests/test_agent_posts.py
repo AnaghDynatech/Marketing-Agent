@@ -21,7 +21,7 @@ from app.db.models import (
 )
 from app.routers import content
 from content_agent import citations as cites
-from content_agent import post_check
+from content_agent import post_check, progress
 from content_agent import usage as usage_log
 from content_agent import validation
 from content_agent.llm_client import word_count
@@ -66,6 +66,8 @@ def pipeline(agent_db, monkeypatch):
         seen["write"].append({"topic_id": topic_id, "count": version_count, "existing": existing_versions,
                               "post_id": post_id, "files": reference_files, **({"angle": angle} if angle else {})})
         usage_log.record(response("gpt-content", 1200, 300, 200), "content")
+        progress.step("write", "Writing the caption")
+        progress.note("7 points to choose from")
         return [written(i + 1) for i in range(version_count)], 1, 1
 
     class FakeEdit:
@@ -206,6 +208,22 @@ def test_the_card_warns_when_the_topic_already_has_a_post(agent_db, pipeline):
     assert isinstance(card, ConfirmPreview)
     assert card.warnings == ["This topic already has post 1 (Drafting); this makes another one."]
     assert "2 versions to choose from" in card.lines[1]
+
+
+def test_the_content_agents_steps_show_live_and_stay_with_the_chat(agent_db, pipeline):
+    topic = add_topic(agent_db)
+    use_model(tool_response(("generate_post", {"topic_id": topic})), text_response("Done."))
+    chat = new_chat(agent_db)
+    turn(chat, text="Make a post")
+    events = turn(chat, approved=True)
+    call = of_type(events, "tool_call")[0]["tool_use_id"]
+    assert [(e["text"], e["tool_use_id"]) for e in of_type(events, "progress")] == [
+        ("Writing the caption", call), ("Saving the post", call)]
+    assert [e["note"] for e in of_type(events, "progress_note")] == ["7 points to choose from"]
+    kept = next(m for m in messages(agent_db, chat) if m.role == "tool").meta["tools"][call]
+    assert kept["steps"] == [{"text": "Writing the caption", "note": "7 points to choose from"},
+                             {"text": "Saving the post"}]
+    assert kept["summary"].endswith("with 1 version")
 
 
 def test_a_post_has_one_version_unless_more_are_asked_for(agent_db, pipeline):

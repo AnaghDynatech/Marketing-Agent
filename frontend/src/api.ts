@@ -1801,7 +1801,15 @@ export interface AssistantQuestion {
 }
 
 /** What a tool call did, as its activity row shows it. */
+/** A step an agent went through while a tool ran, with what came out of it. */
+export interface AssistantStep {
+  text: string;
+  note?: string;
+}
+
 export interface AssistantToolActivity {
+  /** The Content Agent's or the Research Agent's steps (calls before 28 Dec 2026 have none). */
+  steps?: AssistantStep[];
   name: string;
   label: string;
   summary: string;

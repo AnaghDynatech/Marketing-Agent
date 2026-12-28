@@ -8,6 +8,8 @@ import type {
   AssistantMessage,
   AssistantPostCard,
   AssistantQuestion,
+  AssistantStep,
+  AssistantToolActivity,
   AssistantTopicsCard,
 } from "../../api";
 import { liveMessageIds, type LiveDraft, type LiveRun } from "../../lib/agentStream";
@@ -23,8 +25,8 @@ export interface ActivityRow {
   startedAt?: number;
   /** An edit's words while it is written (live rows only). */
   draft?: LiveDraft;
-  /** The Research Agent's steps so far (live rows only). */
-  progress?: string[];
+  /** The Content or Research Agent's steps: the last one is running while the row runs. */
+  steps?: AssistantStep[];
 }
 
 export type Segment =
@@ -83,7 +85,7 @@ export function buildTurns(
   const hidden = liveMessageIds(live);
   const shown = messages.filter((m) => !hidden.has(m.id));
   // What each tool call did, from the tool messages that follow the calls.
-  const results = new Map<string, { label: string; summary: string; ok: boolean }>();
+  const results = new Map<string, AssistantToolActivity>();
   for (const m of shown) {
     if (m.role !== "tool") continue;
     for (const [id, t] of Object.entries(m.meta.tools ?? {})) results.set(id, t);
@@ -122,6 +124,7 @@ export function buildTurns(
             label: r?.label ?? plainName(b.name),
             summary: r?.summary,
             status: r ? (r.ok ? "ok" : "error") : "not_run",
+            steps: r?.steps,
           });
         }
       });
@@ -155,7 +158,16 @@ export function buildTurns(
           segments.push({
             kind: "activity",
             key: `ca${m.id}`,
-            rows: [{ id: action.tool_use_id, name: action.name, label: r.label, summary: r.summary, status: r.ok ? "ok" : "error" }],
+            rows: [
+              {
+                id: action.tool_use_id,
+                name: action.name,
+                label: r.label,
+                summary: r.summary,
+                status: r.ok ? "ok" : "error",
+                steps: r.steps,
+              },
+            ],
           });
         }
       }
@@ -189,7 +201,7 @@ export function buildTurns(
           status: t.status,
           startedAt: t.startedAt,
           draft: t.draft,
-          progress: t.progress,
+          steps: t.progress,
         })),
       );
       if (step.cards.length) segments.push({ kind: "posts", key: `lp${step.key}`, cards: step.cards });

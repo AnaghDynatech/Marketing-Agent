@@ -21,6 +21,7 @@ from research_agent.models import ResearchRunResult
 from research_agent.models import Topic as FoundTopic
 
 COMMAND = "Run the Research Agent to find new topics."
+IT10 = {"industry": "IT", "topic_count": 10}
 TODAY = "2026-12-28"
 
 
@@ -96,7 +97,7 @@ def preview(args: dict, chat: int = 7):
 
 
 def test_the_command_starts_the_run_at_once_and_shows_all_ten_topics(agent_db, research):  # noqa: F811
-    model = use_model(tool_response(("run_research", {})), text_response("I'd post topic 1 first."))
+    model = use_model(tool_response(("run_research", IT10)), text_response("I'd post topic 1 first."))
     chat = new_chat(agent_db, JOY)
     events = turn(chat, JOY, text=COMMAND)
 
@@ -122,7 +123,7 @@ def test_the_command_starts_the_run_at_once_and_shows_all_ten_topics(agent_db, r
 
 
 def test_the_run_is_recorded_for_the_person_and_its_model_calls_are_counted(agent_db, research):  # noqa: F811
-    use_model(tool_response(("run_research", {})), text_response("Done."))
+    use_model(tool_response(("run_research", IT10)), text_response("Done."))
     turn(new_chat(agent_db, JOY), JOY, text=COMMAND)
     with agent_db() as s:
         row = s.query(AuditLog).filter_by(action="research_run").one()
@@ -144,7 +145,7 @@ def test_only_a_message_that_asks_for_the_run_skips_the_card(agent_db, research,
     chat = new_chat(agent_db, JOY)
     with agent_db() as s:
         s.add(AgentMessage(conversation_id=chat, role="user", content=[{"type": "text", "text": text}], status="complete"))
-    card = preview({}, chat)
+    card = preview(IT10, chat)
     if direct:
         assert card is None
     else:
@@ -153,7 +154,7 @@ def test_only_a_message_that_asks_for_the_run_skips_the_card(agent_db, research,
 
 
 def test_one_message_starts_one_run_and_a_second_asks(agent_db, research):  # noqa: F811
-    use_model(tool_response(("run_research", {})), tool_response(("run_research", {"if_run_today": "again"})))
+    use_model(tool_response(("run_research", IT10)), tool_response(("run_research", {**IT10, "if_run_today": "again"})))
     events = turn(new_chat(agent_db, JOY), JOY, text=COMMAND)
     assert len(research.calls) == 1
     assert of_type(events, "confirm")[0]["confirm"]["warnings"]
@@ -161,7 +162,7 @@ def test_one_message_starts_one_run_and_a_second_asks(agent_db, research):  # no
 
 
 def test_a_run_the_assistant_proposes_waits_for_go_ahead(agent_db, research):  # noqa: F811
-    use_model(tool_response(("run_research", {"topic_count": 5})), text_response("Here they are."))
+    use_model(tool_response(("run_research", {**IT10, "topic_count": 5})), text_response("Here they are."))
     chat = new_chat(agent_db, JOY)
     events = turn(chat, JOY, text="I need something new to post about")
     assert of_type(events, "confirm") and not research.calls
@@ -180,7 +181,7 @@ def test_todays_research_is_not_made_twice_without_asking(agent_db, research):  
     ask = {"questions": [{"question": "Show today's topics or research again?", "header": "Research", "options": [
         {"label": "Show today's", "description": "At once"}, {"label": "Research again", "description": "A few minutes"}]}]}
     use_model(tool_response(("run_research", {})), tool_response(("ask_user", ask)),
-              tool_response(("run_research", {"if_run_today": "again"})), text_response("Done."))
+              tool_response(("run_research", {**IT10, "if_run_today": "again"})), text_response("Done."))
     chat = new_chat(agent_db, JOY)
     events = turn(chat, JOY, text=COMMAND)
     assert not research.calls and of_type(events, "questions")
@@ -205,18 +206,46 @@ def test_todays_topics_can_be_shown_without_a_run(agent_db, research):  # noqa: 
 
 def test_a_failed_or_empty_run_today_is_not_in_the_way(agent_db, research):  # noqa: F811
     ran_today(agent_db, topics=0, status="failed")
-    assert isinstance(preview({}), ConfirmPreview)
+    assert isinstance(preview(IT10), ConfirmPreview)
 
 
-def test_the_industry_is_asked_only_when_several_have_blogs(agent_db, research):  # noqa: F811
+def test_everything_the_person_did_not_say_is_asked_in_one_go(agent_db, research):  # noqa: F811
+    text = preview({}).content[0]["text"]
+    assert "all in ONE call" in text and "1. Which industry" in text and "“IT” (9 blog sources)" in text
+    assert "Another industry" in text and "2. How many new topics?" in text and "Today's research" not in text
+    assert "Which industry" not in (left := preview({"industry": "IT"}).content[0]["text"]) and "How many" in left
+    assert "How many" not in (left := preview({"topic_count": 5}).content[0]["text"]) and "Which industry" in left
+    ran_today(agent_db)
+    text = preview({"industry": "IT"}).content[0]["text"]
+    assert "1. Today's research is already there (IT: 10 topics" in text
+    assert "2. How many new topics, if I research again?" in text
+    assert "How many" in preview({"industry": "IT", "if_run_today": "again"}).content[0]["text"]
+
+
+def test_the_answers_start_the_run_without_a_second_card(agent_db, research):  # noqa: F811
+    ask = {"questions": [
+        {"question": "Which industry should I research?", "header": "Industry", "options": [
+            {"label": "IT", "description": "9 blogs"}, {"label": "Another industry", "description": "Needs blogs"}]},
+        {"question": "How many new topics?", "header": "Topics", "options": [
+            {"label": "10", "description": "Most"}, {"label": "5", "description": "Fewer"}]}]}
+    use_model(tool_response(("run_research", {})), tool_response(("ask_user", ask)),
+              tool_response(("run_research", {"industry": "IT", "topic_count": 5})), text_response("Done."))
+    chat = new_chat(agent_db, JOY)
+    events = turn(chat, JOY, text=COMMAND)
+    assert not research.calls and len(of_type(events, "questions")[0]["questions"]) == 2
+    events = turn(chat, JOY, answers={"Which industry should I research?": "IT", "How many new topics?": "5"})
+    assert not of_type(events, "confirm") and research.calls == [{"industry": "IT", "refresh": False, "count": 5}]
+
+
+def test_only_industries_with_blogs_are_offered(agent_db, research):  # noqa: F811
     with agent_db() as s:
         s.add_all([Industry(id=2, name="Retail"), Industry(id=3, name="Health")])
-    assert isinstance(preview({}), ConfirmPreview)  # only IT has blogs
+    assert "Retail" not in preview({}).content[0]["text"]  # only IT has blogs
     with agent_db() as s:
         s.add(Source(source_type="blog", category="Blog", url="https://r.example", industry_id=2))
     out = preview({})
-    assert not out.is_error and "IT, Retail" in out.content[0]["text"] and "ask_user" in out.content[0]["text"]
-    assert "for Retail" in preview({"industry": "retail"}).lines[0]
+    assert not out.is_error and "“IT” (9 blog sources), “Retail” (1 blog source)." in out.content[0]["text"]
+    assert "for Retail" in preview({"industry": "retail", "topic_count": 10}).lines[0]
     assert preview({"industry": "Health"}).is_error
 
 
@@ -232,7 +261,7 @@ def test_no_blog_sources_says_where_to_add_them(agent_db):  # noqa: F811
 def test_stop_ends_the_run_at_the_next_step_and_saves_nothing(agent_db, research):  # noqa: F811
     chat = new_chat(agent_db, JOY)
     research.on_step = lambda: run_manager.cancel(chat)
-    use_model(tool_response(("run_research", {})), text_response("never said"))
+    use_model(tool_response(("run_research", IT10)), text_response("never said"))
     events = turn(chat, JOY, text=COMMAND)
     assert [e["step"] for e in of_type(events, "progress")] == ["sources"]
     assert not of_type(events, "card") and of_type(events, "run_completed")[0]["status"] == "stopped"
@@ -242,7 +271,7 @@ def test_stop_ends_the_run_at_the_next_step_and_saves_nothing(agent_db, research
 
 def test_an_unexpected_error_goes_back_to_the_model(agent_db, research):  # noqa: F811
     research.error = RuntimeError("the network is down")
-    out, text = call({})
+    out, text = call(IT10)
     assert out.is_error and "the network is down" in text
     with agent_db() as s:
         assert s.query(Job).one().status == "failed"
@@ -250,20 +279,20 @@ def test_an_unexpected_error_goes_back_to_the_model(agent_db, research):  # noqa
 
 def test_someone_else_researching_now_is_said(agent_db, research):  # noqa: F811
     research.result = ResearchRunResult(industry="IT", ist_date=TODAY, status="in_progress")
-    out, text = call({})
+    out, text = call(IT10)
     assert out.is_error and "someone else is researching IT" in text
 
 
 def test_a_failed_run_with_no_topics_says_why(agent_db, research):  # noqa: F811
     research.result = ResearchRunResult(industry="IT", ist_date=TODAY, status="failed", warnings=["All blogs were unreadable."])
-    out, text = call({})
+    out, text = call(IT10)
     assert out.is_error and "All blogs were unreadable." in text and not out.cards
 
 
 def test_the_last_good_topics_are_marked_as_earlier(agent_db, research):  # noqa: F811
     research.result = ResearchRunResult(industry="IT", ist_date="2026-12-17", status="ok", from_cache=True,
                                         topics=[found(1, id=5)], warnings=["Today's run failed (x)."])
-    out, text = call({})
+    out, text = call(IT10)
     assert out.cards[0]["made"] == "earlier" and out.cards[0]["ist_date"] == "2026-12-17"
     assert "Today's research failed" in text
 
@@ -271,7 +300,7 @@ def test_the_last_good_topics_are_marked_as_earlier(agent_db, research):  # noqa
 def test_the_card_says_what_to_check_and_what_came_from_the_web(agent_db, research):  # noqa: F811
     research.result = ResearchRunResult(industry="IT", ist_date=TODAY, status="partial", warnings=["9 short of 10."], topics=[
         found(1, source_type="web_news", needs_review=True, review_reason="Borderline pillar", sources=[])])
-    out, text = call({})
+    out, text = call(IT10)
     topic = out.cards[0]["topics"][0]
     assert topic["from_web"] and topic["review_reason"] == "Borderline pillar" and topic["sources"] == 1
     assert out.cards[0]["notes"] == ["9 short of 10."] and "Note: 9 short of 10." in text

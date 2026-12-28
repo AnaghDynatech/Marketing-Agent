@@ -182,11 +182,12 @@ def _run_tool(
     )
     t1 = time.monotonic()
     calls: list[dict[str, Any]] = []
+    walked: list[dict[str, str]] = []  # the steps it went through, for its row in the chat
     if forced is not None:
         outcome = forced
     else:
         # The tool knows which call it is, so what it shows while it runs (an edit's words) lands on its row.
-        call = dataclasses.replace(ctx, tool_use_id=tu["id"], step_key=key)
+        call = dataclasses.replace(ctx, tool_use_id=tu["id"], step_key=key, steps=walked)
         with acting(call) as calls:
             outcome = execute_tool(call, tu)
     tracer.add(
@@ -215,7 +216,8 @@ def _run_tool(
     )
     return ToolRun(
         block={"type": "tool_result", "tool_use_id": tu["id"], "content": outcome.content, "is_error": outcome.is_error},
-        activity={"name": tu["name"], "label": label, "summary": summary, "ok": not outcome.is_error},
+        activity={"name": tu["name"], "label": label, "summary": summary, "ok": not outcome.is_error,
+                  **({"steps": walked} if walked else {})},
         cards=cards,
         usage=used,
     )

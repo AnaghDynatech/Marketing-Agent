@@ -67,6 +67,12 @@ def _plan(payload: dict, **kw) -> pa.PagePlan | None:
     return pa.read_plan(payload, angles=ANGLES, sources=sources, **kw)
 
 
+@pytest.fixture(autouse=True)
+def _writer_alone(monkeypatch):
+    """These tests are about the brief and the writer; the review after them has its own (test_content_page_review)."""
+    monkeypatch.setenv("CONTENT_PAGE_REVIEW", "0")
+
+
 # ---- step 1: the source brief ----------------------------------------------------------------------------------------
 def test_the_brief_reads_every_angle_without_its_example():
     instructions = pa.plan_instructions(

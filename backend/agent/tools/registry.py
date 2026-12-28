@@ -35,9 +35,23 @@ class ToolContext:
     # check_post calls in this run, by (post id, version number): the Assistant's own rounds of fixes (agent/tools/posts.py).
     checks: dict[tuple[int, int], int] = field(default_factory=dict)
 
+    # The steps the running tool call has gone through, [{text, note?}]: shown live, then kept with its row.
+    steps: list[dict[str, str]] = field(default_factory=list)
+
     def emit(self, type_: str, **data: Any) -> None:
         if self.run is not None:
             self.run.emit(type_, **data)
+
+    def step(self, name: str, text: str) -> None:
+        """A step of the running call starts now."""
+        self.steps.append({"text": text})
+        self.emit("progress", key=self.step_key, tool_use_id=self.tool_use_id, step=name, text=text)
+
+    def step_note(self, note: str) -> None:
+        """What came out of the step that is running."""
+        if self.steps:
+            self.steps[-1]["note"] = note
+            self.emit("progress_note", key=self.step_key, tool_use_id=self.tool_use_id, note=note)
 
 
 @dataclass

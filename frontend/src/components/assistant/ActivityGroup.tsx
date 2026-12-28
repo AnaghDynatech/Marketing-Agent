@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Collapse, Loader } from "@mantine/core";
 import { IconAlertCircle, IconChevronDown, IconCircleCheck, IconCircleDashed, IconPencil } from "@tabler/icons-react";
+import type { AssistantStep } from "../../api";
 import { ACTION_TOOLS, type LiveDraft } from "../../lib/agentStream";
 import { clock, useNow } from "./clock";
 import type { ActivityRow } from "./turns";
@@ -89,19 +90,24 @@ function DraftBox({ draft }: { draft: LiveDraft }) {
   );
 }
 
-// The Research Agent's steps while it works: each one appears when it starts, ticked once the next begins.
-function Steps({ steps }: { steps: string[] }) {
+// The steps the Content or Research Agent went through, each with what came out of it. While it works, a step appears
+// when it starts and is ticked once the next begins; afterwards the whole list is in the opened row.
+function Steps({ steps, status }: { steps: AssistantStep[]; status: ActivityRow["status"] }) {
+  const live = status === "running";
   return (
-    <ol className="ui-steps" aria-label="Steps of the run" aria-live="polite">
-      {steps.map((text, i) => {
-        const running = i === steps.length - 1;
+    <ol className="ui-steps" aria-label="Steps of the run" aria-live={live ? "polite" : undefined}>
+      {steps.map(({ text, note }, i) => {
+        const state = i === steps.length - 1 ? status : "ok";
         return (
-          <li key={i} className="ui-steps-item" data-running={running || undefined}>
+          <li key={i} className="ui-steps-item" data-status={state}>
             <span className="ui-steps-icon">
-              <RowIcon status={running ? "running" : "ok"} />
+              <RowIcon status={state} />
             </span>
-            {text}
-            <span className="sr-only">{running ? ", working" : ", done"}</span>
+            <span className="ui-steps-text">
+              {text}
+              <span className="sr-only">, {STATUS_WORD[state].toLowerCase()}</span>
+              {note && <span className="ui-steps-note">{note}</span>}
+            </span>
           </li>
         );
       })}
@@ -147,12 +153,13 @@ export function ActivityGroup({ rows }: { rows: ActivityRow[] }) {
               <span className="ui-activity-label">{r.label}</span>
               {r.summary && <span className="ui-activity-summary">{r.summary}</span>}
               <Elapsed row={r} now={now} />
+              {r.status !== "running" && !!r.steps?.length && <Steps steps={r.steps} status={r.status} />}
             </li>
           ))}
         </ol>
       </Collapse>
       {current?.draft && <DraftBox draft={current.draft} />}
-      {current?.progress && <Steps steps={current.progress} />}
+      {current?.steps && <Steps steps={current.steps} status="running" />}
     </div>
   );
 }

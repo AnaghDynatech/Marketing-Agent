@@ -70,7 +70,7 @@ from app.workflow import (
     version_status,
 )
 from content_agent import citations as cites
-from content_agent import validation
+from content_agent import progress, validation
 from content_agent.config import MAX_VERSIONS_PER_POST, MIN_VERSIONS_PER_POST, load_config
 from content_agent.page_angles import RECENT_POSTS
 from content_agent.edit_client import EditLLM, EditLLMError, edit_caption_problems, without_source_link
@@ -764,6 +764,7 @@ def _generate_for_topic(
             job.updated_at = datetime.now(tz=timezone.utc)
         raise
 
+    progress.step("save", "Saving the post")
     with get_session() as session:
         post = Post(
             owner_id=current_user.id,
@@ -1669,6 +1670,7 @@ def regenerate_version(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     v = versions[0]
+    progress.step("save", "Saving the new version")
     with get_session() as session:
         version = PostVersion(
             post_id=post_id,

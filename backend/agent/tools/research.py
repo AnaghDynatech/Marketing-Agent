@@ -6,8 +6,9 @@ is, so the same rules, records and saved topics apply. It takes a few minutes, i
 
 Who says go: the page's "/" menu (Agents > Research Agent) writes "Run the Research Agent…", and a message that asks
 for the run in those words starts it at once. When the Assistant proposes a run itself, the person gets the
-"Go ahead?" card first. Two things are asked before a run, only when they matter: the industry, when several have
-blog sources, and what to do when today's research is already there (show it, or research again).
+"Go ahead?" card first. Before a run the person is always asked for what they didn't say (the user's wish, 28 Dec 2026):
+the industry, how many topics, and, when today's research is already there, whether to show it or research again. The
+tool names the questions and their options; the model asks them all in one ask_user card.
 
 In that card a person selects the topics they like (app/topic_picks.py; private to them, the same in all their chats).
 list_selected_topics shows only those, and select_topics changes them when they say so in words.
@@ -34,8 +35,8 @@ TIME = "4 to 7 minutes"
 # "Run the Research Agent…" at the start of the person's message: they asked for exactly this.
 ASKED_RE = re.compile(r"^\s*(?:please\s+)?(?:run|start)\s+(?:the\s+)?research\s+agent\b", re.IGNORECASE)
 # Activity rows of calls that only came back with a question for the person: no run was made.
-ASK_INDUSTRY = "Asking which industry"
-ASK_TODAY = "Today's research is already there"
+ASK_FIRST = "Asking what to research"
+ASKED = (ASK_FIRST, "Asking which industry", "Today's research is already there")  # the last two: chats before 28 Dec
 STOPPED = "Stopped: nothing was saved"
 
 
@@ -84,34 +85,45 @@ def _plan(a: dict[str, Any]) -> _Plan | ToolOutcome:
                 "to add blogs on the Sources page."
             )
         names = ", ".join(i.name for i in ready)
-        if asked:
-            found = next((i for i in ready if i.name.lower() == asked.lower()), None)
-            if found is None:
-                return ToolOutcome.error(
-                    f"No research was run: “{asked}” has no blog sources. Research can run for: {names}."
-                )
-        elif len(ready) == 1:
-            found = ready[0]
-        else:
-            return ToolOutcome.text(
-                f"Not run yet: research can run for {names}. Ask the person which one with ask_user, then call "
-                "run_research again with industry.",
-                summary=ASK_INDUSTRY,
+        choice, count = a.get("if_run_today"), a.get("topic_count")
+        found = next((i for i in ready if i.name.lower() == asked.lower()), None) if asked else None
+        if asked and found is None:
+            return ToolOutcome.error(
+                f"No research was run: “{asked}” has no blog sources, and topics are made from them. Research can run "
+                f"for: {names}. Tell the person, and that blogs are added on the Sources page."
             )
-        choice = a.get("if_run_today")
-        if choice is None:
-            today = _todays_run(s, found.id)
-            if today is not None:
-                topics, made = today
-                return ToolOutcome.text(
-                    f"Not run yet: today's research for {found.name} is already there ({topics} "
-                    f"topic{'s' if topics != 1 else ''}, made {_when(made)}). Ask the person with ask_user, in one "
-                    "question with two options: show today's topics (recommended, at once), or research again (takes "
-                    f"{TIME}, and finds only topics not made before). Then call run_research again with if_run_today "
-                    f"“{SHOW}” or “{AGAIN}”.",
-                    summary=ASK_TODAY,
-                )
-        return _Plan(found.name, a.get("topic_count") or MAX_TOPICS_PER_RUN, choice, blogs[found.id])
+        if found is None and choice == SHOW and len(ready) == 1:
+            found = ready[0]  # today's topics can only be this industry's
+        today = {i.name: run for i in ([found] if found else ready) if (run := _todays_run(s, i.id)) is not None}
+        questions = []
+        if found is None:
+            options = [f"“{i.name}” ({blogs[i.id]} blog source{'s' if blogs[i.id] != 1 else ''})" for i in ready[:4]]
+            if len(ready) == 1:
+                options.append("“Another industry” (it needs its blogs added on the Sources page first)")
+            questions.append("Which industry should I research? Options: " + ", ".join(options) + ".")
+        if choice is None and today:
+            there = "; ".join(f"{name}: {topics} topic{'s' if topics != 1 else ''}, made {_when(made)}"
+                              for name, (topics, made) in today.items())
+            questions.append(
+                f"Today's research is already there ({there}). Show it or research again? Options: “Show today's "
+                f"topics” (recommended, at once), “Research again” (takes {TIME}, and finds only topics not made "
+                "before)."
+            )
+        if count is None and choice != SHOW:
+            questions.append(
+                f"How many new topics{', if I research again' if choice is None and today else ''}? Options: "
+                f"“{MAX_TOPICS_PER_RUN}” (recommended), “5”, “3”; they can type any number from {MIN_TOPICS_PER_RUN} "
+                f"to {MAX_TOPICS_PER_RUN}."
+            )
+        if questions:
+            return ToolOutcome.text(
+                "Not run yet. Ask the person this with ask_user, all in ONE call, with these options:\n"
+                + "\n".join(f"{n}. {q}" for n, q in enumerate(questions, 1))
+                + "\nThen call run_research again with everything they said: industry, topic_count, and if_run_today "
+                f"(“{SHOW}” or “{AGAIN}”) when today's research was asked about.",
+                summary=ASK_FIRST,
+            )
+        return _Plan(found.name, count or MAX_TOPICS_PER_RUN, choice, blogs[found.id])
 
 
 def _asked_directly(ctx: ToolContext) -> bool:
@@ -129,7 +141,7 @@ def _asked_directly(ctx: ToolContext) -> bool:
             if (meta.get("confirm") or {}).get("name") == TOOL:
                 return False
             for done in (meta.get("tools") or {}).values():
-                if done.get("name") == TOOL and done.get("summary") not in (ASK_INDUSTRY, ASK_TODAY):
+                if done.get("name") == TOOL and done.get("summary") not in ASKED:
                     return False
     return True
 
@@ -235,15 +247,15 @@ def _found(result: dict[str, Any], made: str) -> ToolOutcome:
     "Run the Research Agent, as the Research Agent page does: it reads the blog sources, writes up to 10 new topics "
     "for LinkedIn posts, checks them against Dynatech's scope, adds more sources and saves them. The person watches "
     "the steps live and gets all the topics as a card in the chat. Call it when the person asks for new topics or to "
-    f"run research; it takes {TIME}. Call it straight away: it works out by itself whether something must be asked "
-    "first (the industry, or whether to show today's topics or research again) and tells you what to ask. To look at "
-    "topics that exist, use list_topics instead.",
+    f"run research; it takes {TIME}. Call it straight away with only what they said: it tells you what to ask them "
+    "first (the industry, how many topics, and whether to show today's topics or research again). Never fill these in "
+    "yourself. To look at topics that exist, use list_topics instead.",
     obj(
         {
-            "industry": {"type": "string", "description": "Only when the person names one, or answered which one"},
+            "industry": {"type": "string", "description": "Only what the person said or answered; never your own guess"},
             "topic_count": {
                 "type": "integer", "minimum": MIN_TOPICS_PER_RUN, "maximum": MAX_TOPICS_PER_RUN,
-                "description": f"How many topics; leave it out for {MAX_TOPICS_PER_RUN}, unless the person said how many",
+                "description": "How many topics. Only what the person said or answered; never your own guess",
             },
             "if_run_today": {
                 "type": "string", "enum": [SHOW, AGAIN],
@@ -270,7 +282,7 @@ def t_run_research(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
     def on_step(name: str, text: str) -> None:
         if ctx.run is not None and ctx.run.cancelled:
             raise progress.ResearchStopped()
-        ctx.emit("progress", key=ctx.step_key, tool_use_id=ctx.tool_use_id, step=name, text=text)
+        ctx.step(name, text)
 
     try:
         with progress.listen(on_step):

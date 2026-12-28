@@ -499,7 +499,7 @@
   width: 56%;
 }
 
-/* ---- The Research Agent's steps under its row while it works ---- */
+/* ---- The Research or Content Agent's steps: under its row while it works, in the opened row afterwards ---- */
 .ui-steps {
   display: grid;
   gap: 6px;
@@ -520,7 +520,7 @@
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
-.ui-steps-item[data-running] {
+.ui-steps-item[data-status='running'] {
   font-weight: 500;
   color: var(--text-primary);
 }
@@ -531,6 +531,25 @@
   width: 16px;
   height: 20px;
   color: var(--status-success-solid);
+}
+.ui-steps-item[data-status='error'] .ui-steps-icon {
+  color: var(--status-danger-solid);
+}
+.ui-steps-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ui-steps-note {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+  color: var(--text-tertiary);
+}
+/* In an opened row, once the run is over: under the row's words, lined up with them. */
+.ui-activity-row > .ui-steps {
+  flex-basis: 100%;
+  margin: 4px 0 4px 24px;
 }
 
 /* ---- Every topic a Research Agent run found, as one card in the chat ---- */

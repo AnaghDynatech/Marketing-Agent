@@ -11,6 +11,7 @@ import {
   type AssistantMessage,
   type AssistantPostCard,
   type AssistantQuestion,
+  type AssistantStep,
   type AssistantTopicsCard,
 } from "../api";
 
@@ -51,8 +52,9 @@ export type AgentEvent =
   | (Base<"questions"> & { message_id: number; tool_use_id: string; questions: AssistantQuestion[] })
   | (Base<"confirm"> & { message_id: number; tool_use_id: string; confirm: AssistantConfirm })
   | (Base<"card"> & { key: string; tool_use_id: string; card: AssistantCard })
-  // A step of the Research Agent starts (backend/agent/tools/research.py).
+  // A step of the Research or Content Agent starts, and then what came out of it (backend/agent/tools/registry.py).
   | (Base<"progress"> & { key: string | null; tool_use_id: string | null; step: string; text: string })
+  | (Base<"progress_note"> & { key: string | null; tool_use_id: string | null; note: string })
   // An edit's words while the editor writes them (backend/agent/tools/posts.py t_edit_post): the whole text so far.
   | (Base<"draft"> & {
       key: string | null;
@@ -203,8 +205,8 @@ export interface LiveTool {
   topicId?: number;
   /** An edit's words as they are written (kept after it finishes, until the post is read again). */
   draft?: LiveDraft;
-  /** The steps the Research Agent has started, in order; the last one is running while the tool runs. */
-  progress?: string[];
+  /** The steps the Research or Content Agent has started, in order; the last one is running while the tool runs. */
+  progress?: AssistantStep[];
 }
 
 /** What an edit (edit_post) has written so far: shown on its row in the chat and in the Post tab. */
@@ -320,7 +322,17 @@ export function applyEvent(run: LiveRun, event: AgentEvent): LiveRun {
       if (!key || !id) return run;
       return updateStep(run, key, (s) => ({
         ...s,
-        tools: s.tools.map((t) => (t.id === id ? { ...t, progress: [...(t.progress ?? []), text] } : t)),
+        tools: s.tools.map((t) => (t.id === id ? { ...t, progress: [...(t.progress ?? []), { text }] } : t)),
+      }));
+    }
+    case "progress_note": {
+      const { key, tool_use_id: id, note } = event;
+      if (!key || !id) return run;
+      return updateStep(run, key, (s) => ({
+        ...s,
+        tools: s.tools.map((t) =>
+          t.id === id ? { ...t, progress: t.progress?.map((p, i, all) => (i === all.length - 1 ? { ...p, note } : p)) } : t,
+        ),
       }));
     }
     case "draft": {
