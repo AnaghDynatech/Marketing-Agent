@@ -25,6 +25,7 @@ import { PostTab, type PostTabChange, type PostTabDraft, type PostTabImage } fro
 import { quoteBlock, type ParagraphQuote } from "../components/assistant/quote";
 import { Thread, ThreadWelcome } from "../components/assistant/Thread";
 import { TopicTab } from "../components/assistant/TopicTab";
+import { usePromptHistory } from "../components/assistant/history";
 import { buildTurns, cardVideoIds, reviewCardCount } from "../components/assistant/turns";
 import { WorkPanel, type PanelTab } from "../components/assistant/WorkPanel";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
@@ -395,6 +396,7 @@ export default function Assistant() {
 
   const streaming = live?.status === "streaming";
   const turns = useMemo(() => buildTurns(chat?.messages ?? [], live, lastNotices), [chat, live, lastNotices]);
+  const history = usePromptHistory(token, chatId, turns);
   const { decision, dialogs: decisionDialogs } = useReviewDecision(token);
   const { videos, dialogs: videoDialogs } = useChatVideos(token, cardVideoIds(turns), decision);
   const pendingReviews = usePendingReviews(token, reviewCardCount(turns), decision.decided);
@@ -759,6 +761,7 @@ export default function Assistant() {
               fileNote={chatFiles.note}
               quote={activeQuote}
               commandContext={commandContext}
+              history={history}
               onDismissFileNote={chatFiles.dismissNote}
               onAddFiles={(picked) => void chatFiles.add(picked)}
               onRemoveFile={(file) => void chatFiles.removeChip(file)}

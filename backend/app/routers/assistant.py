@@ -36,6 +36,7 @@ from app.db.models import AgentConversation, AgentFile, AgentMessage, AgentNote,
 router = APIRouter(prefix="/assistant", tags=["assistant"])
 
 PING_SECONDS = 15
+RECENT_PROMPTS = 100  # messages the up arrow can bring back from the person's chats
 POLL_SECONDS = 0.1
 
 
@@ -94,6 +95,23 @@ def list_chats(user: CurrentUser = Depends(get_current_user)) -> list[dict]:
             .all()
         )
         return [_chat_dict(c) for c in rows]
+
+
+@router.get("/prompts")
+def list_prompts(user: CurrentUser = Depends(get_current_user)) -> list[str]:
+    """The person's own latest messages in all their chats, oldest first: the up arrow in the message box brings them
+    back. Never anyone else's."""
+    with store.get_session() as s:
+        rows = (
+            s.query(AgentMessage.content)
+            .join(AgentConversation, AgentConversation.id == AgentMessage.conversation_id)
+            .filter(AgentConversation.user_id == user.id, AgentMessage.role == "user")
+            .order_by(AgentMessage.id.desc())
+            .limit(RECENT_PROMPTS)
+            .all()
+        )
+    texts = ["".join(b.get("text", "") for b in content or [] if b.get("type") == "text") for (content,) in rows]
+    return [t for t in reversed(texts) if t.strip()]
 
 
 @router.post("/conversations", status_code=201)

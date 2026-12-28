@@ -5,9 +5,11 @@ import { IconArrowUp, IconPlayerStopFilled, IconPlus, IconQuote, IconSlash, Icon
 import type { ComposerFile } from "../../lib/useChatFiles";
 import { IconButton } from "../ui/IconButton";
 import { commandList, matchCommands, type Command, type CommandContext } from "./commands";
+import { caretEdge } from "./caret";
 import { ComposerFiles } from "./FileChips";
 import { AddFilesMenu, type FilePickers } from "./FilesTab";
 import { type Picked } from "./files";
+import { joinPrompts } from "./history";
 import type { ParagraphQuote } from "./quote";
 import { SlashMenu } from "./SlashMenu";
 
@@ -20,7 +22,8 @@ const TYPED_COMMAND_RE = /^\/(\S*)$/;
 // Shift+Enter starts a new line; typing "/" at the start lists the commands. Send waits until the files are uploaded,
 // and a message can be files alone. While the Assistant is answering, Stop takes the place of Send; while it waits for
 // answers, what is sent here is taken as the answer; while it waits for a go-ahead, it means "not that, do this".
-// Alt+X puts the cursor here from anywhere on the page.
+// Alt+X puts the cursor here from anywhere on the page. The up arrow, on the first line, brings back the person's earlier
+// messages one by one, to send again or change; the down arrow goes back towards what they were typing.
 export const Composer = forwardRef<
   HTMLTextAreaElement,
   {
@@ -43,6 +46,8 @@ export const Composer = forwardRef<
     quote: ParagraphQuote | null;
     /** What the "/" commands may name (the post shown in the work panel). */
     commandContext: CommandContext;
+    /** The person's earlier messages, oldest first. */
+    history: string[];
     onDismissFileNote: () => void;
     onAddFiles: (picked: Picked[]) => void;
     onRemoveFile: (file: ComposerFile) => void;
@@ -65,6 +70,7 @@ export const Composer = forwardRef<
     fileNote,
     quote,
     commandContext,
+    history,
     onDismissFileNote,
     onAddFiles,
     onRemoveFile,
@@ -86,6 +92,10 @@ export const Composer = forwardRef<
   const merged = useMergedRef(ref, input);
   const pickers = useRef<FilePickers>(null);
   const menuId = useId();
+  // What was sent from this box, also as an answer, so it comes back first. And the walk through earlier messages, while
+  // the arrows are used: where it is, and what was being typed (after the newest one).
+  const sent = useRef<string[]>([]);
+  const walk = useRef<{ list: string[]; at: number; draft: string } | null>(null);
 
   // Works from other text fields too (the empty list), but not behind an open popup or drawer.
   useHotkeys(
@@ -115,12 +125,32 @@ export const Composer = forwardRef<
       el.setSelectionRange(pos, pos);
     });
 
+  // One step back (-1) or forward through the earlier messages. False when there is nowhere to go: the arrow then only
+  // moves the caret.
+  const recall = (step: -1 | 1): boolean => {
+    let w = walk.current;
+    if (!w) {
+      if (step === 1) return false;
+      const list = joinPrompts(history, sent.current).filter((p) => p !== text.trim());
+      w = { list, at: list.length, draft: text };
+    }
+    const at = w.at + step;
+    if (at < 0 || at > w.list.length) return false;
+    const words = at === w.list.length ? w.draft : w.list[at];
+    walk.current = at === w.list.length ? null : { ...w, at };
+    setText(words);
+    setDismissed(TYPED_COMMAND_RE.test(words) ? words : null); // it doesn't open the commands list
+    caretAt(null);
+    return true;
+  };
+
   const closeMenu = () => {
     setByButton(false);
     if (typed) setDismissed(text);
   };
 
   const choose = (command: Command) => {
+    walk.current = null;
     setByButton(false);
     setDismissed(null);
     setActive(0);
@@ -140,7 +170,11 @@ export const Composer = forwardRef<
 
   const send = async () => {
     if (!canSend) return;
-    if (await onSend(text.trim())) setText("");
+    const words = text.trim();
+    if (!(await onSend(words))) return;
+    if (words) sent.current.push(words);
+    walk.current = null;
+    setText("");
   };
 
   const hint = stoppingAgent
@@ -151,7 +185,7 @@ export const Composer = forwardRef<
     ? "Stopping after the current step: a post being made or changed always finishes first."
     : filesBusy
       ? "Uploading the files: Send waits until they are ready."
-      : "Enter to send · Shift+Enter for a new line · Alt+X to type here · It asks before it makes, rewrites or submits a post, and can't approve, schedule or post.";
+      : "Enter to send · Shift+Enter for a new line · ↑ for your earlier messages · Alt+X to type here · It asks before it makes, sends, posts or removes something, and can't approve.";
 
   const placeholder = waitingForGoAhead
     ? "Press Go ahead above, or type what to do instead…"
@@ -229,6 +263,7 @@ export const Composer = forwardRef<
           onChange={(e) => {
             const value = e.currentTarget.value;
             setText(value);
+            walk.current = null; // changed: it is their own text now, and the walk starts again from it
             setActive(0);
             if (dismissed !== null && !value.startsWith(dismissed)) setDismissed(null);
           }}
@@ -268,6 +303,17 @@ export const Composer = forwardRef<
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               void send();
+              return;
+            }
+            const plain = !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey;
+            if ((e.key === "ArrowUp" || e.key === "ArrowDown") && plain) {
+              const el = e.currentTarget;
+              if (el.selectionStart !== el.selectionEnd) return;
+              const up = e.key === "ArrowUp";
+              // A long message just brought back (caret still at its end) doesn't hold the arrows up.
+              const walking = walk.current !== null && el.selectionStart === el.value.length;
+              if (!walking && !(up ? caretEdge(el).firstLine : walk.current && caretEdge(el).lastLine)) return;
+              if (recall(up ? -1 : 1)) e.preventDefault();
             }
           }}
           error={text.length > MAX_CHARS ? `At most ${MAX_CHARS.toLocaleString()} characters.` : undefined}

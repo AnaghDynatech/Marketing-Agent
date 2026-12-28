@@ -2110,6 +2110,11 @@ export function listAssistantChats(token: string): Promise<AssistantChat[]> {
   return request<AssistantChat[]>("/assistant/conversations", {}, token);
 }
 
+/** The person's own latest messages in all their chats, oldest first. */
+export function listAssistantPrompts(token: string): Promise<string[]> {
+  return request<string[]>("/assistant/prompts", {}, token);
+}
+
 export function createAssistantChat(token: string, title?: string): Promise<AssistantChat> {
   return request<AssistantChat>("/assistant/conversations", { method: "POST", body: JSON.stringify({ title }) }, token);
 }

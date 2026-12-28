@@ -114,6 +114,17 @@ def test_someone_elses_chat_is_not_found(api):
     assert api.as_(MIA).get(f"/assistant/conversations/{chat_id}").status_code == 404  # roles don't open chats
 
 
+def test_the_up_arrow_gets_only_the_persons_own_messages_oldest_first(api):
+    use_model(*[text_response("Hi") for _ in range(3)])
+    first = api.post("/assistant/conversations", json={"title": "One"}).json()["id"]
+    second = api.post("/assistant/conversations", json={"title": "Two"}).json()["id"]
+    send(api, first, "Show my topics")
+    send(api, second, "Make it shorter")
+    send(api, first, "And the videos?")
+    assert api.get("/assistant/prompts").json() == ["Show my topics", "Make it shorter", "And the videos?"]
+    assert api.as_(JOY).get("/assistant/prompts").json() == []
+
+
 def test_questions_and_answers(api):
     use_model(tool_response(("ask_user", QUESTION)), text_response("LinkedIn it is."))
     chat_id = api.post("/assistant/conversations", json={}).json()["id"]
