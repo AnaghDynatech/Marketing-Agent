@@ -61,6 +61,14 @@ export const GROUP_ORDER: CommandGroup[] = ["Agents", "Posts", "Look up", "Files
 export const imageRequest = (postId: number, version: number | null) =>
   `Generate the image for post ${postId}${version ? ` version ${version}` : ""}.`;
 
+/** What asks to put an approved post on LinkedIn, now or at a time (India time, "YYYY-MM-DD HH:mm"). Both always show a
+ * "Go ahead?" card first (backend/agent/tools/posts.py). */
+export const publishRequest = (postId: number) => `Publish post ${postId} on LinkedIn now.`;
+export const scheduleRequest = (postId: number, whenIst: string) => `Schedule post ${postId} for ${whenIst} (India time).`;
+
+/** Asks to take a posted post off LinkedIn (Marketing Head, Director, Admin); it asks first too. */
+export const removeRequest = (postId: number) => `Remove post ${postId} from LinkedIn.`;
+
 export function commandList({ post, hasFiles }: CommandContext): Command[] {
   const ref = post ? `post ${post.id}${post.version ? ` version ${post.version}` : ""}` : null;
   const list: (Command | false)[] = [
@@ -146,6 +154,34 @@ export function commandList({ post, hasFiles }: CommandContext): Command[] {
       text: ref ? `Submit ${ref} for review.` : "Submit post ",
     },
     {
+      name: "publish",
+      group: "Posts",
+      icon: IconBrandLinkedin,
+      title: post ? `Put post ${post.id} on LinkedIn now` : "Put a post on LinkedIn now",
+      hint: post
+        ? "Once the Director approved it; it asks you first"
+        : "Shows the approved posts to pick from; it asks you first",
+      text: post ? publishRequest(post.id) : "Publish a post on LinkedIn now.",
+    },
+    {
+      name: "schedule",
+      group: "Posts",
+      icon: IconCalendarEvent,
+      title: post ? `Schedule post ${post.id}` : "Schedule a post",
+      hint: post
+        ? "Say the day and the time (India time); it asks you first"
+        : "Shows the approved posts to pick from; it asks you first",
+      text: post ? `Schedule post ${post.id} for ` : "Schedule a post on LinkedIn.",
+    },
+    {
+      name: "remove-post",
+      group: "Posts",
+      icon: IconLinkOff,
+      title: "Remove a post from LinkedIn",
+      hint: "Marketing Head, Director or Admin; pick the post, and it asks you first",
+      text: "Remove a post from LinkedIn.",
+    },
+    {
       name: "caption",
       group: "Posts",
       icon: IconVideo,
@@ -187,6 +223,14 @@ export function commandList({ post, hasFiles }: CommandContext): Command[] {
     },
     { name: "topics", group: "Look up", icon: IconBulb, title: "Find topics to post about", text: "Show me the best topics from the last two weeks." },
     { name: "posts", group: "Look up", icon: IconFileText, title: "Find posts", text: "Show me my posts that are still being written." },
+    {
+      name: "approved",
+      group: "Look up",
+      icon: IconBrandLinkedin,
+      title: "Approved posts",
+      hint: "Ready to post; click one to see it, post it or schedule it",
+      text: "Show the approved posts that are ready to post.",
+    },
     {
       name: "pending",
       group: "Look up",

@@ -8,12 +8,16 @@ new version (save_as), as the person chooses once per chat (agent/context.py edi
 Assistant asks them); a change can be to one paragraph only (edit_post's paragraph). Files from the chat (agent/files.py) can be extra sources of a post: they stay its sources, and
 a post can be made from files alone (a topic added by hand from them). A version's image is made at once when the
 person asks for it (the "/" menu, the Post tab's button, or their own words); replacing an image asks first.
-Approving, scheduling, posting and deleting are not tools: people do them on their pages.
+A post the Director approved can be posted on LinkedIn or scheduled from the chat, and a posted one deleted from
+LinkedIn (Marketing Head, Director, Admin), always after the person's go-ahead; without a post named, they get a card of
+the posts to pick from. Approving and deleting a post in the app are not tools: people do them on their pages.
 """
 from __future__ import annotations
 
 import difflib
 import re
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
@@ -22,10 +26,18 @@ from agent import files as chat_files
 from agent import store
 from agent.acting import current_user
 from agent.outcome import ToolOutcome
+from agent.tools import read
+from agent.tools.posting import TIME_IST, account, asked_time, at_that_time, ist
 from agent.tools.registry import STR, ConfirmPreview, ToolContext, obj, register
+from app import linkedin, linkedin_posting
 from app.content_rules import default_versions_per_post, find_angle, load_rules
-from app.db.models import AgentFile, AgentMessage, Platform, Post, PostPlatform, PostVersion, Topic
-from app.workflow import AWAITING, DRAFTING
+from app.db.models import (
+    AgentFile, AgentMessage, Platform, Post, PostPlatform, PostVersion, SelectedContent, Topic,
+)
+from app.storage import resolve_generated_image_path
+from app.workflow import (
+    ATTEMPT_SENDING, ATTEMPT_UNKNOWN, AWAITING, DRAFTING, LINKEDIN_REMOVE_ROLES, POSTABLE_STATUSES, POSTED, attempt_state,
+)
 from content_agent import citations as cites
 from content_agent import post_check, progress, validation
 from content_agent.edit_client import is_length_problem
@@ -1022,4 +1034,301 @@ def t_submit_for_review(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
         f"notified. It is now in {pf.get('status')} and waits on the Approvals page. Open: /content/posts/{view['id']}",
         summary=f"Sent post {view['id']} for review",
         cards=[_card(view, pf, a["version_number"], "submitted")],
+    )
+
+
+# ---------------------------------------------------------------------------
+# posting it on LinkedIn, now or at a time, and taking it off again
+
+PICK_LIMIT = 20  # posts in the card when the person didn't say which one
+
+
+@dataclass(frozen=True)
+class _Approved:
+    view: dict[str, Any]
+    version: int
+    text: str  # the caption and hashtags, as LinkedIn shows them
+    scheduled_for: datetime | None
+
+
+def _approved(post_id: int) -> _Approved | ToolOutcome:
+    """The approved post that can be posted or scheduled now, with the text the Director approved, or why it can't be."""
+    view = _view(post_id)
+    if isinstance(view, ToolOutcome):
+        return view
+    pf = _linkedin(view)
+    if pf is None:
+        return ToolOutcome.error(f"Post {post_id} has no {PLATFORM} version.")
+    if pf.get("status") == POSTED or pf.get("posted_at"):
+        link = f" Its link: {pf['post_url']}" if pf.get("post_url") else ""
+        return ToolOutcome.error(f"Not done: post {post_id} is already posted on LinkedIn.{link} Tell the person.")
+    if pf.get("status") not in POSTABLE_STATUSES:
+        return ToolOutcome.error(
+            f"Not done: post {post_id} is in {pf.get('status')}. A post can be posted or scheduled only after Marketing "
+            "and the Director approved it. Tell the person."
+        )
+    with store.get_session() as s:
+        row = (
+            s.query(PostPlatform).join(Platform, Platform.id == PostPlatform.platform_id)
+            .filter(PostPlatform.post_id == post_id, Platform.name == PLATFORM).one()
+        )
+        chosen = (
+            s.query(SelectedContent)
+            .filter_by(post_id=post_id, platform_id=row.platform_id, version_number=pf.get("approved_version"))
+            .order_by(SelectedContent.id.desc()).first()
+        )
+        if chosen is None:
+            return ToolOutcome.error(f"Not done: post {post_id} has no approved version to post. Tell the person.")
+        if not chosen.image_link or not resolve_generated_image_path(chosen.image_link).is_file():
+            return ToolOutcome.error(
+                f"Not done: the approved version of post {post_id} has no image, and a post goes on LinkedIn with one. "
+                "Tell the person to make it on the Content page first."
+            )
+        last = linkedin_posting.latest_attempt(s, row.id)
+        state = attempt_state(last.state, last.attempted_at) if last else None
+        if state == ATTEMPT_SENDING:
+            return ToolOutcome.error("Not done: the app is posting this post on LinkedIn right now. Tell the person.")
+        if state == ATTEMPT_UNKNOWN:
+            return ToolOutcome.error(
+                "Not done: LinkedIn didn't confirm the last try, so the post may be there already. Tell the person to "
+                "look on LinkedIn, and then to press Post on the Approved page: it lets them mark it as posted or try "
+                "again."
+            )
+        text = linkedin.plain_text(chosen.caption, chosen.hashtags)
+        if len(text) > linkedin.MAX_COMMENTARY_CHARS:
+            return ToolOutcome.error(
+                f"Not done: the caption and hashtags are longer than LinkedIn allows ({linkedin.MAX_COMMENTARY_CHARS:,} "
+                "characters). Tell the person."
+            )
+        return _Approved(view, chosen.version_number, text, row.scheduled_for)
+
+
+def _pick(purpose: str) -> ToolOutcome:
+    """The posts to pick from when the person didn't name one, in a card: the approved ones, or the ones on LinkedIn."""
+    statuses, what = (((POSTED,), "on LinkedIn") if purpose == "remove" else (POSTABLE_STATUSES, "approved and not posted yet"))
+    found = read.find_posts([], statuses)
+    if not found:
+        return ToolOutcome.text(f"Nothing done: no post is {what}. Tell the person.", summary="No post to pick from")
+    card = read.posts_card(purpose, found, PICK_LIMIT)
+    return ToolOutcome.text(
+        f"Nothing done yet: the person has to pick the post. These are {what}, newest first:\n"
+        + "\n".join(f.line for f in found[:PICK_LIMIT]) + "\n\n" + read.SEEN_IN_CARD
+        + " Say they can pick one there, and don't ask with ask_user. If they answer in words instead (its name, 'the "
+        "first one'), call this again with that post's id, and with the time if they gave one.",
+        summary=f"{len(found)} post{'' if len(found) == 1 else 's'} to pick from",
+        cards=[card],
+    )
+
+
+def _posting_lines(found: _Approved) -> tuple[str, str]:
+    """The post and what goes out, for its card."""
+    return (f"Post {found.view['id']} · “{_title(found.view)}”",
+            f"Version {found.version}, as the Director approved it, with its image:\n{found.text}")
+
+
+def _named(action: str, a: dict[str, Any], rest: str = "") -> str:
+    return f"{action} post {a['post_id']}{rest}" if a.get("post_id") else f"{action} the post{rest}"
+
+
+def _preview_publish(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | ToolOutcome:
+    if a.get("post_id") is None:
+        return _pick("publish")
+    found = _approved(a["post_id"])
+    if isinstance(found, ToolOutcome):
+        return found
+    status = linkedin.status()
+    if not status["can_post"]:
+        return ToolOutcome.error(
+            f"Not posted: the app can't post on LinkedIn now. {status.get('message') or ''} Tell the person; they can "
+            "still post it by hand from the Approved page."
+        )
+    post, text = _posting_lines(found)
+    return ConfirmPreview(
+        title="Post this on LinkedIn now?",
+        lines=[post, f"Posted on {account(status)}, where everyone can see it", text, "Takes about a minute."],
+        warnings=[f"It is scheduled for {ist(found.scheduled_for)}. Posting it now replaces that."]
+        if found.scheduled_for else [],
+    )
+
+
+@register(
+    "publish_post",
+    "Post an approved post on LinkedIn now, with the caption and image the Director approved, as Post on the Approved "
+    "page does. Everyone on LinkedIn sees it. Anyone may, once Marketing and the Director approved it. The app shows what "
+    "is posted, and where, and asks the person to go ahead first, so don't ask them yourself. Call it only when the "
+    "person clearly asks to post an existing post on LinkedIn now; for a later time use schedule_post, to write a new "
+    "post use generate_post, and for a video post_video. When they didn't say which post, call it straight away without "
+    "an id: they get the approved posts in a card to pick from. Never pick one for them.",
+    obj({"post_id": {"type": "integer"}}, []),
+    label=lambda a: _named("Posting", a, " on LinkedIn"),
+    confirm=_preview_publish,
+)
+def t_publish_post(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
+    from app.routers import linkedin as router
+
+    if a.get("post_id") is None:
+        return _pick("publish")
+    found = _approved(a["post_id"])  # again: it may have changed while the card waited
+    if isinstance(found, ToolOutcome):
+        return found
+    try:
+        outcome = router.publish_post(a["post_id"], router.PublishRequest(), current_user(ctx))
+    except HTTPException as e:
+        return ToolOutcome.error(f"Not posted: {e.detail} Tell the person in plain words.")
+    if outcome["state"] == "unknown":
+        return ToolOutcome.error(
+            "LinkedIn didn't confirm it, so the post may or may not be on LinkedIn. Don't call this again. Tell the "
+            "person to look on LinkedIn, and then to press Post on the Approved page: it lets them mark it as posted or "
+            "try again."
+        )
+    if outcome["state"] != "posted":
+        return ToolOutcome.error(
+            f"Not posted: LinkedIn refused it, and nothing is on LinkedIn. The reason: {outcome['message']} Tell the "
+            "person in plain words, and don't try again unless they ask."
+        )
+    view = _view(a["post_id"])
+    if isinstance(view, ToolOutcome):  # deleted meanwhile; it is on LinkedIn all the same
+        view = found.view
+    link = outcome.get("post_url")
+    card = _card(view, _linkedin(view) or {}, found.version, "posted")
+    if link:
+        card["post_url"] = link
+    return ToolOutcome.text(
+        f"Post {view['id']} ({_title(view)}): {outcome['message']} Its link: {link or 'not known'}. The person sees it in "
+        "a card. Say in one short sentence that it is on LinkedIn.",
+        summary="Posted on LinkedIn",
+        cards=[card],
+    )
+
+
+def _preview_schedule(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | ToolOutcome:
+    if a.get("post_id") is None:
+        return _pick("schedule")
+    found = _approved(a["post_id"])
+    if isinstance(found, ToolOutcome):
+        return found
+    when = asked_time(a)
+    if isinstance(when, ToolOutcome):
+        return when
+    how, cant_now = at_that_time(linkedin.status())
+    warnings = [cant_now] if cant_now else []
+    if found.scheduled_for:
+        warnings.append(f"It is scheduled for {ist(found.scheduled_for)} now. This changes the time.")
+    post, text = _posting_lines(found)
+    return ConfirmPreview(
+        title="Change the time of this post?" if found.scheduled_for else "Schedule this post?",
+        lines=[post, f"Time: {ist(when)}", how, text],
+        warnings=warnings,
+    )
+
+
+@register(
+    "schedule_post",
+    "Schedule an approved post, or change its time: the app posts it on LinkedIn by itself at that time, with the caption "
+    "and image the Director approved. Anyone may, once Marketing and the Director approved it. The app shows the time and "
+    "the post and asks the person to go ahead first, so don't ask them yourself. Without a time, call it with the post "
+    "only: it tells you the time now, and to ask the person. When they didn't say which post, call it straight away "
+    "without an id: they get the approved posts in a card to pick from. For a video use schedule_video.",
+    obj({"post_id": {"type": "integer"}, "time_ist": TIME_IST}, []),
+    label=lambda a: _named("Scheduling", a),
+    confirm=_preview_schedule,
+)
+def t_schedule_post(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
+    if a.get("post_id") is None:
+        return _pick("schedule")
+    found = _approved(a["post_id"])
+    if isinstance(found, ToolOutcome):
+        return found
+    when = asked_time(a)  # again: the time may have passed while the card waited
+    if isinstance(when, ToolOutcome):
+        return when
+    content = _content()
+    try:
+        view = content.schedule_post(
+            a["post_id"], content.ScheduleRequest(platform=PLATFORM, scheduled_at_ist=a["time_ist"]), current_user(ctx)
+        )
+    except HTTPException as e:
+        return ToolOutcome.error(f"Not scheduled: {e.detail} Tell the person in plain words.")
+    return ToolOutcome.text(
+        f"Scheduled post {view['id']} ({_title(view)}) for {ist(when)}. The person sees it in a card. Say the day and time "
+        "in one short sentence. They can ask for another time here, or cancel it on the Approved page.",
+        summary=f"Scheduled for {ist(when)}",
+        cards=[_card(view, _linkedin(view) or {}, found.version, "scheduled")],
+    )
+
+
+def _posted(ctx: ToolContext, a: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | ToolOutcome:
+    """(post, its LinkedIn part) of the post to delete from LinkedIn, or why it can't be."""
+    if ctx.user_role not in LINKEDIN_REMOVE_ROLES:  # the router's own role check doesn't run when it's called from here
+        return ToolOutcome.error("Not deleted: only a Marketing Head, a Director or an Admin can take a post off "
+                                 "LinkedIn. Tell the person to ask one of them.")
+    if a.get("post_id") is None:
+        return _pick("remove")
+    view = _view(a["post_id"])
+    if isinstance(view, ToolOutcome):
+        return view
+    pf = _linkedin(view)
+    if pf is None or not pf.get("posted_at"):
+        return ToolOutcome.error(f"Not deleted: post {a['post_id']} isn't on LinkedIn from the app. Tell the person.")
+    with store.get_session() as s:
+        known_id = (
+            s.query(PostPlatform.platform_post_id).join(Platform, Platform.id == PostPlatform.platform_id)
+            .filter(PostPlatform.post_id == a["post_id"], Platform.name == PLATFORM).scalar()
+        )
+    if linkedin.deletable_urn(known_id, pf.get("post_url")) is None:
+        return ToolOutcome.error(
+            "Not deleted: it was posted by hand, so the app doesn't know which LinkedIn post it is. Tell the person to "
+            "delete it on LinkedIn themselves, and then to press Move back on the Approved page, which puts it back in "
+            "Ready to post in the app."
+        )
+    return view, pf
+
+
+def _preview_remove(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | ToolOutcome:
+    found = _posted(ctx, a)
+    if isinstance(found, ToolOutcome):
+        return found
+    view, pf = found
+    by = f" by {pf['posted_by']}" if pf.get("posted_by") else ""
+    return ConfirmPreview(
+        title="Delete this post from LinkedIn?",
+        lines=[
+            f"Post {view['id']} · “{_title(view)}”",
+            f"Posted {ist(datetime.fromisoformat(pf['posted_at']))}{by}",
+            "In the app it goes back to Ready to post, so it can be posted again",
+        ],
+        warnings=["The post is deleted on LinkedIn with its likes and comments. They can't be brought back."],
+    )
+
+
+@register(
+    "remove_post_from_linkedin",
+    "Delete a posted post from LinkedIn; in the app it goes back to Ready to post. Only for a Marketing Head, a Director "
+    "or an Admin. The app shows which post and asks the person to go ahead first, so don't ask them that yourself. Call "
+    "it only when the person clearly asks to delete or remove a post from LinkedIn. When they didn't say which one, call "
+    "it straight away without an id: they get the posted ones in a card to pick from. Never pick one for them. For a "
+    "video use remove_video_from_linkedin.",
+    obj({"post_id": {"type": "integer"}}, []),
+    label=lambda a: _named("Deleting", a, " from LinkedIn"),
+    confirm=_preview_remove,
+)
+def t_remove_post_from_linkedin(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
+    from app.routers import linkedin as router
+
+    found = _posted(ctx, a)  # again: it may have changed while the card waited
+    if isinstance(found, ToolOutcome):
+        return found
+    view, pf = found
+    try:
+        router.remove_post(a["post_id"], router.RemoveRequest(), current_user(ctx))
+    except HTTPException as e:
+        return ToolOutcome.error(f"Not deleted: {e.detail} Tell the person in plain words.")
+    now = _view(a["post_id"])
+    if isinstance(now, ToolOutcome):  # deleted in the app meanwhile
+        now = view
+    return ToolOutcome.text(
+        f"Deleted post {view['id']} ({_title(view)}) from LinkedIn. It is back in Ready to post in the app, not "
+        "scheduled. Say so in one short sentence.",
+        summary="Deleted from LinkedIn",
+        cards=[_card(now, _linkedin(now) or pf, pf.get("approved_version"), "removed")],
     )

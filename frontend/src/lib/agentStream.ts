@@ -11,6 +11,7 @@ import {
   type AssistantConfirm,
   type AssistantMessage,
   type AssistantPostCard,
+  type AssistantPostListCard,
   type AssistantReviewsCard,
   type AssistantQuestion,
   type AssistantStep,
@@ -30,6 +31,9 @@ export const ACTION_TOOLS: ReadonlySet<string> = new Set([
   "set_hashtags",
   "generate_image",
   "submit_for_review",
+  "publish_post",
+  "schedule_post",
+  "remove_post_from_linkedin",
   "change_content_setting",
   "run_research",
   "run_video_agent",
@@ -254,6 +258,8 @@ export interface LiveStep {
   videoCards: (AssistantVideosCard | AssistantCaptionCard)[];
   /** Approval requests waiting for the person, or sent by them. */
   reviewCards: AssistantReviewsCard[];
+  /** Posts to look at, or to pick one from. */
+  postListCards: AssistantPostListCard[];
   done: boolean;
   stopped: boolean;
 }
@@ -309,6 +315,7 @@ export function applyEvent(run: LiveRun, event: AgentEvent): LiveRun {
             topicCards: [],
             videoCards: [],
             reviewCards: [],
+            postListCards: [],
             done: false,
             stopped: false,
           },
@@ -347,6 +354,7 @@ export function applyEvent(run: LiveRun, event: AgentEvent): LiveRun {
         if (card.kind === "topics") return { ...s, topicCards: [...s.topicCards, card] };
         if (card.kind === "videos" || card.kind === "caption") return { ...s, videoCards: [...s.videoCards, card] };
         if (card.kind === "reviews") return { ...s, reviewCards: [...s.reviewCards, card] };
+        if (card.kind === "post_list") return { ...s, postListCards: [...s.postListCards, card] };
         return { ...s, cards: [...s.cards, card] };
       });
     }

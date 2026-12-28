@@ -185,6 +185,20 @@ def stream_of(*events):
     return iter(events)
 
 
+def test_two_messages_in_one_reply_are_two_paragraphs(monkeypatch):
+    final = response(message_item("Which one?"), message_item("Pick a post."))
+    events = stream_of(
+        NS(type="response.output_text.delta", output_index=0, delta="Which "),
+        NS(type="response.output_text.delta", output_index=0, delta="one?"),
+        NS(type="response.output_text.delta", output_index=1, delta="Pick a post."),
+        NS(type="response.completed", response=final),
+    )
+    p, _ = provider(monkeypatch, [events])
+    out = list(p.stream(system="rules", messages=[ChatMessage("user", [{"type": "text", "text": "x"}])]))
+    assert "".join(e.text for e in out if e.type == "text") == "Which one?\n\nPick a post."
+    assert response_to_llm(final, "azure_openai", "m").content == [{"type": "text", "text": "Which one?\n\nPick a post."}]
+
+
 def test_streaming_text_and_tool_calls(monkeypatch):
     final = response(message_item("Hi there"), call_item("list_topics", "{}"))
     events = stream_of(

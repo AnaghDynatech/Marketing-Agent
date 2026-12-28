@@ -1670,8 +1670,9 @@ export function imageUrl(path: string): string {
   return `${API_BASE_URL}${path}`;
 }
 
-export function listSelectedContent(industry: string): Promise<SelectedContentItem[]> {
-  return request<SelectedContentItem[]>(`/content/selected?${new URLSearchParams({ industry })}`);
+export function listSelectedContent(industry?: string): Promise<SelectedContentItem[]> {
+  const query = industry ? `?${new URLSearchParams({ industry })}` : "";
+  return request<SelectedContentItem[]>(`/content/selected${query}`);
 }
 
 export interface AssetItem {
@@ -1887,14 +1888,17 @@ export interface AssistantConfirm {
 export interface AssistantPostCard {
   kind: "post";
   /** made: a new post · changed: a new version from an edit · edited: a change made in the version itself ·
-   * hashtags: a version's hashtags · image: a version's image was made · submitted: sent for review */
-  action: "made" | "changed" | "edited" | "hashtags" | "image" | "submitted";
+   * hashtags: a version's hashtags · image: a version's image was made · submitted: sent for review ·
+   * posted: put on LinkedIn · scheduled: a time to post it was set · removed: deleted from LinkedIn */
+  action: "made" | "changed" | "edited" | "hashtags" | "image" | "submitted" | "posted" | "scheduled" | "removed";
   post_id: number;
   title: string;
   status: string;
   /** The version made or changed; null when a whole post was made. */
   version_number: number | null;
   versions: number;
+  /** The post on LinkedIn (posted cards, when LinkedIn gave its link). */
+  post_url?: string;
   /** An edit's before and after (edited and changed cards; none on cards saved before 23 Dec 2026). */
   change?: AssistantPostChange;
 }
@@ -1986,12 +1990,35 @@ export interface AssistantReviewsCard {
   items: PendingReview[];
 }
 
+/** One post in the chat's posts card, as it was when the card was made (backend/agent/tools/read.py find_posts). */
+export interface AssistantListedPost {
+  post_id: number;
+  title: string;
+  status: string;
+  /** The approved version, else the chosen or first one; null when it has none. */
+  version_number: number | null;
+  /** The start of its caption. */
+  caption: string;
+  scheduled_for: string | null;
+  posted_at: string | null;
+  post_url: string | null;
+}
+
+/** Posts the person asked to see (found), or picks one from to post, schedule or take off LinkedIn. */
+export interface AssistantPostListCard {
+  kind: "post_list";
+  purpose: "found" | "publish" | "schedule" | "remove";
+  total: number;
+  posts: AssistantListedPost[];
+}
+
 export type AssistantCard =
   | AssistantPostCard
   | AssistantTopicsCard
   | AssistantVideosCard
   | AssistantCaptionCard
-  | AssistantReviewsCard;
+  | AssistantReviewsCard
+  | AssistantPostListCard;
 
 /** One piece of an edit's before and after: a run of unchanged paragraphs (counted only), or a paragraph taken out or
  * put in. */

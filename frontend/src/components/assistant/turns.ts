@@ -8,6 +8,7 @@ import type {
   AssistantFileRef,
   AssistantMessage,
   AssistantPostCard,
+  AssistantPostListCard,
   AssistantQuestion,
   AssistantReviewsCard,
   AssistantStep,
@@ -61,6 +62,7 @@ export type Segment =
   | { kind: "videos"; key: string; card: AssistantVideosCard }
   | { kind: "caption"; key: string; card: AssistantCaptionCard }
   | { kind: "reviews"; key: string; card: AssistantReviewsCard }
+  | { kind: "post_list"; key: string; card: AssistantPostListCard }
   | { kind: "notice"; key: string; tone: "info" | "error"; text: string };
 
 export type Turn =
@@ -95,20 +97,36 @@ function addReviews(segments: Segment[], key: string, cards: AssistantReviewsCar
   cards.forEach((card, i) => segments.push({ kind: "reviews", key: `${key}-${i}`, card }));
 }
 
+function addPostLists(segments: Segment[], key: string, cards: AssistantPostListCard[]) {
+  cards.forEach((card, i) => segments.push({ kind: "post_list", key: `${key}-${i}`, card }));
+}
+
+const allSegments = (turns: Turn[]) => turns.flatMap((t) => (t.kind === "assistant" ? t.segments : []));
+
 /** How many pending requests cards the chat shows. */
 export function reviewCardCount(turns: Turn[]): number {
-  return turns.flatMap((t) => (t.kind === "assistant" ? t.segments : [])).filter((s) => s.kind === "reviews").length;
+  return allSegments(turns).filter((s) => s.kind === "reviews").length;
+}
+
+/** How many cards with posts to look at or pick from the chat shows. */
+export function postListCount(turns: Turn[]): number {
+  return allSegments(turns).filter((s) => s.kind === "post_list").length;
+}
+
+/** How many times the Assistant posted, scheduled or removed a post in this chat. */
+export function linkedinChanges(turns: Turn[]): number {
+  return allSegments(turns)
+    .flatMap((s) => (s.kind === "posts" ? s.cards : []))
+    .filter((c) => c.action === "posted" || c.action === "scheduled" || c.action === "removed").length;
 }
 
 /** The videos' ids in every videos, caption or pending requests card shown in the chat, card by card. */
 export function cardVideoIds(turns: Turn[]): number[][] {
-  return turns
-    .flatMap((t) => (t.kind === "assistant" ? t.segments : []))
-    .flatMap((s) => {
-      if (s.kind === "videos") return [s.card.videos.map((v) => v.id)];
-      if (s.kind === "reviews") return [s.card.items.flatMap((i) => (i.video_id === null ? [] : [i.video_id]))];
-      return s.kind === "caption" ? [[s.card.video.id]] : [];
-    });
+  return allSegments(turns).flatMap((s) => {
+    if (s.kind === "videos") return [s.card.videos.map((v) => v.id)];
+    if (s.kind === "reviews") return [s.card.items.flatMap((i) => (i.video_id === null ? [] : [i.video_id]))];
+    return s.kind === "caption" ? [[s.card.video.id]] : [];
+  });
 }
 
 export function buildTurns(
@@ -211,6 +229,7 @@ export function buildTurns(
       addTopics(segments, `tc${m.id}`, cards.filter((c) => c.kind === "topics"));
       addVideos(segments, `vc${m.id}`, cards.filter((c) => c.kind === "videos" || c.kind === "caption"));
       addReviews(segments, `rc${m.id}`, cards.filter((c) => c.kind === "reviews"));
+      addPostLists(segments, `pl${m.id}`, cards.filter((c) => c.kind === "post_list"));
     }
   }
 
@@ -244,6 +263,7 @@ export function buildTurns(
       addTopics(segments, `lt${step.key}`, step.topicCards);
       addVideos(segments, `lv${step.key}`, step.videoCards);
       addReviews(segments, `lr${step.key}`, step.reviewCards);
+      addPostLists(segments, `ll${step.key}`, step.postListCards);
     }
     if (live.questions) {
       segments.push({

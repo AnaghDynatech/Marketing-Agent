@@ -27,6 +27,7 @@ from agent.llm.types import ChatMessage, LLMError, LLMResponse, StreamEvent, Too
 log = logging.getLogger(__name__)
 
 _RESPONSES_ITEM_TYPES = {"reasoning", "message", "function_call"}
+BETWEEN_MESSAGES = "\n\n"  # a reply can come as several messages: each is its own paragraph, also while it streams
 
 
 def _output_value(items: list[dict[str, Any]]) -> str | list[dict[str, Any]]:
@@ -120,6 +121,8 @@ def response_to_llm(resp: Any, provider: str, model: str) -> LLMResponse:
             continue
         raw.append(o.model_dump(exclude_none=True))
         if o.type == "message":
+            if text_parts:
+                text_parts.append(BETWEEN_MESSAGES)
             for c in o.content or []:
                 if c.type == "output_text":
                     text_parts.append(c.text)
@@ -250,10 +253,15 @@ class AzureProvider(LLMProvider):
         kwargs = self._kwargs(max_tokens or self.max_output_tokens, system, tools)
         stream, model = self._create(messages, kwargs, stream=True)
         final = None
+        wrote_in: tuple[Any] | None = None  # which message the last words were for
         try:
             for ev in stream:
                 t = ev.type
                 if t == "response.output_text.delta":
+                    item = getattr(ev, "output_index", None)
+                    if wrote_in is not None and item != wrote_in[0]:
+                        yield StreamEvent(type="text", text=BETWEEN_MESSAGES)
+                    wrote_in = (item,)
                     yield StreamEvent(type="text", text=ev.delta)
                 elif t == "response.output_item.added" and getattr(ev.item, "type", "") == "function_call":
                     yield StreamEvent(type="tool_start", tool_id=ev.item.call_id, tool_name=ev.item.name)

@@ -26,7 +26,14 @@ import { quoteBlock, type ParagraphQuote } from "../components/assistant/quote";
 import { Thread, ThreadWelcome } from "../components/assistant/Thread";
 import { TopicTab } from "../components/assistant/TopicTab";
 import { usePromptHistory } from "../components/assistant/history";
-import { buildTurns, cardVideoIds, reviewCardCount } from "../components/assistant/turns";
+import {
+  buildTurns,
+  cardVideoIds,
+  linkedinChanges,
+  postListCount,
+  reviewCardCount,
+} from "../components/assistant/turns";
+import { usePostRequests } from "../components/assistant/usePostRequests";
 import { WorkPanel, type PanelTab } from "../components/assistant/WorkPanel";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { EmptyPanel } from "../components/ui/EmptyPanel";
@@ -34,6 +41,8 @@ import { Notice } from "../components/ui/Notice";
 import { PageHeader } from "../components/ui/PageHeader";
 import { ACTION_TOOLS, type AgentEvent, type LiveRun } from "../lib/agentStream";
 import { notify } from "../lib/notify";
+import { canRemoveFromLinkedIn } from "../lib/status";
+import { useApprovedPosts } from "../lib/useApprovedPosts";
 import { useAssistantRun } from "../lib/useAssistantRun";
 import { useChatFiles } from "../lib/useChatFiles";
 import { useReviewDecision } from "../components/useReviewDecision";
@@ -58,7 +67,7 @@ const PANEL_DEFAULT = 440;
 const PHONE_QUERY = "(max-width: 30em)";
 
 export default function Assistant() {
-  const { token } = useAuth();
+  const { token, user } = useAuth();
   const navigate = useNavigate();
   const params = useParams();
   const chatId = params.chatId ? Number(params.chatId) : null;
@@ -400,6 +409,11 @@ export default function Assistant() {
   const { decision, dialogs: decisionDialogs } = useReviewDecision(token);
   const { videos, dialogs: videoDialogs } = useChatVideos(token, cardVideoIds(turns), decision);
   const pendingReviews = usePendingReviews(token, reviewCardCount(turns), decision.decided);
+  const approvedPosts = useApprovedPosts(postListCount(turns), linkedinChanges(turns));
+  const { requests: postRequests, dialog: scheduleDialog } = usePostRequests((text) => void sendText(text, true), {
+    disabled: streaming || sending,
+    mayRemove: canRemoveFromLinkedIn(user?.role),
+  });
   const leaf = chat?.messages[chat.messages.length - 1];
   const waiting = !streaming && leaf?.role === "tool" && leaf.status === "pending" ? leaf : null;
   const pendingQuestionId = waiting?.meta.questions?.length ? waiting.id : null;
@@ -576,6 +590,7 @@ export default function Assistant() {
           onAskAbout={askAbout}
           image={imageMaking}
           onMakeImage={(id, version) => void sendText(imageRequest(id, version), true)}
+          requests={postRequests}
           makeImageDisabled={streaming || sending || waiting !== null}
         />
       }
@@ -652,6 +667,8 @@ export default function Assistant() {
         selectedTopics={selectedTopics}
         videos={videos}
         pendingReviews={pendingReviews}
+        approvedPosts={approvedPosts}
+        postRequests={postRequests}
         decision={decision}
         onWriteCaption={(id) => void sendText(`Write the LinkedIn caption for video ${id}.`, true)}
         busy={streaming || sending}
@@ -841,6 +858,7 @@ export default function Assistant() {
         The Assistant is still answering in this chat. Wait for it to finish, or press Stop.
       </ConfirmDialog>
 
+      {scheduleDialog}
       {videoDialogs}
       {decisionDialogs}
     </>

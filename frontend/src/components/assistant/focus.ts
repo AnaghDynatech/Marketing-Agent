@@ -26,7 +26,18 @@ export interface ChatFocus {
 }
 
 // Tools whose post_id or topic_id says what the chat is working on (backend/agent/tools/).
-const POST_TOOLS = new Set(["read_post", "check_post", "edit_post", "regenerate_version", "set_hashtags", "generate_image", "submit_for_review"]);
+const POST_TOOLS = new Set([
+  "read_post",
+  "check_post",
+  "edit_post",
+  "regenerate_version",
+  "set_hashtags",
+  "generate_image",
+  "submit_for_review",
+  "publish_post",
+  "schedule_post",
+  "remove_post_from_linkedin",
+]);
 const TOPIC_TOOLS = new Set(["read_topic", "generate_post"]);
 
 function id(value: unknown): number | null {

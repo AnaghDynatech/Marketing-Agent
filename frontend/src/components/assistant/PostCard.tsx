@@ -1,13 +1,34 @@
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@mantine/core";
-import { IconArrowRight, IconChevronDown, IconDots, IconFileText, IconPhoto } from "@tabler/icons-react";
+import {
+  IconArrowRight,
+  IconBrandLinkedin,
+  IconCalendarEvent,
+  IconChevronDown,
+  IconDots,
+  IconExternalLink,
+  IconFileText,
+  IconLinkOff,
+  IconPhoto,
+  type Icon,
+} from "@tabler/icons-react";
 import type { AssistantPostCard, AssistantPostChange } from "../../api";
 import { StatusChip } from "../ui/StatusChip";
+
+const TILE_ICON: Partial<Record<AssistantPostCard["action"], Icon>> = {
+  image: IconPhoto,
+  posted: IconBrandLinkedin,
+  scheduled: IconCalendarEvent,
+  removed: IconLinkOff,
+};
 
 function what(card: AssistantPostCard): string {
   if (card.action === "made") return `Made post ${card.post_id}`;
   if (card.action === "submitted") return `Sent version ${card.version_number} of post ${card.post_id} for review`;
+  if (card.action === "posted") return `Posted post ${card.post_id} on LinkedIn`;
+  if (card.action === "scheduled") return `Scheduled post ${card.post_id}`;
+  if (card.action === "removed") return `Removed post ${card.post_id} from LinkedIn`;
   if (card.action === "hashtags") return `Changed the hashtags of version ${card.version_number} of post ${card.post_id}`;
   if (card.action === "image") return `Made the image of version ${card.version_number} of post ${card.post_id}`;
   if (card.action === "edited") return `Changed version ${card.version_number} of post ${card.post_id}`;
@@ -183,40 +204,58 @@ export function ChangeView({ change }: { change: AssistantPostChange }) {
 export function PostCards({ cards }: { cards: AssistantPostCard[] }) {
   return (
     <ul className="ui-post-cards" aria-label="Posts the Assistant made or changed">
-      {cards.map((card, i) => (
-        <li
-          key={`${card.post_id}-${card.action}-${card.version_number ?? "all"}-${i}`}
-          className="ui-post-card"
-          data-change={card.change ? "" : undefined}
-        >
-          <span className="ui-tile" data-size="sm" aria-hidden="true">
-            {card.action === "image" ? <IconPhoto size={16} stroke={1.75} /> : <IconFileText size={16} stroke={1.75} />}
-          </span>
-          <div className="ui-post-card-text">
-            <span className="ui-post-card-action">{what(card)}</span>
-            <span className="ui-post-card-title" title={card.title}>
-              {card.title}
-            </span>
-            <span className="ui-post-card-meta">
-              <StatusChip kind="post" value={card.status} />
-              <span>
-                {card.versions} version{card.versions === 1 ? "" : "s"}
-              </span>
-            </span>
-          </div>
-          <Button
-            component={Link}
-            to={`/content/posts/${card.post_id}`}
-            variant="default"
-            size="compact-sm"
-            rightSection={<IconArrowRight size={14} stroke={1.75} aria-hidden="true" />}
-            aria-label={`Open post ${card.post_id} in Content`}
+      {cards.map((card, i) => {
+        const TileIcon = TILE_ICON[card.action] ?? IconFileText;
+        return (
+          <li
+            key={`${card.post_id}-${card.action}-${card.version_number ?? "all"}-${i}`}
+            className="ui-post-card"
+            data-change={card.change ? "" : undefined}
           >
-            Open in Content
-          </Button>
-          {card.change && <ChangeView change={card.change} />}
-        </li>
-      ))}
+            <span className="ui-tile" data-size="sm" aria-hidden="true">
+              <TileIcon size={16} stroke={1.75} />
+            </span>
+            <div className="ui-post-card-text">
+              <span className="ui-post-card-action">{what(card)}</span>
+              <span className="ui-post-card-title" title={card.title}>
+                {card.title}
+              </span>
+              <span className="ui-post-card-meta">
+                <StatusChip kind="post" value={card.status} />
+                <span>
+                  {card.versions} version{card.versions === 1 ? "" : "s"}
+                </span>
+              </span>
+            </div>
+            {card.post_url ? (
+              <Button
+                component="a"
+                href={card.post_url}
+                target="_blank"
+                rel="noreferrer"
+                variant="default"
+                size="compact-sm"
+                rightSection={<IconExternalLink size={14} stroke={1.75} aria-hidden="true" />}
+                aria-label={`View post ${card.post_id} on LinkedIn`}
+              >
+                View on LinkedIn
+              </Button>
+            ) : (
+              <Button
+                component={Link}
+                to={`/content/posts/${card.post_id}`}
+                variant="default"
+                size="compact-sm"
+                rightSection={<IconArrowRight size={14} stroke={1.75} aria-hidden="true" />}
+                aria-label={`Open post ${card.post_id} in Content`}
+              >
+                Open in Content
+              </Button>
+            )}
+            {card.change && <ChangeView change={card.change} />}
+          </li>
+        );
+      })}
     </ul>
   );
 }

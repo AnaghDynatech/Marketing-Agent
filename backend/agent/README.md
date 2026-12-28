@@ -30,7 +30,8 @@ and write is a short `store.get_session()` block, and the chat is read once per 
 
 `tools/posts.py` makes a post from a topic (`generate_post`), edits a version with AI (`edit_post`), writes a fresh
 version (`regenerate_version`), sets hashtags (`set_hashtags`), checks a version (`check_post`, no model call:
-`content_agent/post_check.py`), makes a version's image (`generate_image`) and submits one for review (`submit_for_review`). Each calls the function the Content
+`content_agent/post_check.py`), makes a version's image (`generate_image`) and submits one for review (`submit_for_review`).
+Once approved, a post can be posted on LinkedIn (`publish_post`) or scheduled (`schedule_post`). Each calls the function the Content
 page's button calls (`app/routers/content.py`), as the person whose chat it is, so the same rules, records and
 notifications apply. A post is made with 1 version unless the person asks for more (at most 5). A change goes either
 into the version itself or into a new version (`save_as` "current" or "new"): the Assistant asks the first time in a
@@ -128,6 +129,17 @@ with "Run the Video Agent" is the go-ahead (`tools/direct.py`), and the steps sh
   tool checks the role itself). Without an id it names the posted videos, for the Assistant to ask which one. One posted
   by hand can't be deleted: the person does that on LinkedIn.
 
+Posts work the same way: `publish_post` (the function of `POST /linkedin/posts/{id}/publish`, which answers with how it
+ended: posted, refused or not confirmed) and `schedule_post` (the function of `POST /content/posts/{id}/schedule`). Both
+show what the Director approved on a "Go ahead?" card, and never try again after a try LinkedIn didn't confirm.
+`remove_post_from_linkedin` deletes a posted post from LinkedIn (`POST /linkedin/posts/{id}/remove`) for a Marketing Head,
+a Director or an Admin. What posts and videos share is in `tools/posting.py`.
+
+Called without a post, these three answer with a card of the posts to pick from (`kind: "post_list"`), and so does
+`search_posts` when the person wants to see posts (`show`). A row opens the post's preview, with the actions its status
+and the person's role allow; the buttons send the request to the chat, so the "Go ahead?" card still comes first. The page
+reads the approved posts again to show where each one is now.
+
 `tools/reviews.py` (`list_pending_requests`) shows the open approval requests of the person's role and the ones they sent
 (`app/pending_reviews.py`) in a card (`kind: "reviews"`). The page reads `GET /reviews/pending` to show which still wait.
 - Its model calls (the scope check) count on the usage page as the Video Agent's.
@@ -181,7 +193,7 @@ People add documents and images to a chat as reference material (`files.py`; rou
 | `usage_report.py` | the Admin's usage numbers (per person, per model, per reply) |
 | `runs.py` | background runs, the live event buffer, Stop |
 | `files.py` | files people add to a chat: checks, reading the text, describing images, storage by id, the `<files>` and state blocks |
-| `tools/` | the tool registry and the tools: `read.py` (look-ups), `notes.py` (notebook), `ask.py` (questions), `posts.py` (post actions), `research.py` (`run_research`), `videos.py` (`run_video_agent`, `save_videos`, `write_video_caption`, `submit_video_for_review`, `post_video`, `schedule_video`, `remove_video_from_linkedin`), `reviews.py` (`list_pending_requests`), `direct.py` (a message that is itself the go-ahead), `files.py` (`read_file`) |
+| `tools/` | the tool registry and the tools: `read.py` (look-ups), `notes.py` (notebook), `ask.py` (questions), `posts.py` (post actions), `posting.py` (what posting a post and a video share), `research.py` (`run_research`), `videos.py` (`run_video_agent`, `save_videos`, `write_video_caption`, `submit_video_for_review`, `post_video`, `schedule_video`, `remove_video_from_linkedin`), `reviews.py` (`list_pending_requests`), `direct.py` (a message that is itself the go-ahead), `files.py` (`read_file`) |
 | `notebook.py` | the shared notebook: reading it for the snapshot, saving and changing notes, Activity-log rows |
 | `prompts/` | the prompts as Markdown files |
 | `store.py` | the one place agent code gets database sessions (tests patch it) |

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
@@ -30,11 +30,15 @@ from agent import store
 from agent.acting import current_user
 from agent.outcome import ToolOutcome
 from agent.tools.direct import asked_directly
+from agent.tools.posting import TIME_IST, at_that_time
+from agent.tools.posting import account as _account
+from agent.tools.posting import asked_time as _time
+from agent.tools.posting import ist as _ist
 from agent.tools.registry import ConfirmPreview, ToolContext, obj, register
 from app import linkedin, video_captions, video_reviews
 from app import linkedin_video_posting as video_posting
 from app.db.models import Industry, SavedVideo, Source, Video
-from app.workflow import ATTEMPT_SENDING, ATTEMPT_UNKNOWN, IST, LINKEDIN_REMOVE_ROLES, parse_ist_schedule
+from app.workflow import ATTEMPT_SENDING, ATTEMPT_UNKNOWN, LINKEDIN_REMOVE_ROLES
 from content_agent import progress as writing
 from research_agent import progress
 from video_agent.agent import DEFAULT_VIDEOS_PER_RUN, MAX_AGE_DAYS, MAX_VIDEOS_PER_RUN, video_item
@@ -489,12 +493,6 @@ class _Approved:
     scheduled_for: datetime | None
 
 
-def _ist(when: datetime) -> str:
-    if when.tzinfo is None:  # SQLite hands back naive datetimes; the app stores UTC
-        when = when.replace(tzinfo=timezone.utc)
-    return when.astimezone(IST).strftime("%A, %d %b %Y at %H:%M IST")
-
-
 def _approved(video_id: int) -> _Approved | ToolOutcome:
     """The approved video that can be posted or scheduled now, or why it can't be."""
     with store.get_session() as s:
@@ -527,12 +525,6 @@ def _approved(video_id: int) -> _Approved | ToolOutcome:
         caption = latest.caption or ""
         return _Approved(video_item(row), saved.id, caption, video_captions.marks_in(s, video_id, caption),
                          saved.scheduled_for)
-
-
-def _account(status: dict[str, Any]) -> str:
-    if status.get("target") == "page":
-        return "the company page"
-    return f"{status['author_name']}'s profile" if status.get("author_name") else "the LinkedIn account set up in the app"
 
 
 def _warnings(found: _Approved) -> list[str]:
@@ -598,20 +590,6 @@ def t_post_video(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
     )
 
 
-def _time(a: dict[str, Any]) -> datetime | ToolOutcome:
-    asked = " ".join(str(a.get("time_ist") or "").split())
-    now = f"It is {_ist(datetime.now(timezone.utc))} now."
-    if not asked:
-        return ToolOutcome.text(
-            f"Not scheduled yet: ask the person for the day and the time (India time), then call this again. {now}",
-            summary="Asking when to post it",
-        )
-    try:
-        return parse_ist_schedule(asked)
-    except ValueError as e:
-        return ToolOutcome.error(f"Not scheduled: {e} {now} Ask the person for another time.")
-
-
 def _preview_schedule(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | ToolOutcome:
     found = _approved(a["video_id"])
     if isinstance(found, ToolOutcome):
@@ -619,17 +597,12 @@ def _preview_schedule(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | T
     when = _time(a)
     if isinstance(when, ToolOutcome):
         return when
-    status = linkedin.status()
+    how, cant_now = at_that_time(linkedin.status())
     warnings = _warnings(found)
     if found.scheduled_for:
         warnings.insert(0, f"It is scheduled for {_ist(found.scheduled_for)} now. This changes the time.")
-    if status["configured"]:
-        how = f"At that time the app posts it by itself on {_account(status)}, where everyone can see it"
-        if not status["can_post"]:
-            warnings.insert(0, f"The app can't post on LinkedIn right now: {status.get('message') or ''} If that isn't "
-                               "fixed by then, you get a reminder to post it by hand.")
-    else:
-        how = "LinkedIn isn't set up in the app, so you get a reminder at that time to post it by hand"
+    if cant_now:
+        warnings.insert(0, cant_now)
     return ConfirmPreview(
         title="Change the time of this video?" if found.scheduled_for else "Schedule this video?",
         lines=[f"“{found.video['title']}”", f"Time: {_ist(when)}", how, f"Caption: {found.caption}"],
@@ -646,11 +619,7 @@ def _preview_schedule(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | T
     obj(
         {
             "video_id": {"type": "integer"},
-            "time_ist": {
-                "type": "string",
-                "description": "When to post it, in India time, as YYYY-MM-DD HH:MM (24 hours). Only a day and a time the "
-                               "person said ('tomorrow at 10 am'); never your own choice",
-            },
+            "time_ist": TIME_IST,
         },
         ["video_id"],
     ),

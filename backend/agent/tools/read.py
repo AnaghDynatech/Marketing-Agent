@@ -4,6 +4,7 @@ Results are compact text the model reads; ids are in brackets ([topic 12], [post
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -19,6 +20,7 @@ from content_agent import validation
 
 POST_STATUSES = [DRAFTING, AWAITING, MARKETING, DIRECTOR, READY, SCHEDULED, POSTED]
 TRANSCRIPT_PART_CHARS = 6000
+CARD_CAPTION_CHARS = 220
 SCAN_LIMIT = 1000  # newest rows looked through when filtering by words
 
 
@@ -187,26 +189,70 @@ def t_read_topic(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
     "search_posts",
     "Find LinkedIn posts made by the Content Agent, newest first: id, date, topic, review status and the start of the "
     "caption. `query` keeps posts whose topic or captions contain all its words; `status` filters by where the post "
-    "is. Use it for 'have we posted about X', 'what did we post last week'. For what is waiting for approval use "
-    "list_pending_requests, unless they ask for everyone's posts at a status.",
+    "is. Use it for 'have we posted about X', 'what did we post last week', 'show the approved posts'. With `show` the "
+    "person sees the posts in a card, each with a preview. For what is waiting for approval use list_pending_requests, "
+    "unless they ask for everyone's posts at a status.",
     obj(
         {
+            "show": {
+                "type": "boolean",
+                "description": "true when the person wants to see the posts or choose one; false when you only look "
+                               "something up for yourself",
+            },
             "query": {"type": "string"},
             "status": {"type": "string", "enum": POST_STATUSES},
             "days": {"type": "integer", "minimum": 1, "maximum": 365, "description": "How far back (default 90)"},
             "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Default 20"},
         },
-        [],
+        ["show"],
     ),
     label=lambda a: f"Searching posts for “{a['query']}”" if a.get("query") else "Looking up posts",
 )
 def t_search_posts(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
-    days, limit, words, want = a.get("days") or 90, a.get("limit") or 20, _words(a.get("query")), a.get("status")
+    days, limit, want = a.get("days") or 90, a.get("limit") or 20, a.get("status")
+    found = find_posts(_words(a.get("query")), (want,) if want else (), days)
+    scope = (f" matching “{a['query']}”" if _words(a.get("query")) else "") + (f" with status {want}" if want else "")
+    if not found:
+        return ToolOutcome.text(f"No posts{scope} in the last {days} days.", summary="No posts found")
+    more = f" (showing the newest {limit})" if len(found) > limit else ""
+    text = (f"{len(found)} post(s){scope} in the last {days} days, newest first{more}:\n"
+            + "\n".join(f.line for f in found[:limit]))
+    if a["show"]:
+        text += "\n\n" + SEEN_IN_CARD
+    return ToolOutcome.text(
+        text, summary=_found(len(found), "post"), cards=[posts_card("found", found, limit)] if a["show"] else [],
+    )
+
+
+SEEN_IN_CARD = (
+    "The person sees these posts in a card: clicking one opens its preview, where an approved one can also be posted or "
+    "scheduled and a posted one deleted from LinkedIn. So don't list them again, and never ask for a post's id: one short "
+    "sentence is enough."
+)
+
+
+@dataclass(frozen=True)
+class FoundPost:
+    line: str  # as the model reads it
+    item: dict[str, Any]  # its row in the posts card
+
+
+def posts_card(purpose: str, found: list[FoundPost], limit: int = 20) -> dict[str, Any]:
+    """The posts to look at, or to pick one from. purpose: found | publish | schedule | remove."""
+    return {"kind": "post_list", "purpose": purpose, "total": len(found), "posts": [f.item for f in found[:limit]]}
+
+
+def _iso(value: datetime | None) -> str | None:
+    return _aware(value).isoformat() if value else None
+
+
+def find_posts(words: list[str], statuses: tuple[str, ...], days: int | None = None) -> list[FoundPost]:
+    """The posts whose topic or captions contain all the words, at one of the statuses (any when empty), newest first."""
     with store.get_session() as s:
-        posts = (
-            s.query(Post).filter(Post.created_at >= _since(days)).order_by(Post.created_at.desc(), Post.id.desc())
-            .limit(SCAN_LIMIT).all()
-        )
+        query = s.query(Post).order_by(Post.created_at.desc(), Post.id.desc())
+        if days:
+            query = query.filter(Post.created_at >= _since(days))
+        posts = query.limit(SCAN_LIMIT).all()
         ids = [p.id for p in posts]
         topic_ids = {p.topic_id for p in posts if p.topic_id}
         topics = {t.id: t.topic_name for t in s.query(Topic).filter(Topic.id.in_(topic_ids))} if topic_ids else {}
@@ -214,14 +260,15 @@ def t_search_posts(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
         if ids:
             for v in s.query(PostVersion).filter(PostVersion.post_id.in_(ids)).order_by(PostVersion.version_number):
                 versions.setdefault(v.post_id, []).append(v)
-        status: dict[int, list[str]] = {}
+        platforms: dict[int, list[PostPlatform]] = {}
         if ids:
-            for pid, st in s.query(PostPlatform.post_id, PostPlatform.status).filter(PostPlatform.post_id.in_(ids)):
-                status.setdefault(pid, []).append(st)
+            for row in s.query(PostPlatform).filter(PostPlatform.post_id.in_(ids)).order_by(PostPlatform.id):
+                platforms.setdefault(row.post_id, []).append(row)
         found = []
         for p in posts:
-            states = status.get(p.id) or [p.status]
-            if want and want not in states:
+            rows = platforms.get(p.id, [])
+            states = [r.status for r in rows] or [p.status]
+            if statuses and not set(statuses) & set(states):
                 continue
             vs = versions.get(p.id, [])
             if words:
@@ -231,17 +278,19 @@ def t_search_posts(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
             lead = next((v for v in vs if v.is_approved), None) or next((v for v in vs if v.is_chosen), None) or (vs[0] if vs else None)
             caption = f" · v{lead.version_number}: “{_short(lead.caption, 160)}”" if lead and lead.caption else ""
             topic = f"topic “{topics[p.topic_id]}” (topic {p.topic_id})" if p.topic_id in topics else "no topic"
-            found.append(
-                f"- [post {p.id}] {_day(p.created_at)} · {topic} · LinkedIn: {', '.join(states)} · {len(vs)} version(s){caption}"
-            )
-    scope = (f" matching “{a['query']}”" if words else "") + (f" with status {want}" if want else "")
-    if not found:
-        return ToolOutcome.text(f"No posts{scope} in the last {days} days.", summary="No posts found")
-    more = f" (showing the newest {limit})" if len(found) > limit else ""
-    return ToolOutcome.text(
-        f"{len(found)} post(s){scope} in the last {days} days, newest first{more}:\n" + "\n".join(found[:limit]),
-        summary=_found(len(found), "post"),
-    )
+            row = rows[0] if rows else None
+            found.append(FoundPost(
+                f"- [post {p.id}] {_day(p.created_at)} · {topic} · LinkedIn: {', '.join(states)} · {len(vs)} version(s){caption}",
+                {
+                    "post_id": p.id, "title": topics.get(p.topic_id) or f"Post {p.id}", "status": states[0],
+                    "version_number": lead.version_number if lead else None,
+                    "caption": _short(lead.caption, CARD_CAPTION_CHARS) if lead else "",
+                    "scheduled_for": _iso(row.scheduled_for) if row else None,
+                    "posted_at": _iso(row.posted_at) if row else None,
+                    "post_url": row.post_url if row else None,
+                },
+            ))
+    return found
 
 
 def _graphic_lines(g: dict[str, Any]) -> list[str]:

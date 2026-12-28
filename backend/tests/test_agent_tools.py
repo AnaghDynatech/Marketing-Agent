@@ -119,13 +119,20 @@ def test_read_topic_with_sources_quotes_and_posts(seeded):
 
 
 def test_search_posts_by_words_and_status(seeded):
-    out, text = call("search_posts", {"query": "copilot"})
+    out, text = call("search_posts", {"query": "copilot", "show": False})
     assert out.summary == "Found 1 post" and "[post 10]" in text and "topic “Copilot in Business Central”" in text
     assert "v1: “Copilot now drafts your sales emails.”" in text  # the chosen version
-    _, text = call("search_posts", {"status": "Posted"})
-    assert "[post 11]" in text and "[post 10]" not in text
-    out, _ = call("search_posts", {"status": "Scheduled"})
-    assert out.summary == "No posts found"
+    assert out.cards == []  # only looked up
+    out, text = call("search_posts", {"status": "Posted", "show": True})
+    assert "[post 11]" in text and "[post 10]" not in text and "never ask for a post's id" in text
+    card = out.cards[0]
+    assert (card["kind"], card["purpose"], card["total"]) == ("post_list", "found", 1)
+    row = card["posts"][0]
+    assert (row["post_id"], row["title"], row["status"], row["version_number"]) == (11, "Post 11", "Posted", 1)
+    assert row["caption"] == "Happy holidays from DynaTech." and row["post_url"] == "https://linkedin.example/p/11"
+    assert row["posted_at"] and row["scheduled_for"] is None
+    out, _ = call("search_posts", {"status": "Scheduled", "show": True})
+    assert out.summary == "No posts found" and out.cards == []
 
 
 def test_read_post_shows_versions_reviews_and_image_text(seeded):

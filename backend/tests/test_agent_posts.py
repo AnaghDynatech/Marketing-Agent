@@ -4,6 +4,7 @@ and the content pipeline's token usage counted in the reply's totals. The writer
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -14,10 +15,10 @@ from agent.llm.fake import text_response, tool_response
 from agent.tools import registry
 from agent.tools.posts import caption_change
 from agent.tools.registry import ConfirmPreview, ToolContext, execute_tool
-from app import activity
+from app import activity, linkedin, linkedin_posting
 from app.db.models import (
-    AgentMessage, AgentRun, AgentTraceEvent, ApprovalRequest, AuditLog, Notification, Post, PostPlatform, PostVersion,
-    Topic,
+    AgentMessage, AgentRun, AgentTraceEvent, ApprovalRequest, AuditLog, Notification, Post, PostAttempt,
+    PostPlatform, PostVersion, SelectedContent, Topic,
 )
 from app.routers import content
 from content_agent import citations as cites
@@ -785,6 +786,226 @@ def test_submit_of_a_version_that_does_not_exist(agent_db, pipeline):
     post = add_post(agent_db, add_topic(agent_db))
     out = preview("submit_for_review", {"post_id": post, "version_number": 5})
     assert out.is_error and "has no version 5" in out.content[0]["text"]
+
+
+# ---------------------------------------------------------------------------
+# posting it on LinkedIn, now or at a time (LinkedIn itself is never called)
+
+AT_TEN = "2099-03-02 10:00"
+
+
+@pytest.fixture
+def approved(agent_db, pipeline, monkeypatch, tmp_path):
+    """A post whose version 2 Marketing and the Director approved, with an image; posting answers `outcome`."""
+    from agent.tools import posts
+    from app.auth import CurrentUser
+
+    seen = SimpleNamespace(
+        id=add_post(agent_db, add_topic(agent_db)), posted=[],
+        status={"configured": True, "can_post": True, "target": "profile", "author_name": "Caren", "message": None},
+        outcome=linkedin_posting.Outcome("posted", "Posted on LinkedIn.", "https://www.linkedin.com/feed/update/urn:li:share:7"),
+    )
+    (tmp_path / "page.png").write_bytes(b"png")
+    monkeypatch.setattr(posts, "resolve_generated_image_path", lambda link: tmp_path / link)
+    monkeypatch.setattr(linkedin, "status", lambda refresh=False: seen.status)
+
+    def publish(post_id, user_id, **kw):
+        seen.posted.append((post_id, user_id, kw))
+        if isinstance(seen.outcome, Exception):
+            raise seen.outcome
+        return seen.outcome
+
+    monkeypatch.setattr(linkedin_posting, "publish", publish)
+    with agent_db() as s:
+        s.query(PostVersion).filter_by(post_id=seen.id, version_number=2).one().image_link = "page.png"
+    ada = CurrentUser(ADA.id, ADA.email, ADA.name, "admin")
+    pick = {"platform": "LinkedIn", "version_number": 2}
+    content.choose_version(seen.id, content.ChooseVersionRequest(**pick), ada)
+    content.submit_for_review(seen.id, content.SubmitForReviewRequest(**pick), ada)
+    for stage in ("marketing", "director"):
+        content.approve_request(content.list_approval_requests(status="pending", stage=stage, current_user=ada)[0]["id"], ada)
+    return seen
+
+
+def test_a_post_is_posted_only_after_go_ahead_with_what_was_approved(agent_db, approved):
+    use_model(tool_response(("publish_post", {"post_id": approved.id})), text_response("It is on LinkedIn."))
+    chat = new_chat(agent_db, JOY)
+    events = turn(chat, JOY, text=f"Publish post {approved.id} on LinkedIn now.")
+    card = of_type(events, "confirm")[0]["confirm"]
+    assert approved.posted == []  # however clearly they asked, the card comes first
+    assert card["title"] == "Post this on LinkedIn now?" and "Caren's profile" in card["lines"][1]
+    assert "Version 2" in card["lines"][2] and "Copilot (take 2)" in card["lines"][2] and "#ERP" in card["lines"][2]
+    assert card["warnings"] == []
+
+    events = turn(chat, JOY, approved=True)
+    assert approved.posted == [(approved.id, JOY.id, {"confirm_not_posted": False})]
+    done = of_type(events, "card")[0]["card"]
+    assert (done["action"], done["version_number"], done["post_url"]) == ("posted", 2, approved.outcome.post_url)
+
+
+def test_not_now_posts_nothing(agent_db, approved):
+    use_model(tool_response(("publish_post", {"post_id": approved.id})), text_response("Fine, not posted."))
+    chat = new_chat(agent_db, JOY)
+    turn(chat, JOY, text="Post it on LinkedIn")
+    turn(chat, JOY, approved=False)
+    assert approved.posted == []
+
+
+def test_what_linkedin_answered_is_said_as_it_is(agent_db, approved):
+    for outcome, words in (
+        (linkedin_posting.Outcome("rejected", "The image is too large."), "nothing is on LinkedIn. The reason: The image"),
+        (linkedin_posting.Outcome("unknown", "Not confirmed."), "may or may not be on LinkedIn"),
+        (linkedin_posting.PublishRefused("This post is already posted."), "Not posted: This post is already posted."),
+    ):
+        approved.outcome = outcome
+        out, text, _ = act("publish_post", {"post_id": approved.id})
+        assert out.is_error and words in text and not out.cards
+
+
+def test_a_post_is_scheduled_at_the_time_the_person_said(agent_db, approved):
+    when = {"post_id": approved.id, "time_ist": AT_TEN}
+    card = preview("schedule_post", when)
+    assert card.title == "Schedule this post?" and card.lines[1] == "Time: Monday, 02 Mar 2099 at 10:00 IST"
+    assert "by itself on Caren's profile" in card.lines[2] and card.warnings == []
+    out, _, _ = act("schedule_post", when)
+    assert (out.cards[0]["action"], out.cards[0]["status"]) == ("scheduled", "Scheduled")
+    with agent_db() as s:
+        row = s.query(PostPlatform).one()
+        assert row.scheduled_for.replace(tzinfo=None) == datetime(2099, 3, 2, 4, 30) and row.scheduled_by_id == JOY.id
+        assert s.query(AuditLog).filter_by(action="schedule_post").one().details["via"] == "assistant"
+    again = preview("schedule_post", {"post_id": approved.id, "time_ist": "2099-03-03 10:00"})
+    assert again.title == "Change the time of this post?" and "02 Mar 2099" in again.warnings[0]
+    assert "Posting it now replaces that" in preview("publish_post", {"post_id": approved.id}).warnings[0]
+    assert approved.posted == []
+
+
+def test_without_a_time_or_with_a_past_one_no_post_is_scheduled(agent_db, approved):
+    asked = preview("schedule_post", {"post_id": approved.id})
+    assert not asked.is_error and "ask the person for the day and the time" in asked.content[0]["text"]
+    for time in ("2020-01-01 10:00", "tomorrow"):
+        assert preview("schedule_post", {"post_id": approved.id, "time_ist": time}).is_error
+    with agent_db() as s:
+        assert s.query(PostPlatform).one().scheduled_for is None
+
+
+def test_a_post_that_cant_go_out_is_refused_by_the_card_and_by_the_action(agent_db, approved):
+    def why(post_id: int = approved.id) -> str:
+        texts = set()
+        for name, more in (("publish_post", {}), ("schedule_post", {"time_ist": AT_TEN})):
+            args = {"post_id": post_id, **more}
+            card, (out, _, _) = preview(name, args), act(name, args)
+            assert card.is_error and out.is_error
+            texts.add(card.content[0]["text"])
+        assert len(texts) == 1
+        return texts.pop()
+
+    def attempt(state: str) -> None:
+        with agent_db() as s:
+            s.add(PostAttempt(post_platform_id=s.query(PostPlatform).filter_by(post_id=approved.id).one().id, state=state,
+                              attempted_at=datetime.now(timezone.utc)))
+
+    assert "There is no post 999" in why(999)
+    assert "is in Drafting" in why(add_post(agent_db, add_topic(agent_db, "Another topic")))
+    attempt("Sending")
+    assert "right now" in why()
+    attempt("Unknown")
+    assert "may be there already" in why()
+    attempt("Rejected")  # a refused try can be repeated
+    assert preview("publish_post", {"post_id": approved.id}).title == "Post this on LinkedIn now?"
+    with agent_db() as s:
+        s.query(SelectedContent).one().image_link = "gone.png"
+    assert "has no image" in why()
+    with agent_db() as s:
+        row = s.query(PostPlatform).filter_by(post_id=approved.id).one()
+        row.status, row.posted_at = "Posted", datetime.now(timezone.utc)
+    assert "already posted" in why()
+    assert approved.posted == []
+
+
+def test_when_the_app_cant_post_a_post_the_person_hears_why(agent_db, approved):
+    approved.status.update(can_post=False, message="The LinkedIn token has expired.")
+    assert "token has expired" in preview("publish_post", {"post_id": approved.id}).content[0]["text"]
+    card = preview("schedule_post", {"post_id": approved.id, "time_ist": AT_TEN})
+    assert "token has expired" in card.warnings[0]  # it can still be scheduled: it may be fixed by then
+
+
+def test_without_a_post_the_approved_ones_come_in_a_card_to_pick_from(agent_db, approved):
+    drafting = add_post(agent_db, add_topic(agent_db, "Another topic"))
+    use_model(tool_response(("publish_post", {})), text_response("Pick one in the card."))
+    events = turn(new_chat(agent_db, JOY), JOY, text="Publish a post on LinkedIn now")
+    assert of_type(events, "confirm") == [] and approved.posted == []
+    card = of_type(events, "card")[0]["card"]
+    assert (card["kind"], card["purpose"], card["total"]) == ("post_list", "publish", 1)
+    row = card["posts"][0]
+    assert (row["post_id"], row["status"], row["version_number"]) == (approved.id, "Ready to post", 2)
+    assert "Copilot (take 2)" in row["caption"]
+
+    out = preview("schedule_post", {"time_ist": AT_TEN})
+    assert out.cards[0]["purpose"] == "schedule" and f"[post {drafting}]" not in out.content[0]["text"]
+    out = preview("remove_post_from_linkedin", {}, person=ADA)
+    assert out.cards == [] and "no post is on LinkedIn" in out.content[0]["text"]
+
+
+# taking it off LinkedIn
+
+URN = "urn:li:share:7000000000000000001"
+
+
+@pytest.fixture
+def on_linkedin(agent_db, approved, monkeypatch):
+    """The approved post, posted by the app; deleting on LinkedIn only notes it."""
+    approved.deleted = []
+
+    def delete(known_id, link):
+        if approved.outcome == "refused":
+            raise linkedin.LinkedInError("LinkedIn is busy.", 503)
+        approved.deleted.append(known_id)
+
+    monkeypatch.setattr(linkedin, "delete_published", delete)
+    monkeypatch.setattr(linkedin_posting, "get_session", agent_db)
+    with agent_db() as s:
+        row = s.query(PostPlatform).filter_by(post_id=approved.id).one()
+        row.status, row.posted_at, row.posted_by_id = "Posted", datetime(2026, 12, 20, 5, tzinfo=timezone.utc), JOY.id
+        row.platform_post_id = URN
+        s.get(Post, approved.id).status = "Posted"
+    return approved
+
+
+def test_a_posted_post_is_deleted_from_linkedin_only_after_go_ahead(agent_db, on_linkedin):
+    picked = preview("remove_post_from_linkedin", {}, person=ADA).cards[0]
+    assert picked["purpose"] == "remove" and [p["post_id"] for p in picked["posts"]] == [on_linkedin.id]
+
+    use_model(tool_response(("remove_post_from_linkedin", {"post_id": on_linkedin.id})), text_response("Deleted."))
+    chat = new_chat(agent_db, ADA)
+    events = turn(chat, ADA, text="Delete it from LinkedIn")
+    card = of_type(events, "confirm")[0]["confirm"]
+    assert card["title"] == "Delete this post from LinkedIn?" and "20 Dec 2026 at 10:30 IST by Joy" in card["lines"][1]
+    assert "likes and comments" in card["warnings"][0] and on_linkedin.deleted == []
+
+    events = turn(chat, ADA, approved=True)
+    assert on_linkedin.deleted == [URN]
+    done = of_type(events, "card")[0]["card"]
+    assert (done["action"], done["status"]) == ("removed", "Ready to post")
+    with agent_db() as s:
+        assert s.query(PostPlatform).filter_by(post_id=on_linkedin.id).one().posted_at is None
+
+
+def test_who_may_delete_and_what_cant_be_deleted(agent_db, on_linkedin):
+    args = {"post_id": on_linkedin.id}
+    for out in (preview("remove_post_from_linkedin", args), preview("remove_post_from_linkedin", {}),
+                act("remove_post_from_linkedin", args)[0]):  # Joy writes content: her role can't
+        assert out.is_error and "only a Marketing Head" in out.content[0]["text"] and not out.cards
+    on_linkedin.outcome = "refused"
+    out, text, _ = act("remove_post_from_linkedin", args, person=ADA)
+    assert out.is_error and "LinkedIn is busy." in text
+    with agent_db() as s:
+        row = s.query(PostPlatform).filter_by(post_id=on_linkedin.id).one()
+        assert row.posted_at is not None
+        row.platform_post_id = None  # posted by hand
+    assert "posted by hand" in preview("remove_post_from_linkedin", args, person=ADA).content[0]["text"]
+    other = add_post(agent_db, add_topic(agent_db, "Another topic"))
+    assert "isn't on LinkedIn" in preview("remove_post_from_linkedin", {"post_id": other}, person=ADA).content[0]["text"]
+    assert on_linkedin.deleted == []
 
 
 # ---------------------------------------------------------------------------

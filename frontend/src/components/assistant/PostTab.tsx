@@ -1,9 +1,18 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Button, SegmentedControl, Select } from "@mantine/core";
-import { IconArrowRight, IconFileText, IconRefresh } from "@tabler/icons-react";
+import {
+  IconArrowRight,
+  IconBrandLinkedin,
+  IconCalendarEvent,
+  IconExternalLink,
+  IconFileText,
+  IconLinkOff,
+  IconRefresh,
+} from "@tabler/icons-react";
 import * as api from "../../api";
 import type { LiveDraft } from "../../lib/agentStream";
+import { formatDateTime } from "../../lib/format";
 import ImageLightbox from "../ImageLightbox";
 import { splitCaptionAndLink, type JustChanged, type LiveRewrite } from "../LinkedInPostPreview";
 import { VersionPreview, VersionPreviewSkeleton } from "../VersionPreview";
@@ -15,6 +24,7 @@ import { clock, useNow } from "./clock";
 import type { FocusPost } from "./focus";
 import { captionParagraphs, type ParagraphQuote } from "./quote";
 import { useTyped } from "./typing";
+import type { PostRequests } from "./usePostRequests";
 
 const PLATFORM = "LinkedIn";
 const FALLBACK_FOLD_CHARS = 200;
@@ -65,7 +75,9 @@ function changedParagraphs(parts: api.AssistantChangePart[], paragraphs: string[
 // pointing at a paragraph offers "Ask about this": it goes in the message box, and the Assistant changes only it.
 // While the Assistant edits the post, the tab shows the new words in place as they are written, and once the post is
 // read again it marks the paragraphs that changed for a few seconds. "Generate image" under the image's placeholder
-// asks the Assistant for the version's image: its progress shows in the image's place, and then the image.
+// asks the Assistant for the version's image: its progress shows in the image's place, and then the image. Once the
+// Director approved the post, Post on LinkedIn and Schedule ask the Assistant too, and Remove from LinkedIn once it is
+// posted; it shows a "Go ahead?" card first.
 export function PostTab({
   posts,
   postId,
@@ -81,6 +93,7 @@ export function PostTab({
   image = null,
   onMakeImage,
   makeImageDisabled = false,
+  requests,
 }: {
   /** Posts this chat touched, the latest last. */
   posts: FocusPost[];
@@ -108,6 +121,8 @@ export function PostTab({
   onMakeImage?: (postId: number, version: number) => void;
   /** It can't be asked for now (a reply is being written, or the chat waits for the person). */
   makeImageDisabled?: boolean;
+  /** Posting, scheduling and removing the post, once it is approved or posted. */
+  requests: PostRequests;
 }) {
   // The post as last read, and for which reloadKey: until a change is read again, the words written stay shown.
   const [detail, setDetail] = useState<{ post: api.ContentPostDetail; key: string } | null>(null);
@@ -220,6 +235,8 @@ export function PostTab({
     );
   }
 
+  const scheduled = pf?.status === "Scheduled";
+  const postable = scheduled || pf?.status === "Ready to post";
   const pick = (n: number) => setPicked({ key: pickKey, version: n });
   const saving = Boolean(drafting && (drafting.done || drafting.finished) && typed === drafting.text);
   const live: LiveRewrite | null =
@@ -332,7 +349,55 @@ export function PostTab({
         </>
       )}
 
+      {scheduled && pf?.scheduled_for && (
+        <p className="ui-wp-hint">
+          Scheduled for {formatDateTime(pf.scheduled_for)}
+          {pf.scheduled_by ? ` by ${pf.scheduled_by}` : ""}.
+        </p>
+      )}
+
       <div className="ui-wp-actions">
+        {postable && (
+          <Button
+            disabled={requests.disabled}
+            leftSection={<IconBrandLinkedin size={16} stroke={1.75} aria-hidden="true" />}
+            onClick={() => requests.onPublish(loaded.id)}
+          >
+            Post on LinkedIn
+          </Button>
+        )}
+        {postable && (
+          <Button
+            variant="default"
+            disabled={requests.disabled}
+            leftSection={<IconCalendarEvent size={16} stroke={1.75} aria-hidden="true" />}
+            onClick={() => requests.onSchedule(loaded.id, loaded.topic_name ?? `Post ${loaded.id}`)}
+          >
+            {scheduled ? "Change time" : "Schedule"}
+          </Button>
+        )}
+        {pf?.post_url && (
+          <Button
+            component="a"
+            href={pf.post_url}
+            target="_blank"
+            rel="noreferrer"
+            variant="default"
+            rightSection={<IconExternalLink size={16} stroke={1.75} aria-hidden="true" />}
+          >
+            View on LinkedIn
+          </Button>
+        )}
+        {pf?.status === "Posted" && requests.onRemove && (
+          <Button
+            variant="danger"
+            disabled={requests.disabled}
+            leftSection={<IconLinkOff size={16} stroke={1.75} aria-hidden="true" />}
+            onClick={() => requests.onRemove?.(loaded.id)}
+          >
+            Remove from LinkedIn
+          </Button>
+        )}
         <Button
           component={Link}
           to={`/content/posts/${loaded.id}`}

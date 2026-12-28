@@ -7,16 +7,19 @@ import { ConfirmCard } from "./ConfirmCard";
 import { SentFiles } from "./FileChips";
 import { Markdown } from "./Markdown";
 import { PostCards } from "./PostCard";
+import { PostListCard } from "./PostListCard";
 import { QuestionCard } from "./QuestionCard";
 import { parseQuote } from "./quote";
 import { TopicsCard, type TopicsCardActions } from "./TopicsCard";
 import type { ChatVideos } from "../../lib/useChatVideos";
+import type { ApprovedPosts } from "../../lib/useApprovedPosts";
 import type { PendingReviews } from "../../lib/usePendingReviews";
 import type { ReviewDecision } from "../useReviewDecision";
 import { ReviewsCard } from "./ReviewsCard";
 import { VideoCaptionCard } from "./VideoCaptionCard";
 import { VideosCard } from "./VideosCard";
 import type { Segment, Turn } from "./turns";
+import type { PostRequests } from "./usePostRequests";
 
 const SUGGESTIONS = [
   "Which topics did we cover in the last two weeks?",
@@ -37,6 +40,9 @@ interface ThreadActions extends TopicsCardActions {
   videos: ChatVideos;
   /** The approval requests still waiting, for the pending requests cards. */
   pendingReviews: PendingReviews;
+  /** Where the approved posts are now, for the posts cards, and what can be asked for them. */
+  approvedPosts: ApprovedPosts;
+  postRequests: PostRequests;
   /** Approve and Request changes, in the previews. */
   decision: ReviewDecision;
   /** Asks the Assistant to write a video's caption. */
@@ -87,6 +93,8 @@ function SegmentView({
   selectedTopics,
   videos,
   pendingReviews,
+  approvedPosts,
+  postRequests,
   decision,
   onWriteCaption,
   busy,
@@ -159,6 +167,8 @@ function SegmentView({
       return <VideoCaptionCard card={segment.card} videos={videos} />;
     case "reviews":
       return <ReviewsCard card={segment.card} pending={pendingReviews} videos={videos} decision={decision} />;
+    case "post_list":
+      return <PostListCard card={segment.card} approved={approvedPosts} requests={postRequests} />;
     case "notice":
       return <Notice tone={segment.tone === "error" ? "error" : "info"}>{segment.text}</Notice>;
   }
@@ -205,8 +215,8 @@ export function ThreadWelcome({ onPick, disabled }: { onPick: (text: string) => 
       <p className="ui-thread-welcome-text">
         The Assistant looks up topics, posts, videos and brand assets, reads the files you add, runs the
         Research and Video Agents, makes and edits posts, shows your pending requests, and remembers Marketing's rules
-        in the notebook. It asks before it makes a post, sends something for approval, or posts, schedules or removes a
-        video on LinkedIn; it can't approve anything.
+        in the notebook. It asks before it makes a post, sends something for approval, or posts, schedules or removes
+        something on LinkedIn; it can't approve anything.
       </p>
       <ul className="ui-suggestions" aria-label="Questions to start with">
         {SUGGESTIONS.map((s) => (

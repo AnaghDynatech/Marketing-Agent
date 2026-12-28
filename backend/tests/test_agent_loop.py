@@ -88,7 +88,7 @@ def test_tool_call_result_and_final_answer(agent_db):
     [
         (("list_topics", {"limit": "ten"}), "Invalid input: input.limit must be integer"),
         (("read_topic", {}), "input.topic_id is required"),
-        (("publish_post", {"post_id": 1}), "Unknown tool 'publish_post'"),
+        (("delete_post", {"post_id": 1}), "Unknown tool 'delete_post'"),
     ],
 )
 def test_bad_tool_calls_come_back_as_errors_and_the_run_goes_on(agent_db, call, expected):
