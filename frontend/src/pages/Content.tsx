@@ -109,9 +109,11 @@ function contentItems(posts: api.ContentPostSummary[]): ContentItem[] {
 
 type PostsLoad = { posts: api.ContentPostSummary[] | null; error: string | null };
 
+const POSTS_SHOWN: api.ContentPostFilters = { industry: "IT" };
+
 async function fetchPosts(): Promise<PostsLoad> {
   try {
-    return { posts: await api.listContentPosts({ industry: "IT" }), error: null };
+    return { posts: await api.listContentPosts(POSTS_SHOWN), error: null };
   } catch (err) {
     return { posts: null, error: err instanceof ApiError ? err.message : "Failed to load posts." };
   }
@@ -121,7 +123,8 @@ export default function Content() {
   const { token } = useAuth();
   const navigate = useNavigate();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("");
-  const [posts, setPosts] = useState<api.ContentPostSummary[] | null>(null);
+  // The browser's copy shows at once; the effect below asks the server for the newest posts.
+  const [posts, setPosts] = useState(() => api.peekContentPosts(POSTS_SHOWN)?.data ?? null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [deletingPost, setDeletingPost] = useState<api.ContentPostSummary | null>(null);

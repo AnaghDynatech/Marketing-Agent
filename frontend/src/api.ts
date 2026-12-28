@@ -1,6 +1,8 @@
 // Thin wrapper around the backend's FastAPI endpoints - one place that knows
 // the base URL, auth header, and response shapes, so pages/components don't
-// have to.
+// have to. Lists and posts are also kept in the browser (lib/cache.ts); the
+// peek… functions give a page its kept copy to show while it asks again.
+import { cachedRead, change, peek, type Copy } from "./lib/cache";
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
 
@@ -62,11 +64,21 @@ function detailToMessage(detail: unknown): string | null {
   return null;
 }
 
-async function request<T>(
-  path: string,
-  options: RequestInit = {},
-  token?: string | null,
-): Promise<T> {
+function request<T>(path: string, options: RequestInit = {}, token?: string | null): Promise<T> {
+  const ask = () => send<T>(path, options, token);
+  return (options.method ?? "GET") === "GET" ? cachedRead(path, ask) : change(path, ask);
+}
+
+// "?a=1&b=2" for the filters that are set.
+function query(filters: object): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== null && value !== "") params.set(key, String(value));
+  }
+  return `?${params}`;
+}
+
+async function send<T>(path: string, options: RequestInit, token?: string | null): Promise<T> {
   const headers: Record<string, string> = {
     ...(options.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
     ...(options.headers as Record<string, string> | undefined),
@@ -602,9 +614,11 @@ export function triggerResearch(
 }
 
 export function getTodaysTopics(industry: string, topicsPerRun?: number): Promise<ResearchRunResult> {
-  const params = new URLSearchParams({ industry });
-  if (topicsPerRun) params.set("topics_per_run", String(topicsPerRun));
-  return request<ResearchRunResult>(`/research/topics?${params}`);
+  return request<ResearchRunResult>(`/research/topics${query({ industry, topics_per_run: topicsPerRun })}`);
+}
+
+export function peekTodaysTopics(industry: string): Copy<ResearchRunResult> | null {
+  return peek(`/research/topics${query({ industry })}`);
 }
 
 /** Where a topic came from: every article of a researched topic, or the one link of the others, and its citations. */
@@ -753,11 +767,11 @@ export interface VideoRunResult {
 }
 
 export function listVideos(token: string, filters: VideoListFilters): Promise<VideoListResponse> {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(filters)) {
-    if (value !== undefined && value !== null && value !== "") params.set(key, String(value));
-  }
-  return request<VideoListResponse>(`/videos?${params}`, {}, token);
+  return request<VideoListResponse>(`/videos${query(filters)}`, {}, token);
+}
+
+export function peekVideos(filters: VideoListFilters): Copy<VideoListResponse> | null {
+  return peek(`/videos${query(filters)}`);
 }
 
 export function runVideoAgent(token: string, industry: string, count: number): Promise<VideoRunResult> {
@@ -822,15 +836,19 @@ export interface SavedVideoListResponse extends VideoListResponse {
   summary: { count: number; total_bytes: number } & Record<SavedVideoState, number>;
 }
 
-export function listSavedVideos(
-  token: string,
-  filters: { state?: SavedVideoState; search?: string; limit?: number; offset?: number },
-): Promise<SavedVideoListResponse> {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(filters)) {
-    if (value !== undefined && value !== null && value !== "") params.set(key, String(value));
-  }
-  return request<SavedVideoListResponse>(`/videos/saved?${params}`, {}, token);
+export interface SavedVideoFilters {
+  state?: SavedVideoState;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export function listSavedVideos(token: string, filters: SavedVideoFilters): Promise<SavedVideoListResponse> {
+  return request<SavedVideoListResponse>(`/videos/saved${query(filters)}`, {}, token);
+}
+
+export function peekSavedVideos(filters: SavedVideoFilters): Copy<SavedVideoListResponse> | null {
+  return peek(`/videos/saved${query(filters)}`);
 }
 
 /** What deleting saved videos did: the ids deleted, the bytes freed, and the ones kept with the reason (on LinkedIn and
@@ -888,7 +906,11 @@ export interface ApprovedVideo extends VideoItem {
 
 /** Saved videos the Director approved (ready to post, scheduled or posted), newest approval first. */
 export function listApprovedVideos(token: string, industry: string): Promise<ApprovedVideo[]> {
-  return request<ApprovedVideo[]>(`/videos/approved?industry=${encodeURIComponent(industry)}`, {}, token);
+  return request<ApprovedVideo[]>(`/videos/approved${query({ industry })}`, {}, token);
+}
+
+export function peekApprovedVideos(industry: string): Copy<ApprovedVideo[]> | null {
+  return peek(`/videos/approved${query({ industry })}`);
 }
 
 /** How the app's latest try at posting a saved video on LinkedIn is going, and the video as the lists show it. */
@@ -1061,7 +1083,11 @@ export function listVideoReviews(
   token: string,
   status: "pending" | "approved" | "rejected" = "pending",
 ): Promise<VideoReviewItem[]> {
-  return request<VideoReviewItem[]>(`/videos/reviews?status=${status}`, {}, token);
+  return request<VideoReviewItem[]>(`/videos/reviews${query({ status })}`, {}, token);
+}
+
+export function peekVideoReviews(status: "pending"): Copy<VideoReviewItem[]> | null {
+  return peek(`/videos/reviews${query({ status })}`);
 }
 
 /** Marketing's approval sends the video on to the Director; the Director's makes it ready to post. */
@@ -1122,21 +1148,27 @@ export function selectTopic(token: string, topicId: number, selected: boolean): 
 }
 
 export function listTopics(filters: TopicListFilters): Promise<TopicListResponse> {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(filters)) {
-    if (value !== undefined && value !== null && value !== "") {
-      params.set(key, String(value));
-    }
-  }
-  return request<TopicListResponse>(`/topics?${params}`);
+  return request<TopicListResponse>(`/topics${query(filters)}`);
+}
+
+export function peekTopics(filters: TopicListFilters): Copy<TopicListResponse> | null {
+  return peek(`/topics${query(filters)}`);
 }
 
 export function listOwnTopics(industry: string): Promise<OwnTopic[]> {
-  return request<OwnTopic[]>(`/topics/own?${new URLSearchParams({ industry })}`);
+  return request<OwnTopic[]>(`/topics/own${query({ industry })}`);
+}
+
+export function peekOwnTopics(industry: string): Copy<OwnTopic[]> | null {
+  return peek(`/topics/own${query({ industry })}`);
 }
 
 export function listSources(industry: string): Promise<Source[]> {
-  return request<Source[]>(`/sources?${new URLSearchParams({ industry })}`);
+  return request<Source[]>(`/sources${query({ industry })}`);
+}
+
+export function peekSources(industry: string): Copy<Source[]> | null {
+  return peek(`/sources${query({ industry })}`);
 }
 
 export function generateContent(
@@ -1161,21 +1193,25 @@ export function generateContent(
   );
 }
 
-export function listContentPosts(filters: {
+export interface ContentPostFilters {
   topic_id?: number;
   industry?: string;
-}): Promise<ContentPostSummary[]> {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(filters)) {
-    if (value !== undefined && value !== null && value !== "") {
-      params.set(key, String(value));
-    }
-  }
-  return request<ContentPostSummary[]>(`/content/posts?${params}`);
+}
+
+export function listContentPosts(filters: ContentPostFilters): Promise<ContentPostSummary[]> {
+  return request<ContentPostSummary[]>(`/content/posts${query(filters)}`);
+}
+
+export function peekContentPosts(filters: ContentPostFilters): Copy<ContentPostSummary[]> | null {
+  return peek(`/content/posts${query(filters)}`);
 }
 
 export function getContentPost(postId: number): Promise<ContentPostDetail> {
   return request<ContentPostDetail>(`/content/posts/${postId}`);
+}
+
+export function peekContentPost(postId: number): Copy<ContentPostDetail> | null {
+  return peek(`/content/posts/${postId}`);
 }
 
 export function chooseVersion(
@@ -1237,9 +1273,11 @@ export function listApprovalRequests(
   status: string = "pending",
   stage?: "marketing" | "director",
 ): Promise<ApprovalRequestItem[]> {
-  const params = new URLSearchParams({ status });
-  if (stage) params.set("stage", stage);
-  return request<ApprovalRequestItem[]>(`/content/approval-requests?${params}`, {}, token);
+  return request<ApprovalRequestItem[]>(`/content/approval-requests${query({ status, stage })}`, {}, token);
+}
+
+export function peekApprovalRequests(status: "pending"): Copy<ApprovalRequestItem[]> | null {
+  return peek(`/content/approval-requests${query({ status })}`);
 }
 
 /** One open approval request, of a post version or a video (backend/app/pending_reviews.py). */
@@ -1671,8 +1709,11 @@ export function imageUrl(path: string): string {
 }
 
 export function listSelectedContent(industry?: string): Promise<SelectedContentItem[]> {
-  const query = industry ? `?${new URLSearchParams({ industry })}` : "";
-  return request<SelectedContentItem[]>(`/content/selected${query}`);
+  return request<SelectedContentItem[]>(`/content/selected${query({ industry })}`);
+}
+
+export function peekSelectedContent(industry: string): Copy<SelectedContentItem[]> | null {
+  return peek(`/content/selected${query({ industry })}`);
 }
 
 export interface AssetItem {
@@ -1699,6 +1740,10 @@ export function getAssetsConfig(): Promise<AssetsConfig> {
 
 export function listAssets(): Promise<AssetItem[]> {
   return request<AssetItem[]>("/assets");
+}
+
+export function peekAssets(): Copy<AssetItem[]> | null {
+  return peek("/assets");
 }
 
 export function uploadAsset(

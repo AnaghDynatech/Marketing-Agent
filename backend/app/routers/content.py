@@ -19,6 +19,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import and_
+from sqlalchemy.orm import aliased, load_only
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 
@@ -850,39 +851,49 @@ def _review_versions(versions: list[PostVersion], requests: list[ApprovalRequest
 @router.get("/posts")
 def list_posts(topic_id: int | None = None, industry: str | None = None) -> list[dict]:
     with get_session() as session:
-        query = session.query(Post)
+        query = session.query(Post, TopicRow.topic_name).outerjoin(TopicRow, TopicRow.id == Post.topic_id)
         if topic_id is not None:
             query = query.filter(Post.topic_id == topic_id)
         if industry:
-            industry_row = session.query(Industry).filter_by(name=industry).one_or_none()
-            if industry_row is None:
-                return []
-            query = query.filter(Post.industry_id == industry_row.id)
+            query = query.join(Industry, Industry.id == Post.industry_id).filter(Industry.name == industry)
 
         posts = query.order_by(Post.created_at.desc()).all()
-        # One query for every post's reviews (which Drafting posts were sent back with comments) and one for the
-        # versions in the workflow (requested, in review or approved): each version in review is its own board card.
+        # The database is remote (about a quarter of a second a query), so nothing here is read post by post: one query
+        # for every post's platforms, one for the reviews (which Drafting posts were sent back with comments) and one
+        # for the versions in the workflow (requested, in review or approved): each version in review is its own card.
+        platforms_by_post: dict[int, list[tuple[PostPlatform, str]]] = {}
         reviews_by_pp: dict[tuple[int, int], list[ApprovalRequest]] = {}
         workflow_versions: dict[tuple[int, int], list[PostVersion]] = {}
         if posts:
-            post_ids = [p.id for p in posts]
+            post_ids = [p.id for p, _ in posts]
+            for pp, platform_name in (
+                session.query(PostPlatform, Platform.name)
+                .join(Platform, Platform.id == PostPlatform.platform_id)
+                .filter(PostPlatform.post_id.in_(post_ids))
+                .order_by(PostPlatform.id)
+            ):
+                platforms_by_post.setdefault(pp.post_id, []).append((pp, platform_name))
             for r in session.query(ApprovalRequest).filter(ApprovalRequest.post_id.in_(post_ids)).order_by(ApprovalRequest.id):
                 reviews_by_pp.setdefault((r.post_id, r.platform_id), []).append(r)
             for v in (
                 session.query(PostVersion)
+                .options(  # not their captions and image layers
+                    load_only(PostVersion.post_id, PostVersion.platform_id, PostVersion.version_number,
+                              PostVersion.is_chosen, PostVersion.is_approved)
+                )
                 .filter(PostVersion.post_id.in_(post_ids), (PostVersion.is_chosen.is_(True)) | (PostVersion.is_approved.is_(True)))
                 .order_by(PostVersion.version_number)
             ):
                 workflow_versions.setdefault((v.post_id, v.platform_id), []).append(v)
         out = []
-        for post in posts:
-            topic = session.get(TopicRow, post.topic_id) if post.topic_id else None
-            platforms = session.query(PostPlatform).filter_by(post_id=post.id).all()
+        for post, topic_name in posts:
+            named = platforms_by_post.get(post.id, [])
+            platforms = [pp for pp, _ in named]
             out.append(
                 {
                     "id": post.id,
                     "topic_id": post.topic_id,
-                    "topic_name": topic.topic_name if topic else None,
+                    "topic_name": topic_name,
                     "owner_id": post.owner_id,
                     "status": post.status,
                     "changes_requested": any(
@@ -901,7 +912,7 @@ def list_posts(topic_id: int | None = None, industry: str | None = None) -> list
                     ),
                     "platforms": [
                         {
-                            "platform": session.get(Platform, pp.platform_id).name,
+                            "platform": platform_name,
                             "status": pp.status,
                             "review_versions": _review_versions(
                                 workflow_versions.get((post.id, pp.platform_id), []),
@@ -909,7 +920,7 @@ def list_posts(topic_id: int | None = None, industry: str | None = None) -> list
                                 pp.status,
                             ),
                         }
-                        for pp in platforms
+                        for pp, platform_name in named
                     ],
                 }
             )
@@ -918,44 +929,56 @@ def list_posts(topic_id: int | None = None, industry: str | None = None) -> list
 
 @router.get("/posts/{post_id}")
 def get_post(post_id: int) -> dict:
-    with get_session() as session:
-        post = session.get(Post, post_id)
-        if post is None:
-            raise HTTPException(status_code=404, detail="Post not found.")
+    # Four queries whatever the post holds: the database is remote (about a quarter of a second a query).
+    first_by, second_by = aliased(User), aliased(User)
+    names: dict[int, str] = {}
 
-        topic = session.get(TopicRow, post.topic_id) if post.topic_id else None
-        post_platforms = session.query(PostPlatform).filter_by(post_id=post.id).all()
+    def remember(*people: tuple[int | None, str | None]) -> None:
+        names.update({uid: name for uid, name in people if uid is not None and name is not None})
+
+    with get_session() as session:
+        rows = (
+            session.query(Post, TopicRow.topic_name, TopicRow.caption, PostPlatform, Platform.name, first_by.name,
+                          second_by.name)
+            .outerjoin(TopicRow, TopicRow.id == Post.topic_id)
+            .outerjoin(PostPlatform, PostPlatform.post_id == Post.id)
+            .outerjoin(Platform, Platform.id == PostPlatform.platform_id)
+            .outerjoin(first_by, first_by.id == PostPlatform.scheduled_by_id)
+            .outerjoin(second_by, second_by.id == PostPlatform.posted_by_id)
+            .filter(Post.id == post_id)
+            .order_by(PostPlatform.id)
+            .all()
+        )
+        if not rows:
+            raise HTTPException(status_code=404, detail="Post not found.")
+        post, topic_name, topic_caption = rows[0][:3]
+        versions_by_platform: dict[int, list[PostVersion]] = {}
+        for v in session.query(PostVersion).filter_by(post_id=post.id).order_by(PostVersion.version_number):
+            versions_by_platform.setdefault(v.platform_id, []).append(v)
+        requests_by_platform: dict[int, list[ApprovalRequest]] = {}
+        for r, requested_by, reviewed_by in (
+            session.query(ApprovalRequest, first_by.name, second_by.name)
+            .outerjoin(first_by, first_by.id == ApprovalRequest.requested_by_id)
+            .outerjoin(second_by, second_by.id == ApprovalRequest.reviewed_by_id)
+            .filter(ApprovalRequest.post_id == post.id)
+            .order_by(ApprovalRequest.id)
+        ):
+            requests_by_platform.setdefault(r.platform_id, []).append(r)
+            remember((r.requested_by_id, requested_by), (r.reviewed_by_id, reviewed_by))
+        cited = _citation_records(session, [v.id for vs in versions_by_platform.values() for v in vs])
 
         platforms_out = []
-        for pp in post_platforms:
-            platform = session.get(Platform, pp.platform_id)
-            versions = (
-                session.query(PostVersion)
-                .filter_by(post_id=post.id, platform_id=pp.platform_id)
-                .order_by(PostVersion.version_number)
-                .all()
-            )
-            requests = (
-                session.query(ApprovalRequest)
-                .filter_by(post_id=post.id, platform_id=pp.platform_id)
-                .order_by(ApprovalRequest.id)
-                .all()
-            )
+        for _post, _topic, _caption, pp, platform_name, scheduled_by, posted_by in rows:
+            if pp is None:  # a post without a platform
+                continue
+            remember((pp.scheduled_by_id, scheduled_by), (pp.posted_by_id, posted_by))
+            versions = versions_by_platform.get(pp.platform_id, [])
+            requests = requests_by_platform.get(pp.platform_id, [])
             state = _review_state(versions, requests, pp.status)
-            cited = _citation_records(session, [v.id for v in versions])
             pending = next((r for r in requests if r.status == "pending"), None)
-            user_ids = {
-                uid
-                for r in requests
-                for uid in (r.requested_by_id, r.reviewed_by_id)
-                if uid
-            } | {uid for uid in (pp.scheduled_by_id, pp.posted_by_id) if uid}
-            names = (
-                {u.id: u.name for u in session.query(User).filter(User.id.in_(user_ids)).all()} if user_ids else {}
-            )
             platforms_out.append(
                 {
-                    "platform": platform.name,
+                    "platform": platform_name,
                     "status": pp.status,
                     "changes_requested": changes_requested(
                         pp.status, [RequestInfo(r.stage, r.status) for r in requests]
@@ -991,8 +1014,8 @@ def get_post(post_id: int) -> dict:
             "id": post.id,
             "owner_id": post.owner_id,
             "topic_id": post.topic_id,
-            "topic_name": topic.topic_name if topic else None,
-            "topic_caption": topic.caption if topic else None,
+            "topic_name": topic_name,
+            "topic_caption": topic_caption,
             "status": post.status,
             "created_at": post.created_at.isoformat() if post.created_at else None,
             "platforms": platforms_out,
@@ -2663,17 +2686,23 @@ def get_generated_image(filename: str) -> FileResponse:
     path = resolve_generated_image_path(filename)
     if not path.exists():
         raise HTTPException(status_code=404, detail="Image not found.")
-    return FileResponse(path, media_type="image/png")
+    # Every image gets a new file name (save_generated_image), so a browser can keep it: a changed image is a new address.
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
 
 @router.get("/selected")
 def list_selected_content(industry: str | None = None) -> list[dict]:
     """Posts the Director approved, with what was approved (caption, image) and where they are now:
     Ready to post, Scheduled or Posted. Decoupled from the live Post/PostVersion rows."""
+    chooser, scheduler = aliased(User), aliased(User)
     with get_session() as session:
+        # Read together, not post by post: the database is remote (about a quarter of a second a query).
         query = (
-            session.query(SelectedContent, PostPlatform)
+            session.query(SelectedContent, PostPlatform, TopicRow.topic_name, Platform.name, chooser.name, scheduler.name)
             .join(Post, SelectedContent.post_id == Post.id)
+            .outerjoin(TopicRow, TopicRow.id == SelectedContent.topic_id)
+            .outerjoin(Platform, Platform.id == SelectedContent.platform_id)
+            .outerjoin(chooser, chooser.id == SelectedContent.chosen_by_id)
             .join(
                 PostPlatform,
                 and_(
@@ -2689,41 +2718,38 @@ def list_selected_content(industry: str | None = None) -> list[dict]:
                     PostVersion.version_number == SelectedContent.version_number,
                 ),
             )
+            .outerjoin(scheduler, scheduler.id == PostPlatform.scheduled_by_id)
             .filter(PostPlatform.status.in_((*POSTABLE_STATUSES, POSTED)), PostVersion.is_approved.is_(True))
         )
         if industry:
-            industry_row = session.query(Industry).filter_by(name=industry).one_or_none()
-            if industry_row is None:
-                return []
-            query = query.filter(Post.industry_id == industry_row.id)
+            query = query.join(Industry, Industry.id == Post.industry_id).filter(Industry.name == industry)
 
         out = []
         linkedin_set_up = linkedin.linkedin_settings() is not None
-        for row, pp in query.order_by(SelectedContent.chosen_at.desc()).all():
-            topic = session.get(TopicRow, row.topic_id) if row.topic_id else None
-            platform = session.get(Platform, row.platform_id)
-            chosen_by = session.get(User, row.chosen_by_id) if row.chosen_by_id else None
-            attempt = (
-                session.query(PostAttempt).filter_by(post_platform_id=pp.id).order_by(PostAttempt.id.desc()).first()
-            )
-            scheduled_by = session.get(User, pp.scheduled_by_id) if pp.scheduled_by_id else None
+        rows = query.order_by(SelectedContent.chosen_at.desc()).all()
+        attempts: dict[int, PostAttempt] = {}  # the latest try of each: the last one read wins
+        if rows:
+            tries = session.query(PostAttempt).filter(PostAttempt.post_platform_id.in_({pp.id for _, pp, *_ in rows}))
+            for attempt in tries.order_by(PostAttempt.id):
+                attempts[attempt.post_platform_id] = attempt
+        for row, pp, topic_name, platform_name, chosen_by, scheduled_by in rows:
+            attempt = attempts.get(pp.id)
             out.append(
                 {
                     "id": row.id,
                     "post_id": row.post_id,
                     "topic_id": row.topic_id,
-                    "topic_name": topic.topic_name if topic else None,
-                    "platform": platform.name if platform else None,
+                    "topic_name": topic_name,
+                    "platform": platform_name,
                     "version_number": row.version_number,
                     "status": pp.status,
                     "scheduled_for": pp.scheduled_for.isoformat() if pp.scheduled_for else None,
-                    "scheduled_by": scheduled_by.name if scheduled_by else None,
+                    "scheduled_by": scheduled_by,
                     # At its scheduled time the app publishes it by itself (LinkedIn is set up); otherwise the
                     # time only brings a reminder.
                     "auto_publish": bool(
                         pp.status == SCHEDULED
-                        and platform is not None
-                        and platform.name == "LinkedIn"
+                        and platform_name == "LinkedIn"
                         and scheduled_by is not None
                         and linkedin_set_up
                     ),
@@ -2739,7 +2765,7 @@ def list_selected_content(industry: str | None = None) -> list[dict]:
                     "image_text": row.image_text,
                     "image_brief": row.image_brief,
                     "image_url": f"/content/images/{row.image_link}" if row.image_link else None,
-                    "chosen_by": chosen_by.name if chosen_by else None,
+                    "chosen_by": chosen_by,
                     "chosen_at": row.chosen_at.isoformat() if row.chosen_at else None,
                     # The app's latest try at publishing it on LinkedIn: Sending | Posted | Rejected | Unknown.
                     "publish_attempt": (

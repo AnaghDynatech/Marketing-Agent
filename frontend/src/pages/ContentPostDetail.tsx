@@ -58,10 +58,12 @@ export default function ContentPostDetail() {
   const navigate = useNavigate();
   const { token } = useAuth();
 
-  const [detail, setDetail] = useState<api.ContentPostDetail | null>(null);
-  const [loading, setLoading] = useState(true);
+  // The browser's copy shows at once, with the time it was read, while the effect below asks the server.
+  const [copy] = useState(() => api.peekContentPost(Number(postId)));
+  const [detail, setDetail] = useState(copy?.data ?? null);
+  const [loading, setLoading] = useState(!copy);
   const [config, setConfig] = useState<api.ContentConfig>(FALLBACK_CONFIG);
-  const [activeTab, setActiveTab] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState(copy?.data.platforms[0]?.platform ?? null);
 
   const [choosing, setChoosing] = useState<number | null>(null);
   const [regenerating, setRegenerating] = useState<number | null>(null);
@@ -70,7 +72,7 @@ export default function ContentPostDetail() {
   const [confirmDeleteVersion, setConfirmDeleteVersion] = useState<{ platform: string; versionNumber: number } | null>(
     null,
   );
-  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+  const [updatedAt, setUpdatedAt] = useState(copy?.at ?? null);
   const [refreshing, setRefreshing] = useState(false);
   const [liveMessage, setLiveMessage] = useState("");
 
@@ -104,6 +106,8 @@ export default function ContentPostDetail() {
       })
       .catch((err) => {
         if (mode !== "poll") {
+          // Deleted meanwhile: the browser's copy of it doesn't stay on screen.
+          if (err instanceof ApiError && err.status === 404) setDetail(null);
           notify.error({
             title: mode === "refresh" ? "Could not refresh this post" : "Could not open post",
             message: err instanceof ApiError ? err.message : "Failed to load this post.",
@@ -117,7 +121,7 @@ export default function ContentPostDetail() {
   }
 
   useEffect(() => {
-    load();
+    load(detail?.id === Number(postId) ? "refresh" : "open");
     const interval = setInterval(() => load("poll"), 20_000);
     api.getContentConfig().then(setConfig).catch(() => setConfig(FALLBACK_CONFIG));
     return () => clearInterval(interval);

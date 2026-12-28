@@ -71,14 +71,16 @@ export default function Dashboard() {
 
   // Today's run: loaded on open (so results survive navigation and refresh),
   // replaced by the result of "Generate topics".
-  const [result, setResult] = useState<api.ResearchRunResult | null>(null);
-  const [runState, setRunState] = useState<LoadState>("loading");
+  // The browser's copies of both lists show at once; the effects below always ask the server.
+  const [result, setResult] = useState(() => api.peekTodaysTopics(INDUSTRIES[0])?.data ?? null);
+  const [runState, setRunState] = useState<LoadState>(result ? "ready" : "loading");
   const [running, setRunning] = useState(false);
   const [showAllTopics, setShowAllTopics] = useState(false);
   const runRequest = useRef(0);
 
-  const [ownTopics, setOwnTopics] = useState<api.OwnTopic[]>([]);
-  const [ownState, setOwnState] = useState<LoadState>("loading");
+  const [ownCopy] = useState(() => api.peekOwnTopics(INDUSTRIES[0])?.data ?? null);
+  const [ownTopics, setOwnTopics] = useState<api.OwnTopic[]>(ownCopy ?? []);
+  const [ownState, setOwnState] = useState<LoadState>(ownCopy ? "ready" : "loading");
   const [ownQuery, setOwnQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
 

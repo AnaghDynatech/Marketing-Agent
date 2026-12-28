@@ -50,10 +50,12 @@ async function fetchPending(token: string): Promise<LoadResult> {
 export default function VideoApprovals() {
   const { token, user } = useAuth();
   const stages = reviewStagesFor(user?.role);
-  const [items, setItems] = useState<api.VideoReviewItem[] | null>(null);
+  // The browser's copy shows at once, with the time it was read; the effect below always asks the server.
+  const [copy] = useState(() => api.peekVideoReviews("pending"));
+  const [items, setItems] = useState(copy?.data ?? null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+  const [updatedAt, setUpdatedAt] = useState(copy?.at ?? null);
   const [stage, setStage] = useState<Stage>(stages[0] ?? "marketing");
 
   // The video playing in Preview (kept after closing so the dialog keeps its content while it animates out).

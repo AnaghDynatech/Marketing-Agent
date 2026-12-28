@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import * as api from "../api";
+import { forgetEverything } from "../lib/cache";
 import { notify } from "../lib/notify";
 import { finishMicrosoftSignIn, hasMicrosoftReply, isMicrosoftCancel, startMicrosoftSignIn } from "./microsoft";
 
@@ -75,6 +76,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (cancelled) return;
         if (err instanceof api.ApiError && err.status === 401) {
           // Token expired or invalid - clear it and fall back to the login page.
+          forgetEverything();
           localStorage.removeItem(TOKEN_STORAGE_KEY);
           setToken(null);
           setUser(null);
@@ -115,6 +117,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Any request (other than sign-in) that comes back 401 signs the user out.
   useEffect(() => {
     api.setUnauthorizedHandler(() => {
+      forgetEverything();
       if (!localStorage.getItem(TOKEN_STORAGE_KEY)) return;
       localStorage.removeItem(TOKEN_STORAGE_KEY);
       setToken(null);
@@ -131,6 +134,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   function signedIn({ token: newToken, user: newUser }: api.LoginResponse) {
+    forgetEverything();
     localStorage.setItem(TOKEN_STORAGE_KEY, newToken);
     setAuthError(null);
     setToken(newToken);
@@ -154,6 +158,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   function logout() {
+    forgetEverything();
     localStorage.removeItem(TOKEN_STORAGE_KEY);
     setToken(null);
     setUser(null);

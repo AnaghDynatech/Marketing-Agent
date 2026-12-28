@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Button, Pagination, Select, Table } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import {
@@ -17,6 +17,7 @@ import { notify, type NotifyTone } from "../lib/notify";
 import { plural, withVideos } from "../lib/savedVideos";
 import { useSaveProgress } from "../lib/useSaveProgress";
 import { useStartSave } from "../lib/useStartSave";
+import { useKeptList } from "../lib/useKeptList";
 import { PageBody, PageHeader } from "../components/ui/PageHeader";
 import { TableCard } from "../components/ui/TableCard";
 import { SearchField } from "../components/ui/SearchField";
@@ -95,7 +96,18 @@ export default function Videos() {
   const [show, setShow] = useState<Show>("all");
   const [page, setPage] = useState(1);
 
-  const [data, setData] = useState<api.VideoListResponse | null>(null);
+  const filters = useMemo<api.VideoListFilters>(
+    () => ({
+      industry,
+      search: debouncedSearch || undefined,
+      state: show === "all" ? undefined : show,
+      limit: PAGE_SIZE,
+      offset: (page - 1) * PAGE_SIZE,
+    }),
+    [industry, debouncedSearch, show, page],
+  );
+  // The browser's copy of these filters shows at once; the effect below always asks the server.
+  const [data, setData] = useKeptList(filters, api.peekVideos);
   // Which query the current `data` / `loadError` answer; `loading` is derived from it.
   const [answered, setAnswered] = useState<{ key: string; error: string | null } | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -105,11 +117,11 @@ export default function Videos() {
   const [running, setRunning] = useState(false);
   const [lastRun, setLastRun] = useState<api.VideoRunResult | null>(null);
 
-  const showFresh = useCallback((fresh: api.VideoItem[]) => setData((d) => withVideos(d, fresh)), []);
+  const showFresh = useCallback((fresh: api.VideoItem[]) => setData((d) => withVideos(d, fresh)), [setData]);
   const { startingIds, saveVideo } = useStartSave(token, showFresh);
   const { openPreview, openPost, dialogs } = useSavedVideoDialogs(token, showFresh);
 
-  const queryKey = [industry, debouncedSearch, show, page, reloadKey].join("|");
+  const queryKey = [JSON.stringify(filters), reloadKey].join("|");
   const loading = answered?.key !== queryKey;
   const loadError = answered?.error ?? null;
 
@@ -117,13 +129,7 @@ export default function Videos() {
     if (!token) return;
     let cancelled = false;
     api
-      .listVideos(token, {
-        industry,
-        search: debouncedSearch || undefined,
-        state: show === "all" ? undefined : show,
-        limit: PAGE_SIZE,
-        offset: (page - 1) * PAGE_SIZE,
-      })
+      .listVideos(token, filters)
       .then((res) => {
         if (cancelled) return;
         setData(res);
@@ -140,7 +146,7 @@ export default function Videos() {
     return () => {
       cancelled = true;
     };
-  }, [token, industry, debouncedSearch, show, page, reloadKey, queryKey]);
+  }, [token, filters, reloadKey, queryKey, setData]);
 
   const total = data?.total ?? 0;
   const items = data?.items ?? [];

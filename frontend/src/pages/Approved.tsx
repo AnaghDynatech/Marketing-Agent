@@ -73,6 +73,14 @@ async function fetchApproved(token: string | null): Promise<LoadResult> {
   }
 }
 
+// Both as the browser kept them, at the older one's time; null unless it has both.
+function peekApproved() {
+  const items = api.peekSelectedContent("IT");
+  const videos = api.peekApprovedVideos("IT");
+  if (!items || !videos) return null;
+  return { items: items.data, videos: videos.data, at: items.at < videos.at ? items.at : videos.at };
+}
+
 // One card on the page: an approved post (image and caption) or an approved saved video, newest approval first.
 type Entry =
   | { kind: "post"; key: string; status: string; at: number; post: api.SelectedContentItem }
@@ -101,11 +109,13 @@ export default function Approved() {
   const { token, user } = useAuth();
   const mayRemove = canRemoveFromLinkedIn(user?.role);
   const [linkedin, setLinkedin] = useState<api.LinkedInStatus | null>(null);
-  const [items, setItems] = useState<api.SelectedContentItem[] | null>(null);
-  const [videos, setVideos] = useState<api.ApprovedVideo[] | null>(null);
+  // The browser's copy shows at once, with the time it was read; the effect below always asks the server.
+  const [copy] = useState(peekApproved);
+  const [items, setItems] = useState(copy?.items ?? null);
+  const [videos, setVideos] = useState(copy?.videos ?? null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+  const [updatedAt, setUpdatedAt] = useState(copy?.at ?? null);
   const [now, setNow] = useState(() => Date.now());
 
   const [query, setQuery] = useState("");

@@ -108,7 +108,8 @@ export default function Sources() {
   // Marketing Head and Admin add and delete sources; everyone else sees the list only (the server checks too).
   const canManage = canManageSources(user?.role);
   const [industry, setIndustry] = useState(INDUSTRIES[0]);
-  const [sources, setSources] = useState<api.Source[] | null>(null);
+  // The browser's copy shows at once; the effect below asks the server for the newest list.
+  const [sources, setSources] = useState(() => api.peekSources(INDUSTRIES[0])?.data ?? null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 

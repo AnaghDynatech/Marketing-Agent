@@ -51,10 +51,12 @@ async function fetchPending(token: string): Promise<LoadResult> {
 export default function Approvals() {
   const { token, user } = useAuth();
   const stages = reviewStagesFor(user?.role);
-  const [items, setItems] = useState<api.ApprovalRequestItem[] | null>(null);
+  // The browser's copy shows at once, with the time it was read; the effect below always asks the server.
+  const [copy] = useState(() => api.peekApprovalRequests("pending"));
+  const [items, setItems] = useState(copy?.data ?? null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+  const [updatedAt, setUpdatedAt] = useState(copy?.at ?? null);
   const [stage, setStage] = useState<Stage>(stages[0] ?? "marketing");
 
   // The version shown in the preview dialog (kept after closing so the dialog keeps its content while it animates out).

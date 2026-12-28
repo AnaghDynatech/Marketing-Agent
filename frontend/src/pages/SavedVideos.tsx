@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Button, Checkbox, Menu } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
@@ -35,6 +35,7 @@ import {
   withVideos,
 } from "../lib/savedVideos";
 import { useSaveProgress } from "../lib/useSaveProgress";
+import { useKeptList } from "../lib/useKeptList";
 import { PageBody, PageHeader } from "../components/ui/PageHeader";
 import { SectionCard } from "../components/ui/SectionCard";
 import { SearchField } from "../components/ui/SearchField";
@@ -91,7 +92,17 @@ export default function SavedVideos() {
   const [debouncedSearch] = useDebouncedValue(search, 350);
   const [page, setPage] = useState(1);
 
-  const [data, setData] = useState<api.SavedVideoListResponse | null>(null);
+  const filters = useMemo<api.SavedVideoFilters>(
+    () => ({
+      state: show === "all" ? undefined : show,
+      search: debouncedSearch || undefined,
+      limit: PAGE_SIZE,
+      offset: (page - 1) * PAGE_SIZE,
+    }),
+    [show, debouncedSearch, page],
+  );
+  // The browser's copy of these filters shows at once; the effect below always asks the server.
+  const [data, setData] = useKeptList(filters, api.peekSavedVideos);
   // Which query the current `data` / `loadError` answer; `loading` is derived from it.
   const [answered, setAnswered] = useState<{ key: string; error: string | null } | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -103,7 +114,7 @@ export default function SavedVideos() {
   const [savingAgain, setSavingAgain] = useState<api.VideoItem | null>(null); // asked to confirm Save again
   const [startingIds, setStartingIds] = useState<ReadonlySet<number>>(new Set()); // Save again requests on their way
 
-  const showFresh = useCallback((fresh: api.VideoItem[]) => setData((d) => withVideos(d, fresh)), []);
+  const showFresh = useCallback((fresh: api.VideoItem[]) => setData((d) => withVideos(d, fresh)), [setData]);
   const { openPreview, openPost, openSchedule, openUnschedule, openRemove, download, mayRemove, dialogs } =
     useSavedVideoDialogs(token, showFresh);
 
@@ -142,7 +153,7 @@ export default function SavedVideos() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, openId]);
 
-  const queryKey = [show, debouncedSearch, page, reloadKey].join("|");
+  const queryKey = [JSON.stringify(filters), reloadKey].join("|");
   const loading = answered?.key !== queryKey;
   const loadError = answered?.error ?? null;
 
@@ -150,12 +161,7 @@ export default function SavedVideos() {
     if (!token) return;
     let cancelled = false;
     api
-      .listSavedVideos(token, {
-        state: show === "all" ? undefined : show,
-        search: debouncedSearch || undefined,
-        limit: PAGE_SIZE,
-        offset: (page - 1) * PAGE_SIZE,
-      })
+      .listSavedVideos(token, filters)
       .then((res) => {
         if (cancelled) return;
         // Past the last page (the last videos on it were deleted): go back one.
@@ -177,7 +183,7 @@ export default function SavedVideos() {
     return () => {
       cancelled = true;
     };
-  }, [token, show, debouncedSearch, page, reloadKey, queryKey]);
+  }, [token, filters, page, reloadKey, queryKey, setData]);
 
   const items = data?.items ?? [];
   const summary = data?.summary ?? null;

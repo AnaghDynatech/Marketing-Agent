@@ -42,6 +42,7 @@ import { PageHeader } from "../components/ui/PageHeader";
 import { ACTION_TOOLS, type AgentEvent, type LiveRun } from "../lib/agentStream";
 import { notify } from "../lib/notify";
 import { canRemoveFromLinkedIn } from "../lib/status";
+import { dropCopies } from "../lib/cache";
 import { useApprovedPosts } from "../lib/useApprovedPosts";
 import { useAssistantRun } from "../lib/useAssistantRun";
 import { useChatFiles } from "../lib/useChatFiles";
@@ -177,6 +178,8 @@ export default function Assistant() {
 
   const onEvent = useCallback(
     (event: AgentEvent) => {
+      // An agent made or changed something: the browser's copies of the lists and posts may be out of date.
+      if (event.type === "tool_result" && ACTION_TOOLS.has(event.name)) dropCopies();
       if (event.type === "title") {
         setChats((prev) => prev?.map((c) => (c.id === event.conversation_id ? { ...c, title: event.title } : c)) ?? prev);
         setChat((prev) => (prev && prev.id === event.conversation_id ? { ...prev, title: event.title } : prev));

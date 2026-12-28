@@ -20,6 +20,7 @@ import {
   IconWorld,
 } from "@tabler/icons-react";
 import { notify } from "../lib/notify";
+import { useKeptList } from "../lib/useKeptList";
 import { formatDate, formatTime } from "../lib/format";
 import { sourceTypeInfo } from "../lib/sourceType";
 import { dayRange, todayIST, type DateRange, type DayRangeChoice } from "../lib/dateRange";
@@ -65,7 +66,6 @@ export default function Topics() {
   const beforeCustom = useRef<CreatedFilter>("7d");
   const [page, setPage] = useState(1);
 
-  const [data, setData] = useState<api.TopicListResponse | null>(null);
   // Which query the current `data` / `loadError` answer; `loading` is derived from it.
   const [answered, setAnswered] = useState<{ key: string; error: string | null } | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -81,23 +81,30 @@ export default function Topics() {
 
   const [dateFrom, dateTo] = dayRange(created, customRange);
 
-  const queryKey = [industry, sourceType, origin, debouncedSearch, dateFrom, dateTo, page, reloadKey].join("|");
+  const asked = useMemo<api.TopicListFilters>(
+    () => ({
+      industry: industry || undefined,
+      source_type: sourceType === ALL_SOURCES ? undefined : sourceType,
+      is_own_topic: origin === "all" ? undefined : origin === "manual",
+      search: debouncedSearch || undefined,
+      date_from: dateFrom ?? undefined,
+      date_to: dateTo ?? undefined,
+      limit: PAGE_SIZE,
+      offset: (page - 1) * PAGE_SIZE,
+    }),
+    [industry, sourceType, origin, debouncedSearch, dateFrom, dateTo, page],
+  );
+  // The browser's copy of these filters shows at once; the effect below asks the server for the newest answer.
+  const [data, setData] = useKeptList(asked, api.peekTopics);
+
+  const queryKey = [JSON.stringify(asked), reloadKey].join("|");
   const loading = answered?.key !== queryKey;
   const loadError = answered?.error ?? null;
 
   useEffect(() => {
     let cancelled = false;
     api
-      .listTopics({
-        industry: industry || undefined,
-        source_type: sourceType === ALL_SOURCES ? undefined : sourceType,
-        is_own_topic: origin === "all" ? undefined : origin === "manual",
-        search: debouncedSearch || undefined,
-        date_from: dateFrom ?? undefined,
-        date_to: dateTo ?? undefined,
-        limit: PAGE_SIZE,
-        offset: (page - 1) * PAGE_SIZE,
-      })
+      .listTopics(asked)
       .then((res) => {
         if (cancelled) return;
         setData(res);
@@ -114,7 +121,7 @@ export default function Topics() {
     return () => {
       cancelled = true;
     };
-  }, [industry, sourceType, origin, debouncedSearch, dateFrom, dateTo, page, reloadKey, queryKey]);
+  }, [asked, reloadKey, queryKey, setData]);
 
   // Pull the full, unfiltered set to populate the "source" dropdown with whatever values actually
   // exist, instead of a hardcoded guess (again on Refresh, so new kinds of topics show up).

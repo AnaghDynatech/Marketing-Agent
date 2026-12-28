@@ -92,7 +92,8 @@ async function fetchAssets(): Promise<LoadResult> {
 
 export default function Assets() {
   const { token } = useAuth();
-  const [assets, setAssets] = useState<api.AssetItem[] | null>(null);
+  // The browser's copy shows at once; the effect below asks the server for the newest list.
+  const [assets, setAssets] = useState(() => api.peekAssets()?.data ?? null);
   const [loading, setLoading] = useState(true);
   const [suggestedTypes, setSuggestedTypes] = useState<string[]>(FALLBACK_TYPES);
 
