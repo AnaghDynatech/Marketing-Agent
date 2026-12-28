@@ -71,7 +71,7 @@ export function chatFocus(messages: AssistantMessage[], live: LiveRun | null): C
         const topicId = id(m.meta.confirm.input.topic_id);
         if (topicId !== null) topic(topicId);
       }
-      for (const card of m.meta.cards ?? []) post(card.post_id, card.version_number, card);
+      for (const card of m.meta.cards ?? []) if (card.kind !== "topics") post(card.post_id, card.version_number, card);
     }
   }
   if (live) {

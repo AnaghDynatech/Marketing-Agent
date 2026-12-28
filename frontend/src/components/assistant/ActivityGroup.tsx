@@ -89,6 +89,26 @@ function DraftBox({ draft }: { draft: LiveDraft }) {
   );
 }
 
+// The Research Agent's steps while it works: each one appears when it starts, ticked once the next begins.
+function Steps({ steps }: { steps: string[] }) {
+  return (
+    <ol className="ui-steps" aria-label="Steps of the run" aria-live="polite">
+      {steps.map((text, i) => {
+        const running = i === steps.length - 1;
+        return (
+          <li key={i} className="ui-steps-item" data-running={running || undefined}>
+            <span className="ui-steps-icon">
+              <RowIcon status={running ? "running" : "ok"} />
+            </span>
+            {text}
+            <span className="sr-only">{running ? ", working" : ", done"}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 // What the Assistant did between its words: one row per tool call ("Searching posts for “copilot”" · "Found 3
 // posts"). Folded to one line; open it to see every step. A step still running shows how long it has taken.
 export function ActivityGroup({ rows }: { rows: ActivityRow[] }) {
@@ -132,6 +152,7 @@ export function ActivityGroup({ rows }: { rows: ActivityRow[] }) {
         </ol>
       </Collapse>
       {current?.draft && <DraftBox draft={current.draft} />}
+      {current?.progress && <Steps steps={current.progress} />}
     </div>
   );
 }

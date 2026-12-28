@@ -17,7 +17,8 @@ import httpx
 import openai
 import pytest
 
-from research_agent import cache, improved, ls_tracing, more_sources, pipeline, repeat_check, sites, topic_history, web_fill
+from research_agent import (cache, improved, ls_tracing, more_sources, pipeline, progress, repeat_check, sites,
+                            topic_history, web_fill)
 from research_agent.config import AzureOpenAIConfig, ResearchConfig
 from research_agent.llm_client import ResearchLLM
 from research_agent.models import Candidate, ResearchRunResult, Source
@@ -1899,3 +1900,27 @@ def test_the_topic_popup_returns_the_citations_with_the_sources():
     body = _call_sources_endpoint(topic_row, run, details=stored)
     assert body["citations"] == stored["citations"]
     assert _call_sources_endpoint(topic_row, run, details={"sources": [{"url": f"{FABRIC.url}a"}]})["citations"] == []
+
+
+# ========================================================================================== steps, and stopping
+# The Assistant runs the Research Agent from the chat: it hears each step, and can stop the run at the next one.
+def test_a_run_says_each_step_as_it_starts():
+    heard = []
+    with progress.listen(lambda name, text: heard.append((name, text))):
+        _run([[topic([0], 80)]], [FABRIC, D365], ITEMS)
+    assert [name for name, _ in heard] == ["sources", "articles", "topics", "scope", "more_sources", "web", "save"]
+    assert heard[0][1] == "Reading 2 blog sources" and heard[5][1] == "Searching the web for 9 more topics"
+
+
+@pytest.mark.parametrize("stop_at", ["sources", "articles", "topics", "scope", "more_sources", "web", "save"])
+def test_a_stopped_run_ends_at_that_step_with_no_result_to_save(stop_at, monkeypatch):
+    made = []
+    monkeypatch.setattr(pipeline, "ResearchRunResult", lambda **kw: made.append(kw))
+
+    def stop(name, _text):
+        if name == stop_at:
+            raise progress.ResearchStopped()
+
+    with progress.listen(stop), pytest.raises(progress.ResearchStopped):
+        _run([[topic([0], 80)]], [FABRIC, D365], ITEMS)
+    assert not made

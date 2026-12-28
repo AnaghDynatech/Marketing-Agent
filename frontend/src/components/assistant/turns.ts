@@ -8,6 +8,7 @@ import type {
   AssistantMessage,
   AssistantPostCard,
   AssistantQuestion,
+  AssistantTopicsCard,
 } from "../../api";
 import { liveMessageIds, type LiveDraft, type LiveRun } from "../../lib/agentStream";
 
@@ -22,6 +23,8 @@ export interface ActivityRow {
   startedAt?: number;
   /** An edit's words while it is written (live rows only). */
   draft?: LiveDraft;
+  /** The Research Agent's steps so far (live rows only). */
+  progress?: string[];
 }
 
 export type Segment =
@@ -49,6 +52,7 @@ export type Segment =
       files?: AssistantFileRef[];
     }
   | { kind: "posts"; key: string; cards: AssistantPostCard[] }
+  | { kind: "topics"; key: string; card: AssistantTopicsCard }
   | { kind: "notice"; key: string; tone: "info" | "error"; text: string };
 
 export type Turn =
@@ -65,6 +69,10 @@ function addRows(segments: Segment[], key: string, rows: ActivityRow[]) {
   const last = segments[segments.length - 1];
   if (last?.kind === "activity") last.rows.push(...rows);
   else segments.push({ kind: "activity", key, rows: [...rows] });
+}
+
+function addTopics(segments: Segment[], key: string, cards: AssistantTopicsCard[]) {
+  cards.forEach((card, i) => segments.push({ kind: "topics", key: `${key}-${i}`, card }));
 }
 
 export function buildTurns(
@@ -151,7 +159,10 @@ export function buildTurns(
           });
         }
       }
-      if (m.meta.cards?.length) segments.push({ kind: "posts", key: `p${m.id}`, cards: m.meta.cards });
+      const cards = m.meta.cards ?? [];
+      const posts = cards.filter((c) => c.kind !== "topics");
+      if (posts.length) segments.push({ kind: "posts", key: `p${m.id}`, cards: posts });
+      addTopics(segments, `tc${m.id}`, cards.filter((c) => c.kind === "topics"));
     }
   }
 
@@ -178,9 +189,11 @@ export function buildTurns(
           status: t.status,
           startedAt: t.startedAt,
           draft: t.draft,
+          progress: t.progress,
         })),
       );
       if (step.cards.length) segments.push({ kind: "posts", key: `lp${step.key}`, cards: step.cards });
+      addTopics(segments, `lt${step.key}`, step.topicCards);
     }
     if (live.questions) {
       segments.push({

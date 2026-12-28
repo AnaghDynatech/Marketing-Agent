@@ -18,14 +18,16 @@ from app.db.models import Video as VideoRow
 from app.workflow import IST
 from content_agent.citations import FILES_RECORD_ACTION as POST_FILES
 from content_agent.citations import RECORD_ACTION as VERSION_CITATIONS
+from app.topic_picks import PICK_ACTIONS
 from research_agent.cache import TOPIC_SOURCES_ACTION
 
 PAGE_SIZE = 50
 
 # Rows that keep data rather than record something someone did: where each line of a version comes from, the
-# sources a topic is built from, and the files from an Assistant chat a post is made from. They are written alongside
+# sources a topic is built from, the files from an Assistant chat a post is made from, and the topics each person
+# selected (private to them). The first three are written alongside
 # "Wrote a post", "Edited a post with AI" or a research run, which the log shows, so the log leaves them out.
-DATA_ACTIONS = (VERSION_CITATIONS, TOPIC_SOURCES_ACTION, POST_FILES)
+DATA_ACTIONS = (VERSION_CITATIONS, TOPIC_SOURCES_ACTION, POST_FILES, *PICK_ACTIONS)
 
 SIGN_IN_ACTIONS = ("sign_in", "microsoft_sign_in", "sign_in_failed")
 POSTING_ACTIONS = (

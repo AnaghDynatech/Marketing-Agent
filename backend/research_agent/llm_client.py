@@ -20,6 +20,8 @@ from typing import Any
 
 from openai import APIError, OpenAI
 
+from content_agent import usage as usage_log
+
 from . import trace
 from .config import AzureOpenAIConfig
 
@@ -191,10 +193,12 @@ class ResearchLLM:
                 kwargs["reasoning"] = {"effort": self._config.reasoning_effort}
             try:
                 try:
-                    return self._client.responses.create(**kwargs)
+                    response = self._client.responses.create(**kwargs)
                 except TypeError:
                     kwargs.pop("reasoning", None)
-                    return self._client.responses.create(**kwargs)
+                    response = self._client.responses.create(**kwargs)
+                usage_log.record(response, "research")  # counted when the Assistant runs the Research Agent
+                return response
             except APIError as exc:
                 logger.warning("Deployment %r failed: %s", deployment, exc)
                 trace.log("    Model deployment %r failed: %s", deployment, exc)

@@ -1082,6 +1082,20 @@ export function getTopic(token: string, topicId: number): Promise<TopicListItem>
   return request<TopicListItem>(`/topics/${topicId}`, {}, token);
 }
 
+/** The topics the signed-in person selected (the ones they like), the latest first. */
+export function getSelectedTopics(token: string): Promise<{ topic_ids: number[] }> {
+  return request<{ topic_ids: number[] }>("/topics/selected", {}, token);
+}
+
+/** Selects a topic, or takes it off the person's selection; returns the selection as it is now. */
+export function selectTopic(token: string, topicId: number, selected: boolean): Promise<{ topic_ids: number[] }> {
+  return request<{ topic_ids: number[] }>(
+    `/topics/${topicId}/selected`,
+    { method: "PUT", body: JSON.stringify({ selected }) },
+    token,
+  );
+}
+
 export function listTopics(filters: TopicListFilters): Promise<TopicListResponse> {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) {
@@ -1829,6 +1843,47 @@ export interface AssistantPostCard {
   change?: AssistantPostChange;
 }
 
+/** One topic in the chat's topics card (backend/agent/tools/research.py topics_card). */
+export interface AssistantFoundTopic {
+  topic_id: number;
+  rank: number;
+  name: string;
+  brief: string;
+  score: number;
+  pillar: string | null;
+  source_name: string | null;
+  source_link: string;
+  /** How many sources it was built from. */
+  sources: number;
+  /** Found by the web search, not on a blog source. */
+  from_web: boolean;
+  /** Why a person should look at it before making a post; null when nothing is unclear. */
+  review_reason: string | null;
+  /** The newest post made from it when the card was made. */
+  post_id: number | null;
+  /** The day it was found (selected topics only: they come from several runs). */
+  made_on?: string | null;
+  /** The rest of the topic, for its popup (cards made before 28 Dec 2026 have none: the popup reads it then). */
+  caption?: string;
+  source_list?: TopicSourceItem[];
+  citations?: TopicCitation[];
+}
+
+/** Every topic of a Research Agent run, or the topics the person selected, shown in the chat. */
+export interface AssistantTopicsCard {
+  kind: "topics";
+  industry: string;
+  ist_date: string;
+  /** new: this run found them · today: today's saved run · earlier: today's run failed, the last good one ·
+   * selected: the topics the person selected, from any run */
+  made: "new" | "today" | "earlier" | "selected";
+  asked: number | null;
+  notes: string[];
+  topics: AssistantFoundTopic[];
+}
+
+export type AssistantCard = AssistantPostCard | AssistantTopicsCard;
+
 /** One piece of an edit's before and after: a run of unchanged paragraphs (counted only), or a paragraph taken out or
  * put in. */
 export type AssistantChangePart = { kind: "same"; count: number } | { kind: "removed" | "added"; text: string };
@@ -1859,7 +1914,7 @@ export interface AssistantMessage {
     answers?: Record<string, string>;
     answer_note?: string;
     confirm?: AssistantConfirm;
-    cards?: AssistantPostCard[];
+    cards?: AssistantCard[];
     /** The files sent with this message (or with the reply to a question or a "Go ahead?" card). */
     files?: AssistantFileRef[];
   };
@@ -2182,9 +2237,9 @@ export interface AssistantUsagePerson extends AssistantUsageCounts {
 
 export interface AssistantUsageModel {
   model: string;
-  /** "assistant" (the chat itself), "posts" (the content pipeline inside an action) and/or "files" (describing the
-   * images people add to their chats). */
-  use: ("assistant" | "posts" | "files")[];
+  /** "assistant" (the chat itself), "posts" (the content pipeline inside an action), "research" (the Research Agent run
+   * from a chat) and/or "files" (describing the images people add to their chats). */
+  use: ("assistant" | "posts" | "research" | "files")[];
   calls: number;
   input_tokens: number;
   output_tokens: number;

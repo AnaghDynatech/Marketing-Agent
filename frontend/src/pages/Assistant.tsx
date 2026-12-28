@@ -124,9 +124,40 @@ export default function Assistant() {
     }
   }, [token, showArchived]);
 
+  // The topics the person selected (the ones they like), the same in every chat.
+  const [selectedTopics, setSelectedTopics] = useState<ReadonlySet<number> | null>(null);
+  const loadSelected = useCallback(async () => {
+    if (!token) return;
+    try {
+      setSelectedTopics(new Set((await api.getSelectedTopics(token)).topic_ids));
+    } catch {
+      // Select stays off until they load: with the next topics card, or when the page opens again.
+    }
+  }, [token]);
+  const selectTopic = async (topicId: number, selected: boolean) => {
+    if (!token) return;
+    const mark = (on: boolean) =>
+      setSelectedTopics((prev) => {
+        const next = new Set(prev ?? []);
+        if (on) next.add(topicId);
+        else next.delete(topicId);
+        return next;
+      });
+    mark(selected); // at once; put back if it can't be saved
+    try {
+      await api.selectTopic(token, topicId, selected);
+    } catch (e) {
+      mark(!selected);
+      notify.error({ title: "Couldn't save your selection", message: errorText(e) });
+    }
+  };
+
   useEffect(() => {
     void loadChats();
   }, [loadChats]);
+  useEffect(() => {
+    void loadSelected();
+  }, [loadSelected]);
   useEffect(() => {
     void loadNotebook();
   }, [loadNotebook]);
@@ -143,9 +174,11 @@ export default function Assistant() {
           setNewNotes((prev) => ({ chat, ids: new Set([...(prev.chat === chat ? prev.ids : []), noteId]) }));
         }
         void loadNotebook(); // a content setting too: the notebook's Content rules read it again
+      } else if (event.type === "selection_updated" || (event.type === "card" && event.card.kind === "topics")) {
+        void loadSelected();
       }
     },
-    [loadNotebook],
+    [loadNotebook, loadSelected],
   );
 
   const run = useAssistantRun({
@@ -291,10 +324,11 @@ export default function Assistant() {
   };
 
   const activeQuote = quote && quote.chat === chatId ? quote.quote : null;
-  const sendText = (text: string) => {
-    const fileIds = chatFiles.pendingIds;
+  // `alone`: a card's button sent it, so what waits in the message box (files, a quoted paragraph) stays there.
+  const sendText = (text: string, alone = false) => {
+    const fileIds = alone ? [] : chatFiles.pendingIds;
     // A message about a paragraph the person pointed at starts with it, quoted (the Assistant changes only that one).
-    const about = activeQuote;
+    const about = alone ? null : activeQuote;
     const body = about ? quoteBlock(about) + text : text;
     return startTurn(
       (id) => api.sendAssistantMessage(token!, id, body, fileIds),
@@ -365,6 +399,10 @@ export default function Assistant() {
   // A post being made or changed can't be cut off halfway: Stop takes effect after it.
   const actionRunning = Boolean(
     live?.steps.some((s) => s.tools.some((t) => t.status === "running" && ACTION_TOOLS.has(t.name))),
+  );
+
+  const researchRunning = Boolean(
+    live?.steps.some((s) => s.tools.some((t) => t.status === "running" && t.name === "run_research")),
   );
 
   // ---- the work panel: what the chat is working on --------------------------
@@ -576,6 +614,10 @@ export default function Assistant() {
         answering={sending}
         onAnswer={sendAnswers}
         onDecide={decide}
+        onMakePost={(id) => void sendText(`Make a LinkedIn post from topic ${id}.`, true)}
+        onSelectTopic={(id, selected) => void selectTopic(id, selected)}
+        selectedTopics={selectedTopics}
+        busy={streaming || sending}
         onOpenFile={(file) => void chatFiles.download(file)}
       />
     );
@@ -676,6 +718,7 @@ export default function Assistant() {
               waitingForAnswers={pendingQuestionId !== null}
               waitingForGoAhead={pendingConfirmId !== null}
               stoppingAfterAction={stopping && actionRunning}
+              stoppingResearch={stopping && researchRunning}
               files={chatFiles.chips}
               filesBusy={filesBusy}
               fileNote={chatFiles.note}
@@ -686,7 +729,7 @@ export default function Assistant() {
               onRemoveFile={(file) => void chatFiles.removeChip(file)}
               onClearQuote={() => setQuote(null)}
               onNewChat={() => navigate("/assistant")}
-              onSend={sendText}
+              onSend={(text) => sendText(text)}
               onStop={() => void stop()}
             />
           )}

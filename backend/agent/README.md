@@ -2,12 +2,12 @@
 
 The Assistant page (`/assistant`) is a chat where the model chooses its own steps: it calls tools (look up topics,
 posts, videos, assets; keep the notebook; ask the person questions; read the files they add; make, edit, check and
-submit posts) until it can answer. This package is that loop.
+submit posts; run the Research Agent) until it can answer. This package is that loop.
 It is modelled on Docupilot's Functional Design agent (`Docupilot/backend/app/fd_agent`), made synchronous so it runs
 in a background thread like the rest of the app's long work.
 
 Everything else in the app (Research, Content, Video, approvals, posting, the scheduler) is unchanged and does not
-use this package; the post tools call the Content page's own functions. Approving, scheduling, posting, deleting and
+use this package; the post tools call the Content page's own functions, and `run_research` the Research Agent page's. Approving, scheduling, posting, deleting and
 images are never agent tools.
 
 ## How a turn runs
@@ -69,6 +69,26 @@ their tokens (`content_agent/usage.py`), saved as `tool_llm` trace events and ad
 Assistant usage page (`/admin/assistant/usage`, `/admin/assistant/runs`, `usage_report.py`) shows these numbers per
 person and model, never what a chat says. There are no cost limits.
 
+## Running the Research Agent
+
+`tools/research.py` (`run_research`) runs the Research Agent page's own function (`app/routers/research.py
+trigger_research`), as the person whose chat it is. The page's "/" menu has it under Agents: it puts "Run the Research
+Agent…" in the message box.
+
+- **Asked first, only when it matters.** The tool itself says what to ask: which industry (when several have blog
+  sources), and whether to show today's topics or research again (when today's research is there). The model asks with
+  `ask_user` and calls it again with the answer.
+- **Go ahead.** A message that starts with "Run the Research Agent" is the go-ahead itself, for one run: the preview
+  returns None and the loop runs the tool without a card. When the model proposes a run on its own, the card asks.
+- **Live steps.** The pipeline says where it is (`research_agent/progress.py`, silent when no one listens); the tool
+  sends each step as a `progress` event `{key, tool_use_id, step, text}`, shown under its activity row. Stop takes
+  effect at the next step: the run ends there and saves nothing.
+- **The topics** come back as one card (`kind: "topics"`) with every topic of the run, its id, score, sources and the
+  post made from it, if any. Its model calls count on the usage page like the content pipeline's.
+- **Selected topics.** Select in that card (`PUT /topics/{id}/selected`) or `select_topics` marks the topics a person
+  likes; `list_selected_topics` ("/" menu, Agents > Selected topics) shows only those. Private to each person, kept as
+  data records in `audit_log` (`app/topic_picks.py`).
+
 ## Files in a chat
 
 People add documents and images to a chat as reference material (`files.py`; routes in `app/routers/assistant.py`).
@@ -118,7 +138,7 @@ People add documents and images to a chat as reference material (`files.py`; rou
 | `usage_report.py` | the Admin's usage numbers (per person, per model, per reply) |
 | `runs.py` | background runs, the live event buffer, Stop |
 | `files.py` | files people add to a chat: checks, reading the text, describing images, storage by id, the `<files>` and state blocks |
-| `tools/` | the tool registry and the tools: `read.py` (look-ups), `notes.py` (notebook), `ask.py` (questions), `posts.py` (post actions), `files.py` (`read_file`) |
+| `tools/` | the tool registry and the tools: `read.py` (look-ups), `notes.py` (notebook), `ask.py` (questions), `posts.py` (post actions), `research.py` (`run_research`), `files.py` (`read_file`) |
 | `notebook.py` | the shared notebook: reading it for the snapshot, saving and changing notes, Activity-log rows |
 | `prompts/` | the prompts as Markdown files |
 | `store.py` | the one place agent code gets database sessions (tests patch it) |
@@ -139,7 +159,8 @@ People add documents and images to a chat as reference material (`files.py`; rou
 
 Register it in a module under `tools/` with `@register(name, description, json_schema, label=...)`, return a
 `ToolOutcome`, and import the module in `tools/registry._load()`. An action that makes something new or tells other
-people must ask first: pass `confirm=` a preview function returning a `ConfirmPreview`. Keep results short and plain text: they go back to
+people must ask first: pass `confirm=` a preview function returning a `ConfirmPreview` (or None when
+the person's own message already asked for exactly that). Keep results short and plain text: they go back to
 the model, which turns them into the answer. Never return file contents or secrets (see `list_assets`).
 
 Live runs are kept in memory, so the app must run as one server process for now (as Docupilot does).

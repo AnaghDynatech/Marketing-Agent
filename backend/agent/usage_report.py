@@ -31,6 +31,9 @@ TOOL_NAMES = {
     "set_hashtags": "Changed hashtags",
     "submit_for_review": "Sent a post for review",
     "read_file": "Read a file",
+    "run_research": "Ran the Research Agent",
+    "list_selected_topics": "Looked up the selected topics",
+    "select_topics": "Changed the selected topics",
 }
 EDIT_TOOLS = ("edit_post", "regenerate_version", "set_hashtags")
 MODEL_CALL_TYPES = ("llm_call", "title", "compaction")  # the Assistant's own model calls
@@ -137,7 +140,8 @@ def usage(session, days: int) -> dict[str, Any]:
                 name or "unknown",
                 {"model": name or "unknown", "use": set(), "calls": 0, "input_tokens": 0, "output_tokens": 0, "cached_tokens": 0},
             )
-            m["use"].add("posts" if type_ == PIPELINE_CALL else "assistant")
+            pipeline_use = "research" if (data or {}).get("purpose") == "research" else "posts"
+            m["use"].add(pipeline_use if type_ == PIPELINE_CALL else "assistant")
             m["calls"] += 1
             m["input_tokens"] += input_tokens or 0
             m["output_tokens"] += output_tokens or 0

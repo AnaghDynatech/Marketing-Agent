@@ -499,6 +499,206 @@
   width: 56%;
 }
 
+/* ---- The Research Agent's steps under its row while it works ---- */
+.ui-steps {
+  display: grid;
+  gap: 6px;
+  margin: 0 10px 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  background-color: var(--surface-raised);
+  box-shadow: var(--elevation-control);
+  list-style: none;
+}
+.ui-steps-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-steps-item[data-running] {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.ui-steps-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 20px;
+  color: var(--status-success-solid);
+}
+
+/* ---- Every topic a Research Agent run found, as one card in the chat ---- */
+.ui-found {
+  width: min(100%, 720px);
+  border: 1px solid var(--border-default);
+  border-radius: 16px;
+  background-color: var(--surface-raised);
+  box-shadow: var(--elevation-control);
+  container-type: inline-size;
+}
+.ui-found-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+}
+.ui-found-head-text {
+  flex: 1;
+  min-width: 0;
+}
+.ui-found-eyebrow {
+  display: block;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+.ui-found-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-found-notes {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0 16px 12px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+  list-style: none;
+}
+.ui-found-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ui-found-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  align-items: start;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-default);
+}
+.ui-found-rank {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-found-text {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.ui-found-name {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--text-primary);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.ui-found-name:hover {
+  color: var(--text-link);
+  text-decoration: underline;
+}
+.ui-found-name:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+.ui-found-brief {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-secondary);
+}
+.ui-found-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.ui-found-review {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--status-warning-text);
+}
+.ui-found-review svg {
+  flex: none;
+  margin-top: 2px;
+}
+.ui-found-action {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.ui-found-buttons {
+  display: grid;
+  gap: 6px;
+}
+.ui-found-select[aria-pressed='true'] {
+  border-color: var(--action-primary);
+  color: var(--action-primary-strong);
+}
+.ui-found-empty {
+  margin: 0;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-default);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-secondary);
+}
+.ui-topic-popup {
+  display: grid;
+  gap: 16px;
+}
+.ui-topic-popup-wait {
+  display: grid;
+  gap: 8px;
+  min-height: 96px;
+}
+/* Narrow: the buttons go under the topic's text */
+@container (max-width: 480px) {
+  .ui-found-row {
+    grid-template-columns: 28px minmax(0, 1fr);
+  }
+  .ui-found-action {
+    grid-column: 2;
+    align-items: center;
+    justify-self: start;
+    margin-top: 6px;
+  }
+  .ui-found-buttons {
+    grid-auto-flow: column;
+  }
+}
+
 /* A blinking caret after words being written into a post (the draft box above, the Post tab) */
 .ui-write-caret {
   display: inline-block;

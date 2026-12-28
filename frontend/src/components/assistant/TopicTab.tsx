@@ -5,12 +5,12 @@ import * as api from "../../api";
 import { useAuth } from "../../auth/AuthContext";
 import { formatDate } from "../../lib/format";
 import { sourceTypeInfo } from "../../lib/sourceType";
-import { CitedText, SourceNumber } from "../ui/CitedText";
 import { Chip } from "../ui/Chip";
 import { EmptyPanel } from "../ui/EmptyPanel";
 import { ExternalLink } from "../ui/ExternalLink";
 import { Notice } from "../ui/Notice";
 import { ScoreMeter } from "../ui/ScoreMeter";
+import { TopicFacts } from "./TopicFacts";
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -141,49 +141,7 @@ export function TopicTab({
       </div>
       {topic.is_own_topic && topic.author_name && <p className="ui-wp-hint">Added by hand by {topic.author_name}.</p>}
 
-      <section className="ui-wp-section" aria-label="Caption">
-        <h4 className="ui-wp-section-title">Caption</h4>
-        <p className="ui-wp-text">
-          <CitedText text={topic.caption} part="caption" citations={citations} sources={list} />
-        </p>
-      </section>
-      {topic.short_brief && (
-        <section className="ui-wp-section" aria-label="Short brief">
-          <h4 className="ui-wp-section-title">Short brief</h4>
-          <p className="ui-wp-text">
-            <CitedText text={topic.short_brief} part="brief" citations={citations} sources={list} />
-          </p>
-        </section>
-      )}
-
-      {list.length > 0 && (
-        <section className="ui-wp-section" aria-label="Sources">
-          <h4 className="ui-wp-section-title">
-            {list.length === 1 ? "Source" : `Based on ${list.length} sources`}
-          </h4>
-          <ol className="ui-wp-sources">
-            {list.map((s, i) => (
-              <li key={`${s.url}-${i}`}>
-                <SourceNumber n={i + 1} />
-                <span className="ui-wp-source-text">
-                  <span className="ui-wp-source-name">
-                    {[s.is_primary && list.length > 1 ? "Main" : "", s.source, s.published ? formatDate(s.published, "") : ""]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
-                  {s.url ? (
-                    <a href={s.url} target="_blank" rel="noreferrer" className="ui-wp-source-link" title={s.title}>
-                      {s.title || s.url}
-                    </a>
-                  ) : (
-                    <span className="ui-wp-source-link">{s.title}</span>
-                  )}
-                </span>
-              </li>
-            ))}
-          </ol>
-        </section>
-      )}
+      <TopicFacts caption={topic.caption} brief={topic.short_brief} sources={list} citations={citations} />
 
       {topic.source_link && (
         <div className="ui-wp-actions">

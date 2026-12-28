@@ -38,8 +38,8 @@ from sqlalchemy import text
 from app import notifier
 from app.db.session import engine
 
-from . import (cache, citations, dates, file_output, improved, ls_tracing, more_sources, repeat_check, sites,
-               topic_history, trace, web_fill)
+from . import (cache, citations, dates, file_output, improved, ls_tracing, more_sources, progress, repeat_check,
+               sites, topic_history, trace, web_fill)
 from .config import BACKEND_DIR, ResearchConfig
 from .fetchers import fetch_blog_candidates
 from .fetchers._http import FetchError
@@ -96,9 +96,12 @@ def _run_lock(config: ResearchConfig, industry: str, ist_date: str):
     conn = engine.connect()
     try:
         acquired = conn.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": key}).scalar()
-        yield bool(acquired)
-        if acquired:
-            conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+        try:
+            yield bool(acquired)
+        finally:
+            # Also when the run fails or is stopped: the connection goes back to the pool, and would keep the lock.
+            if acquired:
+                conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
     finally:
         conn.close()
 
@@ -396,12 +399,14 @@ def _research(config: ResearchConfig, industry: str, refresh: bool, requested_co
                 topics_per_run=requested_count,
             )
 
+        progress.step("sources", f"Reading {_plural(len(sources), 'blog source', 'blog sources')}")
         step = time.monotonic()
         with ls_tracing.step("Read blog sources", "tool", sources=[f"{s.category} ({s.url})" for s in sources],
                              newest_articles_per_source=config.candidates_per_source) as span:
             fetched, skipped = _fetch_all(config, sources)
             span.end(**_fetch_summary(sources, fetched, skipped))
         trace.log("  %s fetched [%s]", _plural(len(fetched), "article", "articles"), _secs(step))
+        progress.step("articles", f"Choosing from {_plural(len(fetched), 'article', 'articles')}")
         with ls_tracing.step("Choose articles", "chain", articles_fetched=len(fetched),
                              max_age_days=age_days,
                              max_articles_to_model=config.max_candidates_to_llm) as span:
@@ -476,6 +481,7 @@ def _research(config: ResearchConfig, industry: str, refresh: bool, requested_co
                       "judge leaves out can be replaced); the code checks the answer, and the model gets one retry if "
                       "it broke a rule.", asked, requested_count, improved.JUDGE_SPARE_TOPICS)
             _trace_history(saved_history, history, industry, config.topic_history_days, config.topic_history_max)
+            progress.step("topics", f"Writing topics from {_plural(len(candidates), 'article', 'articles')}")
             step = time.monotonic()
             try:
                 with ls_tracing.step("Write topics", "chain", articles=len(candidates), topics_asked=asked) as span:
@@ -500,6 +506,7 @@ def _research(config: ResearchConfig, industry: str, refresh: bool, requested_co
         trace.log("")
         if ranked:
             trace.log("STEP 4  Scope judge: one model call checks all %d topics against Dynatech's scope.", len(ranked))
+            progress.step("scope", f"Checking {_plural(len(ranked), 'topic', 'topics')} against Dynatech's scope")
             step = time.monotonic()
             try:
                 with ls_tracing.step("Scope judge", "chain", topics=[t["topic_name"] for t in ranked]) as span:
@@ -542,6 +549,7 @@ def _research(config: ResearchConfig, industry: str, refresh: bool, requested_co
                 len(all_candidates), skipped, topics_per_run=requested_count,
             )
 
+        progress.step("save", f"Saving {_plural(len(found), 'topic', 'topics')}")
         warnings = []
         short = requested_count - len(found)
         if web.topics:
@@ -617,6 +625,7 @@ def _more_sources(
               "main link stays), and a last model call writes the caption and brief of those topics again from all "
               "their sources, with a source for every sentence.", step_no,
               _plural(len(topics), "blog topic", "blog topics"))
+    progress.step("more_sources", f"Looking for more sources for {_plural(len(topics), 'topic', 'topics')}")
     step = time.monotonic()
     with ls_tracing.step("More sources", "chain", topics=[t["topic_name"] for t in topics]) as span:
         try:
@@ -763,6 +772,7 @@ def _web_fill(
     trace.log("STEP %d  Web search: the blogs gave %s, %d short of %d. One model call with web search looks for news "
               "and articles from the last %d days; the code then reads each page for its real date.", step_no,
               _plural(len(chosen), "topic", "topics"), needed, requested_count, age_days)
+    progress.step("web", f"Searching the web for {_plural(needed, 'more topic', 'more topics')}")
     with ls_tracing.step("Web search", "chain", topics_needed=needed,
                          topics_from_blogs=[t["topic_name"] for t in chosen],
                          max_age_days=age_days) as span:

@@ -150,6 +150,7 @@ def _row_to_result(run_row: ResearchRunRow, industry: str, details: dict[int, di
             pillar=details.get(t.id, {}).get("pillar"),
             needs_review=_review(details.get(t.id, {}))[0],
             review_reason=_review(details.get(t.id, {}))[1],
+            id=t.id,
         )
         for t in sorted(run_row.topics, key=lambda t: (t.rank is None, t.rank or 0))
     ]
@@ -237,8 +238,9 @@ def save_run(config: ResearchConfig, result: ResearchRunResult) -> None:
                 score=t.score,
             )
             session.add(topic_row)
+            session.flush()  # the topic id, for the result and for its sources record
+            t.id = topic_row.id
             if t.sources:  # the topic's source(s), recorded when it is created
-                session.flush()  # the topic id, for its sources record
                 session.add(
                     AuditLog(
                         action=TOPIC_SOURCES_ACTION,

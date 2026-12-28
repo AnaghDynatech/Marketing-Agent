@@ -51,7 +51,14 @@ def trigger_research(
         job_id = job.id
 
     config = load_config()
-    result = run_research(config, industry, refresh=refresh, topics_per_run=topics_per_run)
+    try:
+        result = run_research(config, industry, refresh=refresh, topics_per_run=topics_per_run)
+    except Exception:  # an unexpected error, or stopped from the Assistant's chat: the job doesn't stay "running"
+        with get_session() as session:
+            job = session.get(Job, job_id)
+            job.status = "failed"
+            job.updated_at = datetime.now(tz=timezone.utc)
+        raise
 
     with get_session() as session:
         job = session.get(Job, job_id)
@@ -60,6 +67,7 @@ def trigger_research(
 
         session.add(
             AuditLog(
+                user_id=current_user.id,
                 action="research_run",
                 entity_type="research_run",
                 entity_id=f"{industry}:{result.ist_date}",

@@ -6,16 +6,18 @@
 // chat again.
 import {
   assistantEventsUrl,
+  type AssistantCard,
   type AssistantConfirm,
   type AssistantMessage,
   type AssistantPostCard,
   type AssistantQuestion,
+  type AssistantTopicsCard,
 } from "../api";
 
 export type RunStatus = "done" | "waiting_user" | "stopped" | "error";
 
-/** Tools that make or change a post (backend/agent/tools/posts.py); the others only look things up. A running one
- * can take minutes and can't be cut off halfway. */
+/** Tools that make or change something (a post, a content setting, new topics); the others only look things up. A
+ * running one can take minutes. A post being made can't be cut off halfway; research stops at its next step. */
 export const ACTION_TOOLS: ReadonlySet<string> = new Set([
   "generate_post",
   "edit_post",
@@ -23,6 +25,7 @@ export const ACTION_TOOLS: ReadonlySet<string> = new Set([
   "set_hashtags",
   "submit_for_review",
   "change_content_setting",
+  "run_research",
 ]);
 
 type Base<T extends string> = { type: T };
@@ -47,7 +50,9 @@ export type AgentEvent =
   | (Base<"tool_message"> & { message: AssistantMessage })
   | (Base<"questions"> & { message_id: number; tool_use_id: string; questions: AssistantQuestion[] })
   | (Base<"confirm"> & { message_id: number; tool_use_id: string; confirm: AssistantConfirm })
-  | (Base<"card"> & { key: string; tool_use_id: string; card: AssistantPostCard })
+  | (Base<"card"> & { key: string; tool_use_id: string; card: AssistantCard })
+  // A step of the Research Agent starts (backend/agent/tools/research.py).
+  | (Base<"progress"> & { key: string | null; tool_use_id: string | null; step: string; text: string })
   // An edit's words while the editor writes them (backend/agent/tools/posts.py t_edit_post): the whole text so far.
   | (Base<"draft"> & {
       key: string | null;
@@ -63,6 +68,8 @@ export type AgentEvent =
     })
   // A note saved or changed (note_id), or a content setting changed (setting).
   | (Base<"notebook_updated"> & { note_id?: number; kind?: string; title?: string; setting?: string })
+  // The Assistant selected topics for the person, or took some off.
+  | Base<"selection_updated">
   | (Base<"notice"> & { message: string })
   | (Base<"error"> & { message: string })
   | (Base<"title"> & { conversation_id: number; title: string })
@@ -196,6 +203,8 @@ export interface LiveTool {
   topicId?: number;
   /** An edit's words as they are written (kept after it finishes, until the post is read again). */
   draft?: LiveDraft;
+  /** The steps the Research Agent has started, in order; the last one is running while the tool runs. */
+  progress?: string[];
 }
 
 /** What an edit (edit_post) has written so far: shown on its row in the chat and in the Post tab. */
@@ -223,6 +232,8 @@ export interface LiveStep {
   tools: LiveTool[];
   /** Posts this step's tools made or changed. */
   cards: AssistantPostCard[];
+  /** Topics a Research Agent run found (or today's saved ones). */
+  topicCards: AssistantTopicsCard[];
   done: boolean;
   stopped: boolean;
 }
@@ -269,7 +280,7 @@ export function applyEvent(run: LiveRun, event: AgentEvent): LiveRun {
         ...run,
         steps: [
           ...run.steps,
-          { key: event.key, messageId: null, text: "", tools: [], cards: [], done: false, stopped: false },
+          { key: event.key, messageId: null, text: "", tools: [], cards: [], topicCards: [], done: false, stopped: false },
         ],
       };
     case "text_delta":
@@ -298,8 +309,20 @@ export function applyEvent(run: LiveRun, event: AgentEvent): LiveRun {
         done: true,
         stopped: event.status === "stopped",
       }));
-    case "card":
-      return updateStep(run, event.key, (s) => ({ ...s, cards: [...s.cards, event.card] }));
+    case "card": {
+      const card = event.card;
+      return updateStep(run, event.key, (s) =>
+        card.kind === "topics" ? { ...s, topicCards: [...s.topicCards, card] } : { ...s, cards: [...s.cards, card] },
+      );
+    }
+    case "progress": {
+      const { key, tool_use_id: id, text } = event;
+      if (!key || !id) return run;
+      return updateStep(run, key, (s) => ({
+        ...s,
+        tools: s.tools.map((t) => (t.id === id ? { ...t, progress: [...(t.progress ?? []), text] } : t)),
+      }));
+    }
     case "draft": {
       const id = event.tool_use_id;
       if (!id) return run;

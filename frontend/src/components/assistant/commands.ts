@@ -15,6 +15,8 @@ import {
   IconPilcrow,
   IconRefresh,
   IconSend,
+  IconStar,
+  IconTelescope,
   IconVideo,
   type Icon,
 } from "@tabler/icons-react";
@@ -23,7 +25,7 @@ import {
 // Claude does. Most put the start of a request in the box for the person to finish and send; a few act at once (add
 // files, a folder, a new chat). The post ones name the post and version shown in the work panel, when there is one.
 
-export type CommandGroup = "Posts" | "Look up" | "Files" | "Notebook" | "Chat";
+export type CommandGroup = "Agents" | "Posts" | "Look up" | "Files" | "Notebook" | "Chat";
 export type CommandAction = "files" | "folder" | "new";
 
 export interface Command {
@@ -47,11 +49,28 @@ export interface CommandContext {
   hasFiles: boolean;
 }
 
-export const GROUP_ORDER: CommandGroup[] = ["Posts", "Look up", "Files", "Notebook", "Chat"];
+export const GROUP_ORDER: CommandGroup[] = ["Agents", "Posts", "Look up", "Files", "Notebook", "Chat"];
 
 export function commandList({ post, hasFiles }: CommandContext): Command[] {
   const ref = post ? `post ${post.id}${post.version ? ` version ${post.version}` : ""}` : null;
   const list: (Command | false)[] = [
+    {
+      name: "research",
+      group: "Agents",
+      icon: IconTelescope,
+      title: "Research Agent",
+      hint: "Finds up to 10 new topics and shows them here; takes a few minutes",
+      // A message that starts like this runs it without a "Go ahead?" card (backend/agent/tools/research.py ASKED_RE).
+      text: "Run the Research Agent to find new topics.",
+    },
+    {
+      name: "selected",
+      group: "Agents",
+      icon: IconStar,
+      title: "Selected topics",
+      hint: "Shows only the topics you selected",
+      text: "Show my selected topics.",
+    },
     { name: "post", group: "Posts", icon: IconFilePlus, title: "Make a post from a topic", text: "Make a LinkedIn post from topic " },
     {
       name: "change",

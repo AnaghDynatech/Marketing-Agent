@@ -51,7 +51,8 @@ class ConfirmPreview:
 
 Impl = Callable[[ToolContext, dict[str, Any]], ToolOutcome]
 Label = Callable[[dict[str, Any]], str]
-Preview = Callable[[ToolContext, dict[str, Any]], "ConfirmPreview | ToolOutcome"]
+# None: the person asked for exactly this already, so it runs without a card.
+Preview = Callable[[ToolContext, dict[str, Any]], "ConfirmPreview | ToolOutcome | None"]
 
 
 @dataclass(frozen=True)
@@ -85,8 +86,9 @@ def needs_confirmation(name: str) -> bool:
     return tool is not None and tool.confirm is not None
 
 
-def confirm_preview(ctx: ToolContext, tool_use: dict[str, Any]) -> ConfirmPreview | ToolOutcome:
-    """The card for a gated call, or an error the model reads at once (bad input, unknown post, nothing to do)."""
+def confirm_preview(ctx: ToolContext, tool_use: dict[str, Any]) -> ConfirmPreview | ToolOutcome | None:
+    """The card for a gated call, an answer the model reads at once (bad input, unknown post, nothing to do), or None
+    to run it now without a card."""
     name = tool_use.get("name", "")
     args = tool_use.get("input") or {}
     problem = validate_tool_input(name, args)
@@ -115,7 +117,7 @@ def tool_specs() -> list[ToolSpec]:
 
 def _load() -> None:
     # Importing the tool modules registers their tools.
-    from agent.tools import ask, content_rules, files, notes, posts, read  # noqa: F401
+    from agent.tools import ask, content_rules, files, notes, posts, read, research  # noqa: F401
 
 
 # ---------------------------------------------------------------------------

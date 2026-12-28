@@ -9,6 +9,7 @@ import { Markdown } from "./Markdown";
 import { PostCards } from "./PostCard";
 import { QuestionCard } from "./QuestionCard";
 import { parseQuote } from "./quote";
+import { TopicsCard, type TopicsCardActions } from "./TopicsCard";
 import type { Segment, Turn } from "./turns";
 
 const SUGGESTIONS = [
@@ -18,7 +19,7 @@ const SUGGESTIONS = [
   "What rules does the notebook say we follow?",
 ];
 
-interface ThreadActions {
+interface ThreadActions extends TopicsCardActions {
   /** The question card or "Go ahead?" card waiting at the end of the chat. */
   interactiveQuestionId: number | null;
   interactiveConfirmId: number | null;
@@ -67,6 +68,10 @@ function SegmentView({
   onAnswer,
   onDecide,
   onOpenFile,
+  onMakePost,
+  onSelectTopic,
+  selectedTopics,
+  busy,
 }: ThreadActions & { segment: Segment }) {
   switch (segment.kind) {
     case "text":
@@ -120,6 +125,16 @@ function SegmentView({
       );
     case "posts":
       return <PostCards cards={segment.cards} />;
+    case "topics":
+      return (
+        <TopicsCard
+          card={segment.card}
+          onMakePost={onMakePost}
+          onSelectTopic={onSelectTopic}
+          selectedTopics={selectedTopics}
+          busy={busy}
+        />
+      );
     case "notice":
       return <Notice tone={segment.tone === "error" ? "error" : "info"}>{segment.text}</Notice>;
   }
@@ -164,8 +179,8 @@ export function ThreadWelcome({ onPick, disabled }: { onPick: (text: string) => 
       </span>
       <h2 className="ui-thread-welcome-title">Ask about your marketing work</h2>
       <p className="ui-thread-welcome-text">
-        The Assistant looks up topics, posts, videos and brand assets, reads the files you add, makes and edits posts,
-        and remembers Marketing's rules in the notebook. It asks before it makes a post or sends one for review; it can't approve, schedule or
+        The Assistant looks up topics, posts, videos and brand assets, reads the files you add, runs the
+        Research Agent, makes and edits posts, and remembers Marketing's rules in the notebook. It asks before it makes a post or sends one for review; it can't approve, schedule or
         post anything.
       </p>
       <ul className="ui-suggestions" aria-label="Questions to start with">

@@ -20,10 +20,12 @@ type Range = "7" | "30" | "90";
 const EVERYONE = "all";
 const numbers = new Intl.NumberFormat("en-IN");
 const BANNER_METRICS = ["Model calls", "Tokens in", "From the cache", "Tokens out"];
-// What a model was used for: the chat itself, writing posts inside an action, describing images added to chats.
+// What a model was used for: the chat itself, writing posts inside an action, research run from a chat, describing
+// images added to chats.
 const USE_LABELS: Record<api.AssistantUsageModel["use"][number], string> = {
   assistant: "The chat",
   posts: "Writing posts",
+  research: "Research Agent",
   files: "Reading images",
 };
 
@@ -129,7 +131,7 @@ export default function AssistantUsage() {
         }
         caption={`Since ${since} · ${count(totals.posts_made, "post", "posts")} made · ${count(totals.edits, "edit", "edits")} · ${n(totals.submits)} sent for review`}
         metrics={[
-          { label: "Model calls", value: <span title={`${n(totals.model_calls)} by the Assistant, ${n(totals.pipeline_calls)} by the content writer`}>{n(totals.model_calls + totals.pipeline_calls)}</span> },
+          { label: "Model calls", value: <span title={`${n(totals.model_calls)} by the Assistant, ${n(totals.pipeline_calls)} by the agents it ran`}>{n(totals.model_calls + totals.pipeline_calls)}</span> },
           { label: "Tokens in", value: n(totals.input_tokens) },
           { label: "From the cache", value: <span title="Part of the tokens in: read again from the cache, which costs less">{n(totals.cached_tokens)}</span> },
           { label: "Tokens out", value: n(totals.output_tokens) },

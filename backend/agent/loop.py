@@ -420,7 +420,7 @@ def run_agent(handle: RunHandle, conversation_id: int, trigger_message_id: int |
                         preview = confirm_preview(ctx, tu)
                         if isinstance(preview, ToolOutcome):
                             forced = preview  # bad input, unknown post...: the model reads it at once
-                        else:
+                        elif preview is not None:  # None: the person asked for exactly this, so it runs now
                             pending_action = (tu, preview)
                             continue
                 done = _run_tool(ctx, handle, tracer, key, msg_id, tu, forced)

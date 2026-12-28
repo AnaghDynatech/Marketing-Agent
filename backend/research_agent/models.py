@@ -55,6 +55,7 @@ class Topic:
     pillar: Optional[str] = None  # the Dynatech product pillar (Marketing rules)
     needs_review: bool = False  # borderline topic (Marketing rule 7): confirm before generating content
     review_reason: Optional[str] = None
+    id: Optional[int] = None  # the saved topic's id (topics.id); None until the run is saved
 
 
 @dataclass

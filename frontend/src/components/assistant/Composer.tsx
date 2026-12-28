@@ -30,6 +30,8 @@ export const Composer = forwardRef<
     stopping: boolean;
     /** Stop was pressed while a post is being made or changed: that step finishes first. */
     stoppingAfterAction: boolean;
+    /** Stop was pressed while the Research Agent runs: it stops at its next step. */
+    stoppingResearch: boolean;
     /** The files in the message box. */
     files: ComposerFile[];
     /** Some files are still uploading. */
@@ -56,6 +58,7 @@ export const Composer = forwardRef<
     waitingForGoAhead,
     stopping,
     stoppingAfterAction,
+    stoppingResearch,
     files,
     filesBusy,
     fileNote,
@@ -133,7 +136,9 @@ export const Composer = forwardRef<
     if (await onSend(text.trim())) setText("");
   };
 
-  const hint = stoppingAfterAction
+  const hint = stoppingResearch
+    ? "Stopping the research at its next step."
+    : stoppingAfterAction
     ? "Stopping after the current step: a post being made or changed always finishes first."
     : filesBusy
       ? "Uploading the files: Send waits until they are ready."

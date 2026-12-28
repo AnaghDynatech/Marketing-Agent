@@ -17,6 +17,7 @@ from app.db.models import Source as SourceRow
 from app.db.models import SourceItem as SourceItemRow
 from app.db.models import Topic as TopicRow
 from app.db.session import get_session
+from app.topic_picks import picked_ids, set_picked
 from research_agent.cache import (
     IST,
     TOPIC_SOURCES_ACTION,
@@ -256,7 +257,30 @@ def add_own_topic(payload: OwnTopicRequest, current_user: CurrentUser, new_indus
     }
 
 
-# Last, so that GET /topics/own matches its own route first.
+@router.get("/selected")
+def list_selected(current_user: CurrentUser = Depends(get_current_user)) -> dict:
+    """The ids of the topics the signed-in person selected, the latest first. Nobody sees another person's."""
+    with get_session() as session:
+        return {"topic_ids": picked_ids(session, current_user.id)}
+
+
+class SelectRequest(BaseModel):
+    selected: bool
+
+
+@router.put("/{topic_id}/selected")
+def select_topic(
+    topic_id: int, payload: SelectRequest, current_user: CurrentUser = Depends(get_current_user)
+) -> dict:
+    """Select a topic, or take it off the signed-in person's selection."""
+    with get_session() as session:
+        if session.get(TopicRow, topic_id) is None:
+            raise HTTPException(status_code=404, detail="Topic not found.")
+        set_picked(session, current_user.id, [topic_id], payload.selected)
+        return {"topic_ids": picked_ids(session, current_user.id)}
+
+
+# Last, so that GET /topics/own and /topics/selected match their own routes first.
 @router.get("/{topic_id}")
 def get_topic(topic_id: int, current_user: CurrentUser = Depends(get_current_user)) -> dict:
     """One topic, shaped like the items of GET /topics (the Assistant's work panel shows the topic a chat is on)."""
