@@ -3,7 +3,7 @@ questions, the live steps, Stop, and the card with every topic. The research pip
 from __future__ import annotations
 
 import contextlib
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +12,7 @@ from agent_fakes import JOY, MIA, agent_db, messages, new_chat, of_type, text_of
 from agent.llm.fake import text_response, tool_response
 from agent.runs import RunHandle, run_manager
 from agent.tools import registry
+from agent.tools import research as research_tool
 from agent.tools.registry import ConfirmPreview, ToolContext, execute_tool
 from app.db.models import AgentMessage, AgentTraceEvent, AuditLog, Industry, Job, Post, ResearchRun, Source, Topic
 from app.routers import research as research_router
@@ -377,6 +378,40 @@ def test_a_selection_is_private_and_deleted_topics_leave_it(agent_db, research):
     with agent_db() as s:
         s.delete(s.get(Topic, ids[0]))
     assert [t["topic_id"] for t in act("list_selected_topics", {})[0].cards[0]["topics"]] == [ids[1]]
+
+
+def test_all_the_topics_newest_first_from_any_date(agent_db, research, monkeypatch):  # noqa: F811
+    assert not act("show_topics", {})[0].cards  # none yet
+    ran_today(agent_db)
+    ids = ids_by_rank(agent_db)
+    with agent_db() as s:
+        old, typed = s.get(Topic, ids[0]), s.get(Topic, ids[1])
+        old.created_at = datetime.now(timezone.utc) - timedelta(days=500)
+        old.topic_name = "Copilot in Outlook"
+        typed.is_own_topic = True
+        total = s.query(Topic).count()
+    out, text = act("show_topics", {})
+    card = out.cards[0]
+    assert (card["kind"], card["made"], card["total"], len(card["topics"])) == ("topics", "all", total, total)
+    assert card["topics"][-1]["topic_id"] == ids[0]  # the oldest last, however old
+    assert [t["rank"] for t in card["topics"]] == list(range(1, total + 1)) and card["notes"] == []
+    assert [t["topic_id"] for t in card["topics"] if t["by_hand"]] == [ids[1]] and "added by hand" in text
+    assert f"[topic {ids[0]}]" in text and "don't list them again" in text
+
+    card = act("show_topics", {"query": "outlook copilot"})[0].cards[0]
+    assert (card["made"], [t["topic_id"] for t in card["topics"]]) == ("matching", [ids[0]])
+    assert card["notes"] == ["Topics about “outlook copilot”."]
+    assert ids[0] not in [t["topic_id"] for t in act("show_topics", {"days": 30})[0].cards[0]["topics"]]
+    out, text = act("show_topics", {"query": "outlook", "days": 7})
+    assert not out.is_error and not out.cards and "no topics about “outlook” from the last 7 days" in text
+
+    monkeypatch.setattr(research_tool, "POPUP_TEXT", 1)  # the popup reads the other topics itself
+    first, second = act("show_topics", {})[0].cards[0]["topics"][:2]
+    assert "caption" in first and "caption" not in second
+
+    monkeypatch.setattr(research_tool, "ALL_SHOWN", 3)
+    card = act("show_topics", {})[0].cards[0]
+    assert (len(card["topics"]), card["total"]) == (3, total) and f"newest 3 of {total}" in card["notes"][0]
 
 
 def test_an_unknown_topic_changes_nothing(agent_db, research):  # noqa: F811

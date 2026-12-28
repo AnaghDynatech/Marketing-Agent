@@ -36,6 +36,7 @@ TOOL_NAMES = {
     "remove_post_from_linkedin": "Removed a post from LinkedIn",
     "read_file": "Read a file",
     "run_research": "Ran the Research Agent",
+    "show_topics": "Showed the topics",
     "list_selected_topics": "Looked up the selected topics",
     "select_topics": "Changed the selected topics",
     "run_video_agent": "Ran the Video Agent",

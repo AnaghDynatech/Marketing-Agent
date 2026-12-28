@@ -9,6 +9,9 @@ A scheduled saved video is posted the same way (app/linkedin_video_posting.py): 
 which tells whoever scheduled and saved it how it ended (with the reminder and the reason when it didn't post it). When
 it can't start, they get the reminder at once, with the reason.
 
+Two minutes after its time, the Assistant says in the chat it was scheduled from whether it went out
+(agent/schedule_check.py).
+
 Runs as a small loop inside the API process. Each due post or video is claimed with one atomic UPDATE, so even two API
 processes can't handle it twice.
 """
@@ -178,19 +181,26 @@ def notify_due_videos(now: datetime | None = None) -> int:
     return len(claimed)
 
 
+def tell_in_chats() -> int:
+    from agent import schedule_check  # here, as the Assistant's code imports the app's
+
+    return schedule_check.tell_in_chats()
+
+
 def start() -> threading.Event:
     """Starts the reminder loop in a daemon thread. Set the returned event to stop it."""
     stop = threading.Event()
 
     def loop() -> None:
         while not stop.wait(CHECK_EVERY_SECONDS):
-            for check, what in ((notify_due_posts, "post"), (notify_due_videos, "video")):
+            for check, what in ((notify_due_posts, "due post(s) handled"), (notify_due_videos, "due video(s) handled"),
+                                (tell_in_chats, "chat(s) told how a scheduled time went")):
                 try:
                     count = check()
                     if count:
-                        logger.info("Sent %d due-%s reminder(s).", count, what)
+                        logger.info("Scheduler: %d %s.", count, what)
                 except Exception:  # never let a database hiccup kill the loop
-                    logger.exception("Due-%s reminder check failed; will try again.", what)
+                    logger.exception("Scheduler check failed (%s); will try again.", what)
 
     threading.Thread(target=loop, name="due-post-reminders", daemon=True).start()
     return stop

@@ -84,7 +84,7 @@ export function TopicDialog({
         <div className="ui-topic-popup">
           <div className="ui-found-meta">
             <span>Topic {t.topic_id}</span>
-            <ScoreMeter score={t.score} />
+            {t.by_hand ? <span>Added by hand</span> : <ScoreMeter score={t.score} />}
             {t.pillar && <span>{t.pillar}</span>}
             {t.from_web && <span>Found on the web</span>}
           </div>

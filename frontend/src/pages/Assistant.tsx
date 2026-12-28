@@ -49,6 +49,7 @@ import { useChatFiles } from "../lib/useChatFiles";
 import { useReviewDecision } from "../components/useReviewDecision";
 import { useChatVideos } from "../lib/useChatVideos";
 import { usePendingReviews } from "../lib/usePendingReviews";
+import { scheduleChecks, useScheduleChecks } from "../lib/useScheduleChecks";
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -410,9 +411,20 @@ export default function Assistant() {
   const turns = useMemo(() => buildTurns(chat?.messages ?? [], live, lastNotices), [chat, live, lastNotices]);
   const history = usePromptHistory(token, chatId, turns);
   const { decision, dialogs: decisionDialogs } = useReviewDecision(token);
-  const { videos, dialogs: videoDialogs } = useChatVideos(token, cardVideoIds(turns), decision);
+  // The app itself said whether something scheduled here went out: the cards and the Post tab read where it is now.
+  const checks = useMemo(() => scheduleChecks(chat?.messages ?? []), [chat]);
+  useScheduleChecks(token, chat, streaming || sending, (fresh) => {
+    dropCopies();
+    setChat(fresh);
+    void loadChats();
+  });
+  const { videos, dialogs: videoDialogs } = useChatVideos(
+    token,
+    [...cardVideoIds(turns), ...checks.flatMap((c) => (c.kind === "video" ? [[c.id]] : []))],
+    decision,
+  );
   const pendingReviews = usePendingReviews(token, reviewCardCount(turns), decision.decided);
-  const approvedPosts = useApprovedPosts(postListCount(turns), linkedinChanges(turns));
+  const approvedPosts = useApprovedPosts(postListCount(turns), linkedinChanges(turns) + checks.length);
   const { requests: postRequests, dialog: scheduleDialog } = usePostRequests((text) => void sendText(text, true), {
     disabled: streaming || sending,
     mayRemove: canRemoveFromLinkedIn(user?.role),
@@ -583,7 +595,7 @@ export default function Assistant() {
           posts={focus.posts}
           postId={shownPost?.postId ?? null}
           versionNumber={shownPost?.versionNumber ?? null}
-          reloadKey={`${shownPost?.postId ?? ""}:${shownPost?.cards ?? 0}`}
+          reloadKey={`${shownPost?.postId ?? ""}:${shownPost?.cards ?? 0}:${checks.length}`}
           makingSince={makingSince}
           draft={editDraft}
           change={lastChange}

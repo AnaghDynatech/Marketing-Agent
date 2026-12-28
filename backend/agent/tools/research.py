@@ -11,7 +11,8 @@ the industry, how many topics, and, when today's research is already there, whet
 tool names the questions and their options; the model asks them all in one ask_user card.
 
 In that card a person selects the topics they like (app/topic_picks.py; private to them, the same in all their chats).
-list_selected_topics shows only those, and select_topics changes them when they say so in words.
+list_selected_topics shows only those, and select_topics changes them when they say so in words. show_topics gives the
+same card with every topic in the app.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from agent import store
 from agent.acting import current_user
 from agent.outcome import ToolOutcome
 from agent.tools.direct import asked_directly
+from agent.tools.read import _matches, _since, _words
 from agent.tools.registry import ConfirmPreview, ToolContext, obj, register
 from app import topic_picks
 from app.db.models import Industry, Post, ResearchRun, Source, Topic
@@ -156,8 +158,9 @@ def _main_source(t: dict[str, Any]) -> dict[str, Any]:
 
 def topics_card(result: dict[str, Any], made: str, posts: dict[int, int]) -> dict[str, Any]:
     """The chat's card with every topic of a run. `made`: "new" (this run), "today" (today's saved run) or "earlier"
-    (today's run failed; the last good one); "selected" is the person's own selection, from any run. `posts`: topic
-    id -> the newest post made from it."""
+    (today's run failed; the last good one); "selected" is the person's own selection, from any run; "all" is every topic
+    in the app and "matching" the ones they asked for, newest first, `total` of them. `posts`: topic id -> the newest post
+    made from it."""
     return {
         "kind": "topics",
         "industry": result["industry"],
@@ -165,19 +168,20 @@ def topics_card(result: dict[str, Any], made: str, posts: dict[int, int]) -> dic
         "made": made,
         "asked": result.get("topics_per_run"),
         "notes": list(result.get("warnings") or []),
+        "total": result.get("total") or len(result["topics"]),
         "topics": [
             {
                 "topic_id": t.get("id"), "rank": t["rank"], "name": t["topic_name"], "brief": t["short_brief"],
-                "score": t["score"], "pillar": t.get("pillar"),
+                "score": t["score"], "pillar": t.get("pillar"), "by_hand": bool(t.get("by_hand")),
                 "source_name": _main_source(t).get("source"), "source_link": t["source_link"],
                 "sources": len(t.get("sources") or []) or 1, "from_web": t["source_type"] == "web_news",
                 "review_reason": t.get("review_reason") if t.get("needs_review") else None,
                 "post_id": posts.get(t.get("id")), "made_on": t.get("made_on"),
                 # For the topic's popup, so it opens without asking the server.
-                "caption": t.get("caption") or "", "source_list": t.get("sources") or [],
-                "citations": t.get("citations") or [],
+                **({"caption": t.get("caption") or "", "source_list": t.get("sources") or [],
+                    "citations": t.get("citations") or []} if n < POPUP_TEXT else {}),
             }
-            for t in result["topics"]
+            for n, t in enumerate(result["topics"])
         ],
     }
 
@@ -290,9 +294,34 @@ def t_run_research(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
 
 
 # ---------------------------------------------------------------------------
-# the topics the person selected
+# topics from any run: the ones the person selected, and all of them
 
 SELECTED_SHOWN = 50
+ALL_SHOWN = 200
+POPUP_TEXT = 30  # topics whose caption and sources are in the card; the popup reads the others' when it is opened
+
+
+def _stored_topics(session, ids: list[int]) -> tuple[list[dict[str, Any]], str]:
+    """(the topics as topics_card reads them, in the order of `ids`; the industries they are for)."""
+    if not ids:
+        return [], ""
+    rows = {t.id: (t, name) for t, name in session.query(Topic, Industry.name).join(
+        Industry, Topic.industry_id == Industry.id).filter(Topic.id.in_(ids))}
+    details = cache.stored_topic_details(session, ids)
+    topics = []
+    for rank, topic_id in enumerate(ids, 1):
+        t, _ = rows[topic_id]
+        d = details.get(topic_id, {})
+        needs_review, reason = cache._review(d)
+        made = t.created_at if t.created_at.tzinfo else t.created_at.replace(tzinfo=timezone.utc)
+        topics.append({
+            "id": t.id, "rank": rank, "topic_name": t.topic_name, "caption": t.caption,
+            "short_brief": t.short_brief, "score": t.score, "citations": d.get("citations") or [],
+            "pillar": d.get("pillar"), "sources": d.get("sources") or [], "source_type": t.source_type,
+            "source_link": t.source_link, "needs_review": needs_review, "review_reason": reason,
+            "made_on": made.astimezone(cache.IST).date().isoformat(), "by_hand": bool(t.is_own_topic),
+        })
+    return topics, ", ".join(dict.fromkeys(name for _, name in rows.values()))
 
 
 @register(
@@ -306,23 +335,7 @@ def t_list_selected_topics(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
     with store.get_session() as s:
         ids = topic_picks.picked_ids(s, ctx.user_id)
         total, ids = len(ids), ids[:SELECTED_SHOWN]
-        rows = {t.id: (t, name) for t, name in s.query(Topic, Industry.name).join(
-            Industry, Topic.industry_id == Industry.id).filter(Topic.id.in_(ids))} if ids else {}
-        details = cache.stored_topic_details(s, ids)
-        topics = []
-        for rank, topic_id in enumerate(ids, 1):
-            t, _ = rows[topic_id]
-            d = details.get(topic_id, {})
-            needs_review, reason = cache._review(d)
-            made = t.created_at if t.created_at.tzinfo else t.created_at.replace(tzinfo=timezone.utc)
-            topics.append({
-                "id": t.id, "rank": rank, "topic_name": t.topic_name, "caption": t.caption,
-                "short_brief": t.short_brief, "score": t.score, "citations": d.get("citations") or [],
-                "pillar": d.get("pillar"), "sources": d.get("sources") or [], "source_type": t.source_type,
-                "source_link": t.source_link, "needs_review": needs_review, "review_reason": reason,
-                "made_on": made.astimezone(cache.IST).date().isoformat(),
-            })
-        industries = ", ".join(dict.fromkeys(name for _, name in rows.values()))
+        topics, industries = _stored_topics(s, ids)
     if not topics:
         return ToolOutcome.text(
             "The person has no selected topics. Tell them how: press Select beside a topic in the Research Agent's "
@@ -342,6 +355,60 @@ def t_list_selected_topics(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
         + "\n\nThe person sees them in a card in the chat, so don't list them again: reply in one or two short "
         "sentences.",
         summary=f"Showing {len(topics)} selected topic{'s' if len(topics) != 1 else ''}",
+        cards=[card],
+    )
+
+
+@register(
+    "show_topics",
+    "Show the person the topics in the app as a card in the chat, newest first, each with a preview, Select and Make a "
+    "post. Use it when they want to see topics: 'show all the topics' (give nothing: every topic, from any date), 'show "
+    "the topics about Copilot' (query), 'show this week's topics' (days). To look something up for yourself use "
+    "list_topics; for the ones they selected, list_selected_topics.",
+    obj(
+        {
+            "query": {"type": "string", "description": "Words that must all appear, only when they named a subject"},
+            "days": {"type": "integer", "minimum": 1, "maximum": 365, "description": "Only when they named a period"},
+        },
+        [],
+    ),
+    label=lambda a: f"Opening the topics about “{a['query']}”" if a.get("query") else "Opening the topics",
+)
+def t_show_topics(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
+    days, words = a.get("days"), _words(a.get("query"))
+    about = (f" about “{a['query'].strip()}”" if words else "") + (f" from the last {days} days" if days else "")
+    with store.get_session() as s:
+        q = s.query(Topic.id, Topic.topic_name, Topic.short_brief, Topic.caption) if words else s.query(Topic.id)
+        if days:
+            q = q.filter(Topic.created_at >= _since(days))
+        ids = [r.id for r in q.order_by(Topic.created_at.desc(), Topic.id.desc())
+               if not words or _matches(" ".join([r.topic_name, r.short_brief or "", r.caption or ""]), words)]
+        total, ids = len(ids), ids[:ALL_SHOWN]
+        topics, industries = _stored_topics(s, ids)
+    if not topics:
+        return ToolOutcome.text(
+            f"There are no topics{about}. " + ("Tell the person, and suggest other words or a longer period." if about else
+                                               "The Research Agent finds them: offer to run it."),
+            summary="No topics found",
+        )
+    notes = [f"Topics{about}."] if about else []
+    if total > len(topics):
+        notes.append(f"Showing the newest {len(topics)} of {total}. The Topics page has them all.")
+    card = topics_card(
+        {"industry": industries, "ist_date": cache.ist_today(), "topics": topics, "warnings": notes, "total": total},
+        "matching" if about else "all", _posts_of(ids),
+    )
+    lines = [
+        f"{t['rank']}. [topic {t['topic_id']}] {t['name']} ({'added by hand' if t['by_hand'] else f'score {t["score"]}'}; "
+        f"{t['made_on']}" + (f"; already has post {t['post_id']}" if t["post_id"] else "") + ")"
+        for t in card["topics"]
+    ]
+    return ToolOutcome.text(
+        f"{total} topic{'s' if total != 1 else ''}{about}, newest first"
+        + (f" (the newest {len(lines)} here)" if total > len(lines) else "") + ":\n" + "\n".join(lines)
+        + "\n\nThe person sees them in a card in the chat, so don't list them again: say in one short sentence how many "
+        "there are.",
+        summary=f"Showing {len(topics)} topic{'s' if len(topics) != 1 else ''}",
         cards=[card],
     )
 

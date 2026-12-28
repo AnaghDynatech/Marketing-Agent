@@ -640,9 +640,10 @@ def t_schedule_video(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
         return ToolOutcome.error(f"Not scheduled: {e.detail} Tell the person in plain words.")
     return ToolOutcome.text(
         f"Scheduled video {found.video['id']} ({found.video['title']}) for {_ist(when)}. The person sees it in a card. Say "
-        "the day and time in one short sentence. They can ask for another time here, or cancel it in the video's Preview.",
+        "the day and time in one short sentence, and that you will write here about two minutes after it whether it went "
+        "out. They can ask for another time here, or cancel it in the video's Preview.",
         summary=f"Scheduled for {_ist(when)}",
-        cards=[_posting_card("scheduled", found)],
+        cards=[{**_posting_card("scheduled", found), "scheduled_for": when.isoformat()}],
     )
 
 

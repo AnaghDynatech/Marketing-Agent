@@ -98,6 +98,8 @@ Agent…" in the message box.
 - **Selected topics.** Select in that card (`PUT /topics/{id}/selected`) or `select_topics` marks the topics a person
   likes; `list_selected_topics` ("/" menu, Agents > Selected topics) shows only those. Private to each person, kept as
   data records in `audit_log` (`app/topic_picks.py`).
+- **All topics.** `show_topics` ("/" menu, Look up > All topics) shows every topic in the app in the same card, newest
+  first (at most 200), or only those about a subject or from a period.
 
 ## Running the Video Agent
 

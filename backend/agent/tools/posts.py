@@ -1251,9 +1251,10 @@ def t_schedule_post(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
         return ToolOutcome.error(f"Not scheduled: {e.detail} Tell the person in plain words.")
     return ToolOutcome.text(
         f"Scheduled post {view['id']} ({_title(view)}) for {ist(when)}. The person sees it in a card. Say the day and time "
-        "in one short sentence. They can ask for another time here, or cancel it on the Approved page.",
+        "in one short sentence, and that you will write here about two minutes after it whether it went out. They can ask "
+        "for another time here, or cancel it on the Approved page.",
         summary=f"Scheduled for {ist(when)}",
-        cards=[_card(view, _linkedin(view) or {}, found.version, "scheduled")],
+        cards=[{**_card(view, _linkedin(view) or {}, found.version, "scheduled"), "scheduled_for": when.isoformat()}],
     )
 
 

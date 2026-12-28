@@ -1945,6 +1945,8 @@ export interface AssistantPostCard {
   versions: number;
   /** The post on LinkedIn (posted cards, when LinkedIn gave its link). */
   post_url?: string;
+  /** Scheduled cards: the time that was set (none on cards saved before 28 Dec 2026). */
+  scheduled_for?: string;
   /** An edit's before and after (edited and changed cards; none on cards saved before 23 Dec 2026). */
   change?: AssistantPostChange;
 }
@@ -1967,24 +1969,29 @@ export interface AssistantFoundTopic {
   review_reason: string | null;
   /** The newest post made from it when the card was made. */
   post_id: number | null;
-  /** The day it was found (selected topics only: they come from several runs). */
+  /** The day it was found (not for one run's topics, which share a day). */
   made_on?: string | null;
+  /** Added by hand on the Topics page: it has no score. */
+  by_hand?: boolean;
   /** The rest of the topic, for its popup (cards made before 28 Dec 2026 have none: the popup reads it then). */
   caption?: string;
   source_list?: TopicSourceItem[];
   citations?: TopicCitation[];
 }
 
-/** Every topic of a Research Agent run, or the topics the person selected, shown in the chat. */
+/** Every topic of a Research Agent run, the topics the person selected, or all the topics in the app, shown in the chat. */
 export interface AssistantTopicsCard {
   kind: "topics";
   industry: string;
   ist_date: string;
   /** new: this run found them · today: today's saved run · earlier: today's run failed, the last good one ·
-   * selected: the topics the person selected, from any run */
-  made: "new" | "today" | "earlier" | "selected";
+   * selected: the topics the person selected, from any run · all: every topic in the app · matching: the ones the person
+   * asked for, by subject or period */
+  made: "new" | "today" | "earlier" | "selected" | "all" | "matching";
   asked: number | null;
   notes: string[];
+  /** How many there are, when the card shows only the newest (cards made before 29 Dec 2026 have none). */
+  total?: number;
   topics: AssistantFoundTopic[];
 }
 
@@ -2024,6 +2031,16 @@ export interface AssistantCaptionCard {
   not_in_video?: NotInVideo[];
   /** The part of the person's request that was left out, and why. */
   could_not?: string;
+  /** Scheduled cards: the time that was set (none on cards saved before 28 Dec 2026). */
+  scheduled_for?: string;
+}
+
+/** What a message written by the app itself, two minutes after a scheduled time, is about
+ * (backend/agent/schedule_check.py). `id` is the post's id, or the video's. */
+export interface AssistantScheduleCheck {
+  kind: "post" | "video";
+  id: number;
+  scheduled_for: string;
 }
 
 /** The approval requests waiting when the person asked, by their role (backend/agent/tools/reviews.py). */
@@ -2099,6 +2116,8 @@ export interface AssistantMessage {
     cards?: AssistantCard[];
     /** The files sent with this message (or with the reply to a question or a "Go ahead?" card). */
     files?: AssistantFileRef[];
+    /** Says whether a scheduled post or video went out. */
+    schedule_check?: AssistantScheduleCheck;
   };
   created_at: string | null;
 }

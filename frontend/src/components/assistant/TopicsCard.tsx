@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@mantine/core";
-import { IconAlertTriangle, IconArrowRight, IconEye, IconStar, IconStarFilled, IconTelescope } from "@tabler/icons-react";
+import { IconAlertTriangle, IconArrowRight, IconBulb, IconEye, IconStar, IconStarFilled, IconTelescope } from "@tabler/icons-react";
 import type { AssistantFoundTopic, AssistantTopicsCard } from "../../api";
 import { formatDate } from "../../lib/format";
 import { ExternalLink } from "../ui/ExternalLink";
@@ -20,9 +20,11 @@ export interface TopicsCardActions {
   busy: boolean;
 }
 
-function title({ made, ist_date }: AssistantTopicsCard, shown: number): string {
+function title({ made, ist_date, total }: AssistantTopicsCard, shown: number): string {
   const count = `${shown} topic${shown === 1 ? "" : "s"}`;
   if (made === "selected") return `Your selected topics: ${shown}`;
+  if (made === "all") return `All topics: ${total ?? shown}`;
+  if (made === "matching") return `${total ?? shown} topic${(total ?? shown) === 1 ? "" : "s"}`;
   if (made === "today") return `Today's research: ${count}`;
   if (made === "earlier") return `${count} from the last good run, ${formatDate(ist_date)}`;
   return `Found ${count}`;
@@ -51,7 +53,7 @@ function TopicRow({
         </button>
         <p className="ui-found-brief">{t.brief}</p>
         <div className="ui-found-meta">
-          <ScoreMeter score={t.score} />
+          {t.by_hand ? <span>Added by hand</span> : <ScoreMeter score={t.score} />}
           {t.pillar && <span>{t.pillar}</span>}
           {t.source_link && (
             <ExternalLink href={t.source_link} size="sm">
@@ -116,15 +118,21 @@ function TopicRow({
 // Every topic of a Research Agent run in the chat, best score first: what it is, how it scored and where it came from,
 // with buttons to select it (the topics the person likes) and to make a post from it. The eye (or its
 // name) opens it in a popup, in full with all its sources. The "selected" card shows only what is selected now:
-// a topic taken off leaves it.
+// a topic taken off leaves it. The card with every topic in the app is long, so its list scrolls inside the card.
 export function TopicsCard({ card, ...actions }: TopicsCardActions & { card: AssistantTopicsCard }) {
   const { selectedTopics } = actions;
   const [viewing, setViewing] = useState<AssistantFoundTopic | null>(null);
   const own = card.made === "selected";
+  const stored = card.made === "all" || card.made === "matching";
   const topics = own && selectedTopics ? card.topics.filter((t) => selectedTopics.has(t.topic_id)) : card.topics;
   const count = own ? 0 : card.topics.filter((t) => selectedTopics?.has(t.topic_id)).length;
   const heading = title(card, topics.length);
-  const HeadIcon = own ? IconStar : IconTelescope;
+  const HeadIcon = own ? IconStar : stored ? IconBulb : IconTelescope;
+  const eyebrow = own
+    ? "Only you see these"
+    : stored
+      ? `${card.industry} · Newest first`
+      : `Research Agent · ${card.industry} · ${formatDate(card.ist_date)}`;
   return (
     <section className="ui-found" aria-label={heading}>
       <header className="ui-found-head">
@@ -133,7 +141,7 @@ export function TopicsCard({ card, ...actions }: TopicsCardActions & { card: Ass
         </span>
         <div className="ui-found-head-text">
           <span className="ui-found-eyebrow">
-            {own ? "Only you see these" : `Research Agent · ${card.industry} · ${formatDate(card.ist_date)}`}
+            {eyebrow}
             {count > 0 && ` · ${count} selected`}
           </span>
           <h3 className="ui-found-title">{heading}</h3>
@@ -155,7 +163,7 @@ export function TopicsCard({ card, ...actions }: TopicsCardActions & { card: Ass
           ))}
         </ul>
       )}
-      <ol className="ui-found-list">
+      <ol className="ui-found-list" data-scroll={stored || undefined}>
         {topics.map((t, i) => (
           <TopicRow key={t.topic_id} topic={t} rank={own ? i + 1 : t.rank} onView={() => setViewing(t)} {...actions} />
         ))}
