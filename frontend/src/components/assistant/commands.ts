@@ -12,6 +12,7 @@ import {
   IconMessagePlus,
   IconNotebook,
   IconPencil,
+  IconPhoto,
   IconPilcrow,
   IconRefresh,
   IconSend,
@@ -43,13 +44,18 @@ export interface Command {
 }
 
 export interface CommandContext {
-  /** The post and version shown in the work panel. */
-  post: { id: number; version: number | null } | null;
+  /** The post and version shown in the work panel, and whether that version has an image. */
+  post: { id: number; version: number | null; hasImage: boolean } | null;
   /** The chat has files. */
   hasFiles: boolean;
 }
 
 export const GROUP_ORDER: CommandGroup[] = ["Agents", "Posts", "Look up", "Files", "Notebook", "Chat"];
+
+/** What asks for a version's image, from the "/" menu and the Post tab's button. A message like this makes it without a
+ * "Go ahead?" card when the version has none yet (backend/agent/tools/posts.py IMAGE_ASKED_RE). */
+export const imageRequest = (postId: number, version: number | null) =>
+  `Generate the image for post ${postId}${version ? ` version ${version}` : ""}.`;
 
 export function commandList({ post, hasFiles }: CommandContext): Command[] {
   const ref = post ? `post ${post.id}${post.version ? ` version ${post.version}` : ""}` : null;
@@ -101,6 +107,14 @@ export function commandList({ post, hasFiles }: CommandContext): Command[] {
       icon: IconHash,
       title: "Change the hashtags",
       text: ref ? `Change the hashtags of ${ref} to ` : "Change the hashtags of post ",
+    },
+    {
+      name: "image",
+      group: "Posts",
+      icon: IconPhoto,
+      title: ref ? `Generate the image for ${ref}` : "Generate a post's image",
+      hint: post?.hasImage ? "Replaces the image it has; it asks you first" : "Takes about a minute; it shows in the Post tab",
+      text: post ? imageRequest(post.id, post.version) : "Generate the image for post ",
     },
     {
       name: "fresh",

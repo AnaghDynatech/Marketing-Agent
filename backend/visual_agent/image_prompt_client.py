@@ -17,6 +17,7 @@ from typing import Any
 
 from openai import APIError, OpenAI
 
+from content_agent import usage as usage_log
 from research_agent.config import AzureOpenAIConfig
 
 logger = logging.getLogger(__name__)
@@ -232,6 +233,7 @@ class ImagePromptLLM:
             response = self._client.responses.create(**kwargs)
         except APIError as exc:
             raise ImagePromptError(f"Image Prompt model call failed: {exc}") from exc
+        usage_log.record(response, "image_brief", self._config.deployment)
 
         call_item = _function_call_item(response, "submit_image_brief")
         if call_item is None:

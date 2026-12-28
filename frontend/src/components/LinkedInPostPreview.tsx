@@ -1,6 +1,6 @@
 import { useCallback } from "react";
-import { Loader } from "@mantine/core";
-import { IconMessageCircle } from "@tabler/icons-react";
+import { Button, Loader } from "@mantine/core";
+import { IconMessageCircle, IconPhoto } from "@tabler/icons-react";
 import { Avatar } from "./ui/Avatar";
 import { ImageFrame } from "./ui/ImageFrame";
 import { captionParagraphs } from "./assistant/quote";
@@ -98,6 +98,14 @@ function shownParagraphs(body: string, live: LiveRewrite | null, changed: JustCh
   return paragraphs.map((text, i) => ({ text, changed: Boolean(changed?.paragraphs.includes(i)) }));
 }
 
+/** The Assistant making this version's image, shown where the image goes. */
+export interface ImageMaking {
+  /** The step it is at ("Making the picture"). */
+  step: string | null;
+  /** How long it has taken ("0:32"). */
+  time: string;
+}
+
 const reducedMotion = () =>
   typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
@@ -118,6 +126,12 @@ interface Props {
   live?: LiveRewrite | null;
   /** Paragraphs the Assistant has just changed, marked for a few seconds. */
   changed?: JustChanged | null;
+  /** The image is being made: it shows its progress in the image's place. */
+  imageMaking?: ImageMaking | null;
+  /** Offers "Generate image" under the placeholder, while there is no image. */
+  onMakeImage?: () => void;
+  /** The offer shows but can't be used now (a reply is being written). */
+  makeImageDisabled?: boolean;
 }
 
 // A LinkedIn-style post: author row, text folded at `foldChars` with "…see more",
@@ -136,6 +150,9 @@ export default function LinkedInPostPreview({
   onAskAbout,
   live = null,
   changed = null,
+  imageMaking = null,
+  onMakeImage,
+  makeImageDisabled = false,
 }: Props) {
   const isTruncated = body.length > foldChars;
   const visibleText = expanded || !isTruncated ? body : body.slice(0, foldChars);
@@ -255,15 +272,43 @@ export default function LinkedInPostPreview({
       )}
 
       <div className="ui-li-media">
-        <ImageFrame src={imageSrc} alt={imageText || "Post image"} placeholderText={imageText} onOpen={onImageClick} />
-        {imageSrc ? (
+        {imageMaking ? (
+          <div className="ui-image-frame" data-state="loading" data-making aria-busy="true">
+            <div className="ui-image-making">
+              <p className="ui-image-making-title">
+                <Loader size={14} color="var(--action-primary)" aria-hidden="true" />
+                <span role="status">Making the image…</span>
+                <span className="ui-image-making-time">{imageMaking.time}</span>
+              </p>
+              {imageMaking.step && <p className="ui-image-making-step">{imageMaking.step}</p>}
+            </div>
+          </div>
+        ) : (
+          <ImageFrame src={imageSrc} alt={imageText || "Post image"} placeholderText={imageText} onOpen={onImageClick} />
+        )}
+        {imageMaking ? (
+          <p className="ui-li-media-note">It shows here as soon as it is ready, in about a minute</p>
+        ) : imageSrc ? (
           onImageClick && (
             <button type="button" className="ui-li-media-link" onClick={onImageClick}>
               View full image
             </button>
           )
         ) : (
-          <p className="ui-li-media-note">Placeholder only — no image generated yet</p>
+          <div className="ui-li-media-row">
+            <p className="ui-li-media-note">Placeholder only — no image generated yet</p>
+            {onMakeImage && (
+              <Button
+                size="compact-sm"
+                variant="default"
+                leftSection={<IconPhoto size={14} stroke={1.75} aria-hidden="true" />}
+                disabled={makeImageDisabled}
+                onClick={onMakeImage}
+              >
+                Generate image
+              </Button>
+            )}
+          </div>
         )}
       </div>
     </div>

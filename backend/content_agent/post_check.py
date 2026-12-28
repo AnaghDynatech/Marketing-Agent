@@ -29,7 +29,7 @@ from .llm_client import (
 from .rules import DEFAULT_RULES, ContentRules
 
 MAX_UNCONFIRMED_SHOWN = 5
-NO_IMAGE = "no image yet: it is made on the Content page (Generate image)"
+NO_IMAGE = "no image yet"
 # How closing_problems and copied_example_problems name the image's footer line (the rest is about the caption).
 FOOTER = "the footer (cta_line)"
 

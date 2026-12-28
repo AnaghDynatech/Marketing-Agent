@@ -544,6 +544,7 @@ def _generate_image_for_post(
             continue
         placed_assets.append(asset)
 
+    progress.step("image_plan", "Laying out the page")
     direction = visual_direction or {}
     label = str(direction.get("eye_catcher_text") or "") if direction.get("eye_catcher_needed") else ""
     visual_config = load_visual_config()
@@ -570,6 +571,7 @@ def _generate_image_for_post(
         logger.info("Post image (%s) left out what did not fit: %s", design_key, plan.left_out)
     wanted = "%dx%d" % plan.picture_size
     try:
+        progress.step("image_brief", "Deciding what the picture shows")
         brief = ImagePromptLLM(load_image_prompt_config().azure).write_brief(
             industry=industry_name,
             platform=platform_name,
@@ -582,6 +584,7 @@ def _generate_image_for_post(
             picture_size=plan.picture_size,
         )
         visual_agent = VisualAgent(visual_config)
+        progress.step("image_picture", "Making the picture")
         try:
             picture_bytes = visual_agent.generate_image(brief, size=wanted)
         except VisualAgentError as exc:
@@ -592,6 +595,7 @@ def _generate_image_for_post(
     except (ImagePromptError, VisualAgentError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+    progress.step("image_page", "Putting the text and the logo on the page")
     background_bytes = compose(picture_bytes)
     layers = plan.layers
     try:

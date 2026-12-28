@@ -2,13 +2,13 @@
 
 The Assistant page (`/assistant`) is a chat where the model chooses its own steps: it calls tools (look up topics,
 posts, videos, assets; keep the notebook; ask the person questions; read the files they add; make, edit, check and
-submit posts; run the Research Agent) until it can answer. This package is that loop.
+submit posts and make their images; run the Research Agent) until it can answer. This package is that loop.
 It is modelled on Docupilot's Functional Design agent (`Docupilot/backend/app/fd_agent`), made synchronous so it runs
 in a background thread like the rest of the app's long work.
 
 Everything else in the app (Research, Content, Video, approvals, posting, the scheduler) is unchanged and does not
-use this package; the post tools call the Content page's own functions, and `run_research` the Research Agent page's. Approving, scheduling, posting, deleting and
-images are never agent tools.
+use this package; the post tools call the Content page's own functions, and `run_research` the Research Agent page's. Approving, scheduling, posting and
+deleting are never agent tools.
 
 ## How a turn runs
 
@@ -30,7 +30,7 @@ and write is a short `store.get_session()` block, and the chat is read once per 
 
 `tools/posts.py` makes a post from a topic (`generate_post`), edits a version with AI (`edit_post`), writes a fresh
 version (`regenerate_version`), sets hashtags (`set_hashtags`), checks a version (`check_post`, no model call:
-`content_agent/post_check.py`) and submits one for review (`submit_for_review`). Each calls the function the Content
+`content_agent/post_check.py`), makes a version's image (`generate_image`) and submits one for review (`submit_for_review`). Each calls the function the Content
 page's button calls (`app/routers/content.py`), as the person whose chat it is, so the same rules, records and
 notifications apply. A post is made with 1 version unless the person asks for more (at most 5). A change goes either
 into the version itself or into a new version (`save_as` "current" or "new"): the Assistant asks the first time in a
@@ -48,9 +48,15 @@ about this"): the message then starts with a quote line, `> Post N · version V 
 (`regenerate_version`) asks first, like making a post, because it adds a version.
 Changes only work before a post is submitted (or after it is sent back). Each change returns a post card (`ToolOutcome.cards`, event `card`, saved in the tool message's `meta.cards`).
 `check_post` groups what it finds by what can fix it: the caption and hashtags (an AI edit), the text on the image
-(an AI edit keeps it; only a fresh version writes it again), the sources, and the image (made on the Content page).
+(an AI edit keeps it; only a fresh version writes it again), the sources, and a missing image (`generate_image`).
 The prompt has the model fix only the first group, at most two rounds on its own, so it doesn't chase what an edit
 can't change.
+
+**A version's image.** `generate_image` runs the Content page's Generate image for one version. It runs at once when
+the version has no image and the person's latest message asks for one (`IMAGE_ASKED_RE`: the "/" menu's command, the
+Post tab's button, or their own words); replacing an image, or making one nobody asked for, shows the "Go ahead?" card.
+A version in review or approved keeps its image. Its steps show like the writer's, and the Post tab shows the image
+being made, then the image, in the post itself.
 
 **Asking first.** A tool registered with `confirm=preview_fn` is held: the loop calls the cheap preview (a database
 read; an error goes straight back to the model), saves a pending result with `meta.confirm` (title, lines, warnings),

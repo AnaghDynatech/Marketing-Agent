@@ -1839,8 +1839,8 @@ export interface AssistantConfirm {
 export interface AssistantPostCard {
   kind: "post";
   /** made: a new post · changed: a new version from an edit · edited: a change made in the version itself ·
-   * hashtags: a version's hashtags · submitted: sent for review */
-  action: "made" | "changed" | "edited" | "hashtags" | "submitted";
+   * hashtags: a version's hashtags · image: a version's image was made · submitted: sent for review */
+  action: "made" | "changed" | "edited" | "hashtags" | "image" | "submitted";
   post_id: number;
   title: string;
   status: string;

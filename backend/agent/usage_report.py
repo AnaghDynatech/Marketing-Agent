@@ -29,6 +29,7 @@ TOOL_NAMES = {
     "edit_post": "Edited a post",
     "regenerate_version": "Wrote a fresh version",
     "set_hashtags": "Changed hashtags",
+    "generate_image": "Made an image",
     "submit_for_review": "Sent a post for review",
     "read_file": "Read a file",
     "run_research": "Ran the Research Agent",

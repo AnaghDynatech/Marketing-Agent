@@ -1,7 +1,7 @@
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@mantine/core";
-import { IconArrowRight, IconChevronDown, IconDots, IconFileText } from "@tabler/icons-react";
+import { IconArrowRight, IconChevronDown, IconDots, IconFileText, IconPhoto } from "@tabler/icons-react";
 import type { AssistantPostCard, AssistantPostChange } from "../../api";
 import { StatusChip } from "../ui/StatusChip";
 
@@ -9,6 +9,7 @@ function what(card: AssistantPostCard): string {
   if (card.action === "made") return `Made post ${card.post_id}`;
   if (card.action === "submitted") return `Sent version ${card.version_number} of post ${card.post_id} for review`;
   if (card.action === "hashtags") return `Changed the hashtags of version ${card.version_number} of post ${card.post_id}`;
+  if (card.action === "image") return `Made the image of version ${card.version_number} of post ${card.post_id}`;
   if (card.action === "edited") return `Changed version ${card.version_number} of post ${card.post_id}`;
   return `Made version ${card.version_number} of post ${card.post_id}`;
 }
@@ -178,7 +179,7 @@ function ChangeView({ change }: { change: AssistantPostChange }) {
 }
 
 // A post the Assistant made or changed: what it did, where the post is now, and the way to open it on the Content
-// page (the image, approvals and posting happen there). A change shows its before and after under it.
+// page (approvals and posting happen there). A change shows its before and after under it.
 export function PostCards({ cards }: { cards: AssistantPostCard[] }) {
   return (
     <ul className="ui-post-cards" aria-label="Posts the Assistant made or changed">
@@ -189,7 +190,7 @@ export function PostCards({ cards }: { cards: AssistantPostCard[] }) {
           data-change={card.change ? "" : undefined}
         >
           <span className="ui-tile" data-size="sm" aria-hidden="true">
-            <IconFileText size={16} stroke={1.75} />
+            {card.action === "image" ? <IconPhoto size={16} stroke={1.75} /> : <IconFileText size={16} stroke={1.75} />}
           </span>
           <div className="ui-post-card-text">
             <span className="ui-post-card-action">{what(card)}</span>

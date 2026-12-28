@@ -34,6 +34,16 @@ export interface PostTabChange {
   parts: api.AssistantChangePart[];
 }
 
+/** The image of a version the Assistant is making, or has just made (`finished`) and the post is not read again yet. */
+export interface PostTabImage {
+  postId: number;
+  version: number;
+  since: number;
+  /** The step it is at. */
+  step: string | null;
+  finished: boolean;
+}
+
 /** Which paragraphs of the caption now (from 0) are the ones a change put in. Each is checked against the text, so a
  * post not read again yet marks nothing. */
 function changedParagraphs(parts: api.AssistantChangePart[], paragraphs: string[]): number[] {
@@ -54,7 +64,8 @@ function changedParagraphs(parts: api.AssistantChangePart[], paragraphs: string[
 // post again. While the Assistant is making a new post, the tab shows it being made. The whole caption shows, and
 // pointing at a paragraph offers "Ask about this": it goes in the message box, and the Assistant changes only it.
 // While the Assistant edits the post, the tab shows the new words in place as they are written, and once the post is
-// read again it marks the paragraphs that changed for a few seconds.
+// read again it marks the paragraphs that changed for a few seconds. "Generate image" under the image's placeholder
+// asks the Assistant for the version's image: its progress shows in the image's place, and then the image.
 export function PostTab({
   posts,
   postId,
@@ -67,6 +78,9 @@ export function PostTab({
   onAskAbout,
   draft = null,
   change = null,
+  image = null,
+  onMakeImage,
+  makeImageDisabled = false,
 }: {
   /** Posts this chat touched, the latest last. */
   posts: FocusPost[];
@@ -80,14 +94,20 @@ export function PostTab({
   onSelectPost: (postId: number) => void;
   /** Says which topic the post shown is made from, once it is read. */
   onTopic?: (postId: number, topicId: number | null) => void;
-  /** Says which version is shown (for the message box's commands). */
-  onShown?: (postId: number, version: number) => void;
+  /** Says which version is shown, and whether it has an image (for the message box's commands). */
+  onShown?: (postId: number, version: number, hasImage: boolean) => void;
   /** The person pointed at a paragraph: the next message is about it. */
   onAskAbout?: (quote: ParagraphQuote) => void;
   /** The edit being written (its words show in place), or just written. */
   draft?: PostTabDraft | null;
   /** The Assistant's latest change: its paragraphs are marked once the post is read again. */
   change?: PostTabChange | null;
+  /** The version's image being made, or just made. */
+  image?: PostTabImage | null;
+  /** The person asks for the image of the version shown. */
+  onMakeImage?: (postId: number, version: number) => void;
+  /** It can't be asked for now (a reply is being written, or the chat waits for the person). */
+  makeImageDisabled?: boolean;
 }) {
   // The post as last read, and for which reloadKey: until a change is read again, the words written stay shown.
   const [detail, setDetail] = useState<{ post: api.ContentPostDetail; key: string } | null>(null);
@@ -97,7 +117,7 @@ export function PostTab({
   const [expanded, setExpanded] = useState(true);
   const [lightbox, setLightbox] = useState<string | null>(null);
   const [foldChars, setFoldChars] = useState(FALLBACK_FOLD_CHARS);
-  const now = useNow(makingSince !== null);
+  const now = useNow(makingSince !== null || Boolean(image && !image.finished));
 
   useEffect(() => {
     api
@@ -129,6 +149,7 @@ export function PostTab({
   const loaded = detail?.post.id === postId ? detail.post : null;
   const fresh = detail?.key === `${postId}|${reloadKey}`;
   const drafting = draft && draft.postId === postId && (!draft.finished || !fresh) ? draft : null;
+  const imaging = image && image.postId === postId && (!image.finished || !fresh) ? image : null;
   const pf = loaded ? (loaded.platforms.find((p) => p.platform === PLATFORM) ?? loaded.platforms[0]) : undefined;
   const versions = [...(pf?.versions ?? [])].sort((a, b) => a.version_number - b.version_number);
   const pickKey = `${postId}|${reloadKey}`;
@@ -136,10 +157,11 @@ export function PostTab({
   const version = versions.find((v) => v.version_number === wanted) ?? versions[versions.length - 1];
   const shownId = loaded?.id ?? null;
   const shownNumber = version?.version_number ?? null;
+  const shownImage = Boolean(version?.image_url);
 
   useEffect(() => {
-    if (shownId !== null && shownNumber !== null) onShown?.(shownId, shownNumber);
-  }, [shownId, shownNumber, onShown]);
+    if (shownId !== null && shownNumber !== null) onShown?.(shownId, shownNumber, shownImage);
+  }, [shownId, shownNumber, shownImage, onShown]);
   // The words written so far, typed out as they come in bursts (the chat's box under the edit types them alike).
   const typed = useTyped(drafting?.text ?? "");
 
@@ -296,10 +318,17 @@ export function PostTab({
                     onAskAbout({ postId: loaded.id, version: version.version_number, paragraph, text })
                 : undefined
             }
+            imageMaking={
+              imaging?.version === version.version_number ? { step: imaging.step, time: clock(now - imaging.since) } : null
+            }
+            // A version in review or approved keeps the image it has (or none).
+            onMakeImage={
+              onMakeImage && !version.pending_approval && !version.is_approved
+                ? () => onMakeImage(loaded.id, version.version_number)
+                : undefined
+            }
+            makeImageDisabled={makeImageDisabled}
           />
-          {!version.image_url && (
-            <p className="ui-wp-hint">No image yet. It's made on the Content page (Generate image).</p>
-          )}
         </>
       )}
 

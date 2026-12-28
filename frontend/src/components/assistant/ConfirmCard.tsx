@@ -5,6 +5,7 @@ import {
   IconCircleCheck,
   IconCircleX,
   IconFilePlus,
+  IconPhoto,
   IconPlayerPlay,
   IconSend,
   type Icon,
@@ -13,6 +14,7 @@ import type { AssistantConfirm } from "../../api";
 
 const ACTION_ICON: Record<string, Icon> = {
   generate_post: IconFilePlus,
+  generate_image: IconPhoto,
   submit_for_review: IconSend,
 };
 

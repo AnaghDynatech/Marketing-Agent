@@ -684,7 +684,7 @@ def test_check_post_lists_what_to_fix(agent_db):
     assert on_image < text.index("- subheadline (the subtitle) is empty") < sources
     assert sources < text.index("- some lines were not found in the sources: Copilot cuts sales costs by 90%") < image
     assert "- the main source's page could not be read, so the post rests on the topic's summary" in text
-    assert text.index("- no image yet: it is made on the Content page (Generate image), not by you") > image
+    assert text.index("- no image yet (offer to make it once the text is right; generate_image does it)") > image
     assert text.endswith("compare the draft with them yourself.")
     assert out.summary.startswith("Found ") and out.summary.endswith(" to look at")
     # Own fixes go into the version itself, whatever the chat's choice (no new versions for them).
@@ -740,7 +740,7 @@ def test_submit_asks_first_then_requests_and_submits_and_tells_marketing(agent_d
     card = preview("submit_for_review", {"post_id": post, "version_number": 2})
     assert isinstance(card, ConfirmPreview) and card.title == "Send this version for review?"
     assert card.lines[0] == f"Post {post} · “Copilot drafts sales emails in Business Central”"
-    assert card.warnings[0] == "No image yet: reviewers will see the text only. The image is made on the Content page (Generate image)."
+    assert card.warnings[0] == "No image yet: reviewers will see the text only. You can ask for it here first."
     assert not any("The check found: no image yet" in w for w in card.warnings)
 
     out, text, _ = act("submit_for_review", {"post_id": post, "version_number": 2})

@@ -27,8 +27,9 @@ def collect() -> Iterator[list[dict[str, Any]]]:
         _calls.reset(token)
 
 
-def record(response: Any, purpose: str) -> None:
-    """Note one model response's token usage, if someone is collecting. Never fails the pipeline."""
+def record(response: Any, purpose: str, model: str = "") -> None:
+    """Note one model response's token usage, if someone is collecting. Never fails the pipeline. `model`: its name,
+    for a response that doesn't say it (an image)."""
     calls = _calls.get()
     if calls is None:
         return
@@ -40,7 +41,7 @@ def record(response: Any, purpose: str) -> None:
         calls.append(
             {
                 "purpose": purpose,
-                "model": str(getattr(response, "model", "") or ""),
+                "model": str(getattr(response, "model", "") or model),
                 "input_tokens": int(getattr(usage, "input_tokens", 0) or 0),
                 "output_tokens": int(getattr(usage, "output_tokens", 0) or 0),
                 "cached_tokens": int(getattr(details, "cached_tokens", 0) or 0) if details is not None else 0,

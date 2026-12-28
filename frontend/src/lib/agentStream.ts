@@ -24,6 +24,7 @@ export const ACTION_TOOLS: ReadonlySet<string> = new Set([
   "edit_post",
   "regenerate_version",
   "set_hashtags",
+  "generate_image",
   "submit_for_review",
   "change_content_setting",
   "run_research",
@@ -42,8 +43,9 @@ export type AgentEvent =
       tool_use_id: string;
       name: string;
       label: string;
-      /** The post or topic the tool works on, when its input names one. */
+      /** The post (and version) or topic the tool works on, when its input names one. */
       post_id?: number;
+      version_number?: number;
       topic_id?: number;
     })
   | (Base<"tool_result"> & { key: string; message_id: number; tool_use_id: string; name: string; ok: boolean; summary: string })
@@ -200,8 +202,9 @@ export interface LiveTool {
   summary?: string;
   /** When the row appeared (Date.now()), for the time shown while an action runs. */
   startedAt: number;
-  /** The post or topic it works on (the work panel follows it while the reply is written). */
+  /** The post (and version) or topic it works on (the work panel follows it while the reply is written). */
   postId?: number;
+  versionNumber?: number;
   topicId?: number;
   /** An edit's words as they are written (kept after it finishes, until the post is read again). */
   draft?: LiveDraft;
@@ -297,6 +300,7 @@ export function applyEvent(run: LiveRun, event: AgentEvent): LiveRun {
         updateTool(s, event.tool_use_id, event.name, {
           label: event.label,
           ...(event.post_id !== undefined ? { postId: event.post_id } : {}),
+          ...(event.version_number !== undefined ? { versionNumber: event.version_number } : {}),
           ...(event.topic_id !== undefined ? { topicId: event.topic_id } : {}),
         }),
       );

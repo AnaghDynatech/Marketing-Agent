@@ -20,6 +20,8 @@ import logging
 
 from openai import APIError, OpenAI
 
+from content_agent import usage as usage_log
+
 from .compositor import has_real_transparency, is_blank_image, region_is_blank, remove_background_naive
 from .config import VisualConfig
 
@@ -79,6 +81,7 @@ class VisualAgent:
             )
         except APIError as exc:
             raise VisualAgentError(f"image generation failed: {exc}") from exc
+        usage_log.record(result, "image", self._config.image_deployment)
 
         if not result.data or not result.data[0].b64_json:
             raise VisualAgentError("image model returned no image data")

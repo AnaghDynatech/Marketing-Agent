@@ -578,6 +578,17 @@
   color: var(--text-tertiary);
 }
 
+/* Under the placeholder: that there is no image yet, and the way to make it. */
+.ui-li-media-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  width: 100%;
+  padding-right: 12px;
+}
+
 /* ---- ImageFrame: whole image, shimmer while loading ---- */
 .ui-image-frame {
   position: relative;
@@ -599,6 +610,39 @@
   transform: translateX(-100%);
   background: linear-gradient(90deg, transparent, var(--shimmer-highlight), transparent);
   animation: ui-skeleton-sweep 1.35s ease-in-out infinite;
+}
+/* The Assistant is making the image: its progress, in the image's place, over the shimmer. */
+.ui-image-frame[data-making] {
+  align-items: center;
+}
+.ui-image-making {
+  position: relative;
+  z-index: 1;
+  padding: 18px;
+  text-align: center;
+}
+.ui-image-making-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--text-primary);
+}
+.ui-image-making-time {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+.ui-image-making-step {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
 }
 .ui-image-frame-button {
   display: block;

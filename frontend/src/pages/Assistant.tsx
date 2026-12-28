@@ -15,13 +15,13 @@ import { IconFileUpload, IconLayoutSidebarRightExpand, IconMessageChatbot, IconM
 import * as api from "../api";
 import { useAuth } from "../auth/AuthContext";
 import { ChatList } from "../components/assistant/ChatList";
-import type { CommandContext } from "../components/assistant/commands";
+import { imageRequest, type CommandContext } from "../components/assistant/commands";
 import { Composer } from "../components/assistant/Composer";
 import { dragHasFiles, fromDrop, TYPES_TEXT } from "../components/assistant/files";
 import { FilesTab } from "../components/assistant/FilesTab";
 import { chatFocus, touchKey } from "../components/assistant/focus";
 import { NotebookPanel } from "../components/assistant/NotebookPanel";
-import { PostTab, type PostTabChange, type PostTabDraft } from "../components/assistant/PostTab";
+import { PostTab, type PostTabChange, type PostTabDraft, type PostTabImage } from "../components/assistant/PostTab";
 import { quoteBlock, type ParagraphQuote } from "../components/assistant/quote";
 import { Thread, ThreadWelcome } from "../components/assistant/Thread";
 import { TopicTab } from "../components/assistant/TopicTab";
@@ -88,7 +88,7 @@ export default function Assistant() {
   // The paragraph the person pointed at in the Post tab ("Ask about this"): their next message in that chat is about it.
   const [quote, setQuote] = useState<{ chat: number | null; quote: ParagraphQuote } | null>(null);
   // The post and version the Post tab shows, for the message box's "/" commands.
-  const [shownVersion, setShownVersion] = useState<{ postId: number; version: number } | null>(null);
+  const [shownVersion, setShownVersion] = useState<{ postId: number; version: number; hasImage: boolean } | null>(null);
 
   const chatIdRef = useRef(chatId);
   const started = useRef<{ chat: api.AssistantChatDetail; runId: number } | null>(null);
@@ -419,6 +419,21 @@ export default function Assistant() {
   const editDraft: PostTabDraft | null = editTool?.draft
     ? { ...editTool.draft, finished: editTool.status !== "running" }
     : null;
+  // The image being made, or made last in this reply: the Post tab shows its progress where the image goes.
+  const imageTool = live?.steps
+    .flatMap((s) => s.tools)
+    .filter((t) => t.name === "generate_image" && t.status !== "error")
+    .pop();
+  const imageMaking: PostTabImage | null =
+    imageTool?.postId !== undefined && imageTool.versionNumber !== undefined
+      ? {
+          postId: imageTool.postId,
+          version: imageTool.versionNumber,
+          since: imageTool.startedAt,
+          step: imageTool.progress?.[imageTool.progress.length - 1]?.text ?? null,
+          finished: imageTool.status !== "running",
+        }
+      : null;
   // The latest before-and-after in this reply: the Post tab marks the paragraphs it put in.
   const lastChange = useMemo(() => {
     let found: PostTabChange | null = null;
@@ -455,7 +470,10 @@ export default function Assistant() {
   const noteCount = notebook ? notebook.notes.filter((n) => n.status !== "archived").length : undefined;
   const newNoteIds = newNotes.chat === chatId ? newNotes.ids : undefined;
   const onPostTopic = useCallback((postId: number, topicId: number | null) => setPostTopic({ postId, topicId }), []);
-  const onShownVersion = useCallback((postId: number, version: number) => setShownVersion({ postId, version }), []);
+  const onShownVersion = useCallback(
+    (postId: number, version: number, hasImage: boolean) => setShownVersion({ postId, version, hasImage }),
+    [],
+  );
   const askAbout = useCallback((q: ParagraphQuote) => {
     setQuote({ chat: chatIdRef.current, quote: q });
     setPanelDrawer(false);
@@ -467,10 +485,14 @@ export default function Assistant() {
       ? shownVersion.version
       : shownPost.versionNumber
     : null;
+  const commandHasImage = shownPost !== null && shownVersion?.postId === shownPost.postId && shownVersion.hasImage;
   const chatHasFiles = Boolean(chatFiles.files?.length);
   const commandContext = useMemo<CommandContext>(
-    () => ({ post: commandPostId === null ? null : { id: commandPostId, version: commandVersion }, hasFiles: chatHasFiles }),
-    [commandPostId, commandVersion, chatHasFiles],
+    () => ({
+      post: commandPostId === null ? null : { id: commandPostId, version: commandVersion, hasImage: commandHasImage },
+      hasFiles: chatHasFiles,
+    }),
+    [commandPostId, commandVersion, commandHasImage, chatHasFiles],
   );
 
   // Layout, from the page's own width (a guess from the window until it is measured).
@@ -483,11 +505,11 @@ export default function Assistant() {
   const clampWidth = (w: number) => Math.round(Math.min(panelMax, Math.max(PANEL_MIN, w)));
   const width = clampWidth(panelWidth);
 
-  // A new post opens the panel beside the chat, if it was closed.
+  // A new post, or an image being made, opens the panel beside the chat, if it was closed.
   const madeKey = live?.steps.flatMap((s) => s.cards).filter((c) => c.action === "made").map((c) => c.post_id).join(",");
   useEffect(() => {
-    if (madeKey) setPanelOpen(true);
-  }, [madeKey, setPanelOpen]);
+    if (madeKey || imageTool?.id) setPanelOpen(true);
+  }, [madeKey, imageTool?.id, setPanelOpen]);
 
   // Keep the newest words in view while the reply is written, unless the person scrolled up to read.
   useLayoutEffect(() => {
@@ -544,6 +566,9 @@ export default function Assistant() {
           onTopic={onPostTopic}
           onShown={onShownVersion}
           onAskAbout={askAbout}
+          image={imageMaking}
+          onMakeImage={(id, version) => void sendText(imageRequest(id, version), true)}
+          makeImageDisabled={streaming || sending || waiting !== null}
         />
       }
       topic={

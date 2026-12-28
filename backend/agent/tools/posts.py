@@ -1,16 +1,19 @@
-"""Post actions (Phase 2): the Assistant makes, edits, checks and submits LinkedIn posts the way the Content page does.
+"""Post actions (Phase 2): the Assistant makes, edits, checks and submits LinkedIn posts, and makes their images, the
+way the Content page does.
 
 Each tool calls the Content page's own functions (app/routers/content.py) as the person whose chat this is
 (agent/acting.py), so the same rules, records and notifications apply. Making a post, writing a fresh version of one
 and submitting one wait for the person's go-ahead (the "Go ahead?" card, agent/loop.py). A change either goes into the version itself or is saved as a
 new version (save_as), as the person chooses once per chat (agent/context.py edit_choice; the first time, the
 Assistant asks them); a change can be to one paragraph only (edit_post's paragraph). Files from the chat (agent/files.py) can be extra sources of a post: they stay its sources, and
-a post can be made from files alone (a topic added by hand from them). Approving, scheduling, posting, deleting and
-images are not tools: people do them on their pages.
+a post can be made from files alone (a topic added by hand from them). A version's image is made at once when the
+person asks for it (the "/" menu, the Post tab's button, or their own words); replacing an image asks first.
+Approving, scheduling, posting and deleting are not tools: people do them on their pages.
 """
 from __future__ import annotations
 
 import difflib
+import re
 from typing import Any
 
 from fastapi import HTTPException
@@ -21,7 +24,7 @@ from agent.acting import current_user
 from agent.outcome import ToolOutcome
 from agent.tools.registry import STR, ConfirmPreview, ToolContext, obj, register
 from app.content_rules import default_versions_per_post, find_angle, load_rules
-from app.db.models import AgentFile, Platform, Post, PostPlatform, PostVersion, Topic
+from app.db.models import AgentFile, AgentMessage, Platform, Post, PostPlatform, PostVersion, Topic
 from app.workflow import AWAITING, DRAFTING
 from content_agent import citations as cites
 from content_agent import post_check, progress, validation
@@ -34,7 +37,8 @@ PLATFORM = "LinkedIn"
 EDITABLE = (DRAFTING, AWAITING)  # not yet submitted; later a reviewer has to send the post back first
 CAPTION_SHOWN = 1500
 WARNINGS_ON_CARD = 5
-NO_IMAGE_HINT = "The image is made on the Content page (Generate image)."
+NO_IMAGE_HINT = "You can ask for it here first."
+IMAGE_AFTERWARDS = "The image is made afterwards: ask for it here when the text is right."
 
 SAVE_AS = {
     "type": "string", "enum": ["current", "new"],
@@ -352,7 +356,7 @@ def t_check_post(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
         if items:
             parts.append(f"{heading}:\n{_bullets(items)}")
     if found.no_image:
-        parts.append(f"Image:\n- {post_check.NO_IMAGE}, not by you")
+        parts.append(f"Image:\n- {post_check.NO_IMAGE} (offer to make it once the text is right; generate_image does it)")
     parts.append(fixes)
     parts.append(notebook)
     return ToolOutcome.text("\n\n".join(parts), summary=f"Found {count} thing{'s' if count != 1 else ''} to look at")
@@ -470,7 +474,7 @@ def _preview_generate(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | T
         return angle
     what = f"A one-page explainer post for {PLATFORM}, " + ("1 version" if count == 1 else f"{count} versions to choose from")
     what += f", in the content angle “{angle}”" if angle else ""
-    wait = "Takes 1–3 minutes. The image is made afterwards on the Content page."
+    wait = f"Takes 1–3 minutes. {IMAGE_AFTERWARDS}"
     from_files = f"From the {'file' if len(files) == 1 else 'files'} {_names(files)}" if files else ""
     if new is not None:
         return ConfirmPreview(
@@ -515,7 +519,7 @@ def _preview_generate(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | T
     "chat when you give them (files). For a post from files only, give new_topic instead of topic_id: it adds a topic "
     "by hand from what the files say. It writes 1 version unless the person asks for more (version_count, at most 5). "
     "The app asks the person to go ahead first, so call it only when they want a post. Check with search_posts first "
-    "whether the topic already has one. It takes 1-3 minutes and makes no image.",
+    "whether the topic already has one. It takes 1-3 minutes and makes no image (generate_image does, afterwards).",
     obj(
         {
             "topic_id": {"type": "integer"},
@@ -739,7 +743,7 @@ def _preview_regenerate(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview |
             f"Post {view['id']}: “{_title(view)}”",
             f"Adds version {count + 1}, written again from the topic and its sources; {versions_kept(count)}",
             *([f"In the content angle “{angle}”"] if angle else []),
-            "Takes 1–2 minutes. The image is made afterwards on the Content page.",
+            f"Takes 1–2 minutes. {IMAGE_AFTERWARDS}",
         ],
     )
 
@@ -835,6 +839,113 @@ def t_set_hashtags(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
         f"Version {a['version_number']} of post {view['id']} now has these hashtags: {tags or '(none)'}.",
         summary="Hashtags changed",
         cards=[_card(view, pf, a["version_number"], "hashtags")],
+    )
+
+
+# ---------------------------------------------------------------------------
+# a version's image (asks first when it would replace one, or when the person didn't ask for it)
+
+# The person asks for an image in their own words ("generate the image for post 79", "make a post and its picture").
+# The "/" menu's command and the Post tab's button send such a message (frontend: components/assistant/commands.ts).
+IMAGE_ASKED_RE = re.compile(
+    r"\b(?:make|generate|create|design|add|need|want)\b[^.!?\n]{0,80}\b(?:images?|pictures?|visuals?)\b", re.IGNORECASE
+)
+IMAGE_NOT_ASKED_RE = re.compile(r"\b(?:no|not|without|never|don['’]?t)\b[^.!?\n]{0,40}\b(?:images?|pictures?|visuals?)\b",
+                                re.IGNORECASE)
+
+
+def _asked_for_image(ctx: ToolContext) -> bool:
+    """The person's latest message asks for an image (the words of a paragraph they quoted don't count)."""
+    with store.get_session() as s:
+        message = (
+            s.query(AgentMessage)
+            .filter(AgentMessage.conversation_id == ctx.conversation_id, AgentMessage.role == "user")
+            .order_by(AgentMessage.id.desc())
+            .first()
+        )
+        blocks = list(message.content or []) if message is not None else []
+    text = "\n".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+    text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(">"))
+    return bool(IMAGE_ASKED_RE.search(text)) and not IMAGE_NOT_ASKED_RE.search(text)
+
+
+def _image_version(a: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]] | ToolOutcome:
+    """(post, its LinkedIn part, the version) an image can be made for. A version a reviewer has in front of them, or
+    has approved, keeps the image they saw."""
+    view = _view(a["post_id"])
+    if isinstance(view, ToolOutcome):
+        return view
+    pf = _linkedin(view)
+    v = _version(pf, a["version_number"]) if pf else None
+    if pf is None or v is None:
+        return ToolOutcome.error(f"Post {a['post_id']} has no version {a['version_number']}. Use read_post to see its versions.")
+    if v.get("status") not in EDITABLE:
+        return ToolOutcome.error(
+            f"Version {a['version_number']} of post {a['post_id']} is in {v.get('status')}: its image can be made only "
+            "before it is submitted for review, or after a reviewer sends it back. Tell the person."
+        )
+    return view, pf, v
+
+
+def _preview_image(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | ToolOutcome | None:
+    ready = _image_version(a)
+    if isinstance(ready, ToolOutcome):
+        return ready
+    view, _, v = ready
+    replaces = bool(v.get("image_url"))
+    if not replaces and _asked_for_image(ctx):
+        return None
+    number = a["version_number"]
+    return ConfirmPreview(
+        title="Make a new image for this version?" if replaces else "Make the image for this version?",
+        lines=[
+            f"Post {view['id']} · “{_title(view)}”, version {number}",
+            "The branded one-page image, with the text of this version",
+            "Takes about a minute.",
+        ],
+        warnings=[
+            f"It replaces the image version {number} has now, with any changes made to it in the image editor."
+        ] if replaces else [],
+    )
+
+
+@register(
+    "generate_image",
+    "Make the image of one version of a post, as the Content page's Generate image does: the branded one-page image "
+    "with that version's own text on it and a new picture. It shows in the panel beside the chat. Call it straight "
+    "away when the person asks for an image; otherwise only offer it. When the version already has an image, the app "
+    "asks the person first, because the new one replaces it. The text on the image comes from the version and can't "
+    "be given here. Takes about a minute. Only for versions not yet submitted for review (or sent back).",
+    obj({"post_id": {"type": "integer"}, "version_number": {"type": "integer"}}, ["post_id", "version_number"]),
+    label=lambda a: (
+        f"Making the image of version {a['version_number']} (post {a['post_id']})"
+        if a.get("post_id") and a.get("version_number") else "Making an image"
+    ),
+    confirm=_preview_image,
+)
+def t_generate_image(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
+    ready = _image_version(a)
+    if isinstance(ready, ToolOutcome):
+        return ready
+    number = a["version_number"]
+    content = _content()
+    try:
+        with progress.listen(ctx.step, ctx.step_note):
+            view = content.generate_image(
+                a["post_id"], content.GenerateImageRequest(platform=PLATFORM, version_number=number), current_user(ctx)
+            )
+    except HTTPException as e:
+        return ToolOutcome.error(
+            f"The image could not be made: {str(e.detail).rstrip('. ')}. Tell the person, and try again only if they "
+            "ask."
+        )
+    pf = _linkedin(view) or {}
+    return ToolOutcome.text(
+        f"Made the image of version {number} of post {view['id']}. The person sees it in the panel beside the chat; "
+        "you can't see it yourself, so don't describe it or say how it looks. They can change it in the image editor "
+        f"on the Content page. Open: /content/posts/{view['id']}",
+        summary=f"Made the image of version {number}",
+        cards=[_card(view, pf, number, "image")],
     )
 
 

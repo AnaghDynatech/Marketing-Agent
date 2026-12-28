@@ -26,7 +26,7 @@ export interface ChatFocus {
 }
 
 // Tools whose post_id or topic_id says what the chat is working on (backend/agent/tools/).
-const POST_TOOLS = new Set(["read_post", "check_post", "edit_post", "regenerate_version", "set_hashtags", "submit_for_review"]);
+const POST_TOOLS = new Set(["read_post", "check_post", "edit_post", "regenerate_version", "set_hashtags", "generate_image", "submit_for_review"]);
 const TOPIC_TOOLS = new Set(["read_topic", "generate_post"]);
 
 function id(value: unknown): number | null {
@@ -79,7 +79,7 @@ export function chatFocus(messages: AssistantMessage[], live: LiveRun | null): C
       for (const t of step.tools) {
         const postId = id(t.postId);
         const topicId = id(t.topicId);
-        if (postId !== null && POST_TOOLS.has(t.name)) post(postId, null);
+        if (postId !== null && POST_TOOLS.has(t.name)) post(postId, id(t.versionNumber));
         else if (topicId !== null && TOPIC_TOOLS.has(t.name)) topic(topicId);
       }
       for (const card of step.cards) post(card.post_id, card.version_number, card);

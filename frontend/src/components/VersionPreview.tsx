@@ -4,6 +4,7 @@ import * as api from "../api";
 import LinkedInPostPreview, {
   hookFits,
   splitCaptionAndLink,
+  type ImageMaking,
   type JustChanged,
   type LiveRewrite,
 } from "./LinkedInPostPreview";
@@ -140,6 +141,9 @@ export function VersionPreview({
   onAskAbout,
   live,
   changed,
+  imageMaking,
+  onMakeImage,
+  makeImageDisabled,
 }: {
   version: api.ContentVersion;
   foldChars: number;
@@ -153,6 +157,11 @@ export function VersionPreview({
   live?: LiveRewrite | null;
   /** Paragraphs the Assistant has just changed, marked for a few seconds (the Assistant's Post tab). */
   changed?: JustChanged | null;
+  /** The Assistant making this version's image: it shows in the image's place (the Assistant's Post tab). */
+  imageMaking?: ImageMaking | null;
+  /** Offers "Generate image" while the version has none (the Assistant's Post tab). */
+  onMakeImage?: () => void;
+  makeImageDisabled?: boolean;
 }) {
   const { body, link } = splitCaptionAndLink(version.caption);
   const needsAttention =
@@ -198,6 +207,9 @@ export function VersionPreview({
         onAskAbout={onAskAbout}
         live={live}
         changed={changed}
+        imageMaking={imageMaking}
+        onMakeImage={onMakeImage}
+        makeImageDisabled={makeImageDisabled}
       />
 
       <div className="ui-version-meta">

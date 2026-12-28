@@ -175,8 +175,11 @@ def _run_tool(
 ) -> ToolRun:
     """Run one tool call as the Assistant (agent/acting.py), or report `forced` instead of running it."""
     label = describe_call(tu)
-    # The post or topic it works on, so the page's work panel can show it while the tool runs.
-    refs = {k: v for k, v in (tu.get("input") or {}).items() if k in ("post_id", "topic_id") and type(v) is int}
+    # The post (and version) or topic it works on, so the page's work panel can show it while the tool runs.
+    refs = {
+        k: v for k, v in (tu.get("input") or {}).items()
+        if k in ("post_id", "version_number", "topic_id") and type(v) is int
+    }
     handle.emit(
         "tool_call", key=key, message_id=message_id, tool_use_id=tu["id"], name=tu["name"], label=label, **refs
     )
