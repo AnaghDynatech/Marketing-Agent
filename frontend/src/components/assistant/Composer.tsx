@@ -1,6 +1,6 @@
 import { forwardRef, useId, useMemo, useRef, useState } from "react";
 import { Loader, Textarea, Tooltip } from "@mantine/core";
-import { useMergedRef } from "@mantine/hooks";
+import { useHotkeys, useMergedRef } from "@mantine/hooks";
 import { IconArrowUp, IconPlayerStopFilled, IconPlus, IconQuote, IconSlash, IconX } from "@tabler/icons-react";
 import type { ComposerFile } from "../../lib/useChatFiles";
 import { IconButton } from "../ui/IconButton";
@@ -20,6 +20,7 @@ const TYPED_COMMAND_RE = /^\/(\S*)$/;
 // Shift+Enter starts a new line; typing "/" at the start lists the commands. Send waits until the files are uploaded,
 // and a message can be files alone. While the Assistant is answering, Stop takes the place of Send; while it waits for
 // answers, what is sent here is taken as the answer; while it waits for a go-ahead, it means "not that, do this".
+// Alt+X puts the cursor here from anywhere on the page.
 export const Composer = forwardRef<
   HTMLTextAreaElement,
   {
@@ -86,6 +87,12 @@ export const Composer = forwardRef<
   const pickers = useRef<FilePickers>(null);
   const menuId = useId();
 
+  // Works from other text fields too (the empty list), but not behind an open popup or drawer.
+  useHotkeys(
+    [["alt+X", () => !document.querySelector('[role="dialog"][aria-modal="true"]') && input.current?.focus()]],
+    [],
+  );
+
   const typed = TYPED_COMMAND_RE.exec(text);
   const query = typed ? typed[1] : "";
   const all = useMemo(() => commandList(commandContext), [commandContext]);
@@ -142,7 +149,7 @@ export const Composer = forwardRef<
     ? "Stopping after the current step: a post being made or changed always finishes first."
     : filesBusy
       ? "Uploading the files: Send waits until they are ready."
-      : "Enter to send · Shift+Enter for a new line · / for commands · It asks before it makes, rewrites or submits a post, and can't approve, schedule or post.";
+      : "Enter to send · Shift+Enter for a new line · Alt+X to type here · It asks before it makes, rewrites or submits a post, and can't approve, schedule or post.";
 
   const placeholder = waitingForGoAhead
     ? "Press Go ahead above, or type what to do instead…"
@@ -200,6 +207,7 @@ export const Composer = forwardRef<
           variant="unstyled"
           className="ui-composer-input"
           aria-label="Message to the Assistant"
+          aria-keyshortcuts="Alt+X"
           aria-controls={menuOpen ? menuId : undefined}
           aria-expanded={menuOpen}
           aria-haspopup="listbox"
