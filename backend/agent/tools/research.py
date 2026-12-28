@@ -23,9 +23,10 @@ from typing import Any
 from agent import store
 from agent.acting import current_user
 from agent.outcome import ToolOutcome
+from agent.tools.direct import asked_directly
 from agent.tools.registry import ConfirmPreview, ToolContext, obj, register
 from app import topic_picks
-from app.db.models import AgentMessage, Industry, Post, ResearchRun, Source, Topic
+from app.db.models import Industry, Post, ResearchRun, Source, Topic
 from research_agent import cache, progress
 from research_agent.config import MAX_TOPICS_PER_RUN, MIN_TOPICS_PER_RUN, load_config
 
@@ -126,31 +127,11 @@ def _plan(a: dict[str, Any]) -> _Plan | ToolOutcome:
         return _Plan(found.name, count or MAX_TOPICS_PER_RUN, choice, blogs[found.id])
 
 
-def _asked_directly(ctx: ToolContext) -> bool:
-    """The person's latest message asks to run the Research Agent, and it has not been run or proposed since."""
-    with store.get_session() as s:
-        chat = s.query(AgentMessage).filter(AgentMessage.conversation_id == ctx.conversation_id)
-        message = chat.filter(AgentMessage.role == "user").order_by(AgentMessage.id.desc()).first()
-        if message is None:
-            return False
-        text = "".join(b.get("text", "") for b in message.content or [] if b.get("type") == "text")
-        if not ASKED_RE.match(text):
-            return False
-        for m in chat.filter(AgentMessage.role == "tool", AgentMessage.id > message.id):
-            meta = m.meta or {}
-            if (meta.get("confirm") or {}).get("name") == TOOL:
-                return False
-            for done in (meta.get("tools") or {}).values():
-                if done.get("name") == TOOL and done.get("summary") not in ASKED:
-                    return False
-    return True
-
-
 def _preview(ctx: ToolContext, a: dict[str, Any]) -> ConfirmPreview | ToolOutcome | None:
     plan = _plan(a)
     if isinstance(plan, ToolOutcome):
         return plan
-    if plan.choice == SHOW or _asked_directly(ctx):
+    if plan.choice == SHOW or asked_directly(ctx, TOOL, ASKED_RE, ASKED):
         return None
     return ConfirmPreview(
         title="Run the Research Agent?",

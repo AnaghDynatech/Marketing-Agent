@@ -2,11 +2,8 @@ import { Fragment, useCallback, useEffect, useState } from "react";
 import { Button, Pagination, Select, Table } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import {
-  IconBrandLinkedin,
   IconBrandYoutube,
-  IconDownload,
   IconFilterOff,
-  IconPlayerPlay,
   IconRefresh,
   IconSelector,
   IconVideoPlus,
@@ -15,11 +12,11 @@ import {
 import * as api from "../api";
 import { ApiError } from "../api";
 import { useAuth } from "../auth/AuthContext";
-import { formatDate, formatDateTime, formatDuration } from "../lib/format";
+import { formatDuration } from "../lib/format";
 import { notify, type NotifyTone } from "../lib/notify";
-import { videoStatusValue } from "../lib/status";
-import { STARTING, WAITING, isPostableVideo, plural, savedDetails, withVideos } from "../lib/savedVideos";
+import { plural, withVideos } from "../lib/savedVideos";
 import { useSaveProgress } from "../lib/useSaveProgress";
+import { useStartSave } from "../lib/useStartSave";
 import { PageBody, PageHeader } from "../components/ui/PageHeader";
 import { TableCard } from "../components/ui/TableCard";
 import { SearchField } from "../components/ui/SearchField";
@@ -27,9 +24,7 @@ import { EmptyPanel } from "../components/ui/EmptyPanel";
 import { Notice, type NoticeTone } from "../components/ui/Notice";
 import { LeftOutLine, ListNotice } from "../components/ui/ListNotice";
 import { ClampedText } from "../components/ui/ClampedText";
-import { StatusChip } from "../components/ui/StatusChip";
-import { ExternalLink } from "../components/ui/ExternalLink";
-import { SavingProgress } from "../components/SavingProgress";
+import { SaveVideoCell } from "../components/SaveVideoCell";
 import { useSavedVideoDialogs } from "../components/useSavedVideoDialogs";
 
 const INDUSTRIES = ["IT"];
@@ -92,118 +87,6 @@ function VideosHead() {
   );
 }
 
-// Save starts a background download in the highest resolution -> Saving with its progress -> Preview (plays it here,
-// with its LinkedIn caption to write and send for approval) and its review stage -> Post (once the Director approved
-// the caption) -> Posted. A failed save says why and offers Try again.
-function SaveCell({
-  video,
-  starting,
-  onSave,
-  onPreview,
-  onPost,
-}: {
-  video: api.VideoItem;
-  /** The Save request itself is on its way. */
-  starting: boolean;
-  onSave: () => void;
-  onPreview: () => void;
-  onPost: () => void;
-}) {
-  const saved = video.saved;
-  if (starting && (!saved || saved.status === "failed")) {
-    return <SavingProgress title={video.title} progress={STARTING} starting />;
-  }
-  if (!saved || saved.status === "failed") {
-    return (
-      <div className="ui-videos-save">
-        {saved && (
-          <>
-            <StatusChip tone="danger" label="Couldn't save" />
-            {saved.error && (
-              <span className="ui-videos-save-error" title={saved.error}>
-                {saved.error}
-              </span>
-            )}
-          </>
-        )}
-        <Button
-          variant="default"
-          size="sm"
-          leftSection={
-            saved ? (
-              <IconRefresh size={16} stroke={1.75} aria-hidden="true" />
-            ) : (
-              <IconDownload size={16} stroke={1.75} aria-hidden="true" />
-            )
-          }
-          onClick={onSave}
-          aria-label={`${saved ? "Try again to save" : "Save"} “${video.title}”`}
-        >
-          {saved ? "Try again" : "Save"}
-        </Button>
-      </div>
-    );
-  }
-  if (saved.status === "saving") {
-    return <SavingProgress title={video.title} progress={saved.progress ?? WAITING} />;
-  }
-  const preview = (
-    <Button
-      variant="default"
-      size="sm"
-      leftSection={<IconPlayerPlay size={16} stroke={1.75} aria-hidden="true" />}
-      onClick={onPreview}
-      aria-label={`Preview “${video.title}”`}
-    >
-      Preview
-    </Button>
-  );
-  if (saved.review_stage === "posted") {
-    return (
-      <div className="ui-videos-save">
-        <div className="ui-videos-save-actions">
-          {preview}
-          <StatusChip kind="video" value="posted" />
-        </div>
-        {saved.post_url && (
-          <ExternalLink href={saved.post_url} size="sm">
-            View post
-          </ExternalLink>
-        )}
-        <span className="ui-videos-save-meta">
-          {formatDate(saved.posted_at)}
-          {saved.posted_by ? ` by ${saved.posted_by}` : ""}
-        </span>
-      </div>
-    );
-  }
-  return (
-    <div className="ui-videos-save">
-      <div className="ui-videos-save-actions">
-        {preview}
-        {isPostableVideo(saved) ? (
-          <Button
-            variant="default"
-            size="sm"
-            leftSection={<IconBrandLinkedin size={16} stroke={1.75} aria-hidden="true" />}
-            onClick={onPost}
-            aria-label={`Post “${video.title}” on LinkedIn`}
-          >
-            Post
-          </Button>
-        ) : (
-          <StatusChip kind="video" value={videoStatusValue(saved)} />
-        )}
-      </div>
-      <span className="ui-videos-save-meta">
-        {saved.review_stage === "scheduled" && saved.scheduled_for
-          ? `Scheduled for ${formatDateTime(saved.scheduled_for)}`
-          : `Saved · ${savedDetails(saved)}`}
-      </span>
-    </div>
-  );
-}
-
 export default function Videos() {
   const { token } = useAuth();
   const [industry, setIndustry] = useState<string>(INDUSTRIES[0]);
@@ -222,8 +105,8 @@ export default function Videos() {
   const [running, setRunning] = useState(false);
   const [lastRun, setLastRun] = useState<api.VideoRunResult | null>(null);
 
-  const [startingIds, setStartingIds] = useState<ReadonlySet<number>>(new Set()); // Save requests on their way
   const showFresh = useCallback((fresh: api.VideoItem[]) => setData((d) => withVideos(d, fresh)), []);
+  const { startingIds, saveVideo } = useStartSave(token, showFresh);
   const { openPreview, openPost, dialogs } = useSavedVideoDialogs(token, showFresh);
 
   const queryKey = [industry, debouncedSearch, show, page, reloadKey].join("|");
@@ -315,33 +198,6 @@ export default function Videos() {
       notify.update({ id, tone: "danger", title: "The Video Agent couldn't run", message, autoClose: 8000 });
     } finally {
       setRunning(false);
-    }
-  }
-
-  // Save answers at once: the download runs in the background and its row shows the progress.
-  async function saveVideo(video: api.VideoItem) {
-    if (!token || startingIds.has(video.id)) return;
-    setStartingIds((ids) => new Set(ids).add(video.id));
-    try {
-      const item = await api.saveVideo(token, video.id);
-      setData((d) => withVideos(d, [item]));
-      if (item.saved?.status === "saving") {
-        notify.info({
-          title: "Saving in the background",
-          message: `“${video.title}” is downloading in its highest resolution. Keep working: you'll get a notification when it's ready.`,
-        });
-      }
-    } catch (err) {
-      notify.error({
-        title: "Could not save the video",
-        message: err instanceof ApiError ? err.message : "Please try again.",
-      });
-    } finally {
-      setStartingIds((ids) => {
-        const next = new Set(ids);
-        next.delete(video.id);
-        return next;
-      });
     }
   }
 
@@ -454,10 +310,10 @@ export default function Videos() {
               <Table.Td className="ui-cell-muted ui-videos-col-duration">{formatDuration(v.duration_seconds)}</Table.Td>
               <Table.Td className="ui-videos-col-channel">{v.channel}</Table.Td>
               <Table.Td className="ui-videos-col-save">
-                <SaveCell
+                <SaveVideoCell
                   video={v}
                   starting={startingIds.has(v.id)}
-                  onSave={() => saveVideo(v)}
+                  onSave={() => void saveVideo(v)}
                   onPreview={() => openPreview(v)}
                   onPost={() => openPost(v)}
                 />

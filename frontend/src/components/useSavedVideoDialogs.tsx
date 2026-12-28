@@ -32,8 +32,9 @@ type Draft = { text: string; base: string };
 // `dialogs` once in the page; `onUpdated` hears of videos that changed (sent for approval, scheduled, posted, removed,
 // or a saved file found missing), to show them in place.
 //
-// In the Preview, AI writes the caption from the video's transcript (Generate caption; Write again writes a new one);
-// the person edits it and sends it for approval: Marketing, then the Director. While it is reviewed the caption is
+// In the Preview, AI writes the caption from the video's transcript (Generate caption; Write again writes a new one),
+// and changes it the way the person asks in their own words ("Tell AI what to change"); Undo puts back the text before.
+// The person edits it (their edit is saved when they close the Preview) and sends it for approval: Marketing, then the Director. While it is reviewed the caption is
 // read-only; a reviewer can send it back with a comment. Once approved, Post on LinkedIn publishes it from the app
 // after a "Post on LinkedIn now?" question (VideoPostDialog: the upload runs on the server for a few minutes), or
 // walks the person through posting it by hand; Schedule sets an IST time at which the app posts it by itself.
@@ -53,6 +54,8 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
   const [caption, setCaption] = useState(""); // the caption box of a draft, as the person edits it
   const [writing, setWriting] = useState(false); // AI is writing the caption
   const [writeError, setWriteError] = useState<string | null>(null);
+  const [ask, setAsk] = useState(""); // what the person wants AI to write or change, in their words
+  const [couldNot, setCouldNot] = useState<string | null>(null); // the part of it AI left out, and why
   const [typing, setTyping] = useState(false); // a new caption is typing itself into the box
   const [confirmRewrite, setConfirmRewrite] = useState(false);
   const [sending, setSending] = useState(false);
@@ -169,6 +172,8 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
       setCaption("");
       setWriting(false);
       setWriteError(null);
+      setAsk("");
+      setCouldNot(null);
     }
     current.current = saved.id;
     if (saved.status === "ready") void loadReview(saved.id);
@@ -180,22 +185,51 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
     loadLinks(video).catch(() => undefined);
   }
 
+  // Closing the Preview keeps the person's own edit of the caption, so it is there next time, also in the chat.
+  function keepEdit() {
+    const video = previewing;
+    const savedId = video?.saved?.id;
+    const written = review?.caption;
+    if (!token || !video || savedId === undefined || review?.saved_video_id !== savedId || review.stage !== "draft") return;
+    if (!written || typing || writing || sending || !caption.trim() || caption.trim() === written.text.trim()) return;
+    api
+      .saveVideoCaption(token, savedId, caption)
+      .then((kept) => {
+        drafts.current.delete(savedId);
+        setReview((r) => (r && r.saved_video_id === savedId ? { ...r, caption: { ...kept, source: "ai" } } : r));
+        refreshListed(video); // a list that shows the caption reads it again
+      })
+      .catch((err) =>
+        notify.error({
+          title: "Could not save your caption edit",
+          message: `${err instanceof ApiError ? err.message : "Please try again."} It stays here until you leave this page.`,
+        }),
+      );
+  }
+
   function closePreview() {
+    keepEdit();
     stopTyping();
     setPreviewing(null);
   }
 
-  // Generate caption (none yet) or Write again: AI writes it from the stored transcript (seconds). A late answer for
-  // another video is dropped.
-  async function writeCaption(rewrite: boolean) {
-    const saved = previewing?.saved;
-    if (!token || !saved || !review) return;
+  // Generate caption (none yet), a change the person asks for, or Write again: AI writes it from the stored transcript
+  // (seconds), to fit what they asked. A late answer for another video is dropped.
+  async function writeCaption(rewrite: boolean, request = "") {
+    const video = previewing;
+    const saved = video?.saved;
+    if (!token || !video || !saved || !review) return;
     const savedId = saved.id;
     stopTyping();
     setWriting(true);
     setWriteError(null);
+    setCouldNot(null);
     try {
-      const written = await api.getVideoCaption(token, savedId, rewrite);
+      const written = await api.getVideoCaption(token, savedId, rewrite, {
+        request: request.trim() || undefined,
+        current: caption.trim() || undefined,
+      });
+      refreshListed(video); // a list that shows the caption reads it again
       if (current.current !== savedId) return;
       drafts.current.delete(savedId);
       setReview((r) =>
@@ -209,10 +243,14 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
                 note: written.note,
                 written_at: written.written_at,
                 written_by: written.written_by,
+                previous: written.previous,
+                not_in_video: written.not_in_video,
               },
             }
           : r,
       );
+      setCouldNot(written.could_not);
+      if (request) setAsk("");
       if (written.fresh) typeOut(written.text);
       else setCaption(written.text);
     } catch (err) {
@@ -231,6 +269,14 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
       return;
     }
     void writeCaption(true);
+  }
+
+  // Undo puts back the text before AI's last change, in the box: it is kept like any other edit.
+  function undoCaption() {
+    const before = review?.caption?.previous;
+    if (!before) return;
+    setCouldNot(null);
+    editCaption(before);
   }
 
   function editCaption(text: string) {
@@ -541,7 +587,12 @@ export function useSavedVideoDialogs(token: string | null, onUpdated: (fresh: ap
               writing={writing}
               typing={typing}
               writeError={writeError}
-              onGenerate={() => void writeCaption(false)}
+              ask={ask}
+              onAskChange={setAsk}
+              couldNot={couldNot}
+              onGenerate={() => void writeCaption(false, ask)}
+              onChangeWithAi={() => void writeCaption(false, ask)}
+              onUndo={undoCaption}
               onRewrite={rewriteCaption}
               postedAt={previewSaved.posted_at}
               postedBy={previewSaved.posted_by}

@@ -2,12 +2,12 @@
 
 The Assistant page (`/assistant`) is a chat where the model chooses its own steps: it calls tools (look up topics,
 posts, videos, assets; keep the notebook; ask the person questions; read the files they add; make, edit, check and
-submit posts and make their images; run the Research Agent) until it can answer. This package is that loop.
+submit posts and make their images; run the Research Agent and the Video Agent; save videos) until it can answer. This package is that loop.
 It is modelled on Docupilot's Functional Design agent (`Docupilot/backend/app/fd_agent`), made synchronous so it runs
 in a background thread like the rest of the app's long work.
 
 Everything else in the app (Research, Content, Video, approvals, posting, the scheduler) is unchanged and does not
-use this package; the post tools call the Content page's own functions, and `run_research` the Research Agent page's. Approving, scheduling, posting and
+use this package; the post tools call the Content page's own functions, `run_research` the Research Agent page's, and `run_video_agent` and `save_videos` the Video Agent page's. Approving, scheduling, posting and
 deleting are never agent tools.
 
 ## How a turn runs
@@ -98,6 +98,26 @@ Agent…" in the message box.
   likes; `list_selected_topics` ("/" menu, Agents > Selected topics) shows only those. Private to each person, kept as
   data records in `audit_log` (`app/topic_picks.py`).
 
+## Running the Video Agent
+
+`tools/videos.py` (`run_video_agent`) runs the Video Agent page's own function (`app/routers/videos.py run_agent`). It
+works like the Research Agent above: it says what to ask first (which industry, how many videos), a message that starts
+with "Run the Video Agent" is the go-ahead (`tools/direct.py`), and the steps show live and stay with the row
+(`research_agent/progress.py`, called from `video_agent/agent.py`).
+
+- **Stop** ends the run at the next step. Decisions are written batch by batch, so videos already saved stay.
+- **The videos** come back as a card (`kind: "videos"`) with the ones kept and the ones left out, with reasons. Where each
+  video is now (saving, saved, posted) the page reads itself.
+- **Saving.** Save in the card, or `save_videos` when the person asks in words, starts the page's own background
+  download. Approval and posting stay with the person (Preview in the card).
+- **Captions.** `write_video_caption` writes a video's caption, or changes it, from its stored transcript and the
+  person's own words (`app/video_captions.py`, `video_agent/caption.py`; the Preview uses the same). The request wins
+  over the usual shape, length and hashtags. The caption is always written: what the person gives that the video
+  doesn't say goes in and is marked (`not_in_video`, also numbers, links and DynaTech's name the code finds itself);
+  what nobody gave is left out and said (`could_not`). The marks stay for as long as the words do. The result is a card
+  (`kind: "caption"`) with the caption, the marked words highlighted, or its before and after. Each caption keeps the one it replaced, for undo.
+- Its model calls (the scope check) count on the usage page as the Video Agent's.
+
 ## Files in a chat
 
 People add documents and images to a chat as reference material (`files.py`; routes in `app/routers/assistant.py`).
@@ -147,7 +167,7 @@ People add documents and images to a chat as reference material (`files.py`; rou
 | `usage_report.py` | the Admin's usage numbers (per person, per model, per reply) |
 | `runs.py` | background runs, the live event buffer, Stop |
 | `files.py` | files people add to a chat: checks, reading the text, describing images, storage by id, the `<files>` and state blocks |
-| `tools/` | the tool registry and the tools: `read.py` (look-ups), `notes.py` (notebook), `ask.py` (questions), `posts.py` (post actions), `research.py` (`run_research`), `files.py` (`read_file`) |
+| `tools/` | the tool registry and the tools: `read.py` (look-ups), `notes.py` (notebook), `ask.py` (questions), `posts.py` (post actions), `research.py` (`run_research`), `videos.py` (`run_video_agent`, `save_videos`, `write_video_caption`), `direct.py` (a message that is itself the go-ahead), `files.py` (`read_file`) |
 | `notebook.py` | the shared notebook: reading it for the snapshot, saving and changing notes, Activity-log rows |
 | `prompts/` | the prompts as Markdown files |
 | `store.py` | the one place agent code gets database sessions (tests patch it) |

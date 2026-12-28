@@ -3,6 +3,7 @@
 // from the saved messages plus the live view of the reply being written (the live view replaces the saved copies of
 // the messages it covers).
 import type {
+  AssistantCaptionCard,
   AssistantConfirm,
   AssistantFileRef,
   AssistantMessage,
@@ -11,6 +12,7 @@ import type {
   AssistantStep,
   AssistantToolActivity,
   AssistantTopicsCard,
+  AssistantVideosCard,
 } from "../../api";
 import { liveMessageIds, type LiveDraft, type LiveRun } from "../../lib/agentStream";
 
@@ -25,7 +27,7 @@ export interface ActivityRow {
   startedAt?: number;
   /** An edit's words while it is written (live rows only). */
   draft?: LiveDraft;
-  /** The Content or Research Agent's steps: the last one is running while the row runs. */
+  /** The Content, Research or Video Agent's steps: the last one is running while the row runs. */
   steps?: AssistantStep[];
 }
 
@@ -55,6 +57,8 @@ export type Segment =
     }
   | { kind: "posts"; key: string; cards: AssistantPostCard[] }
   | { kind: "topics"; key: string; card: AssistantTopicsCard }
+  | { kind: "videos"; key: string; card: AssistantVideosCard }
+  | { kind: "caption"; key: string; card: AssistantCaptionCard }
   | { kind: "notice"; key: string; tone: "info" | "error"; text: string };
 
 export type Turn =
@@ -75,6 +79,24 @@ function addRows(segments: Segment[], key: string, rows: ActivityRow[]) {
 
 function addTopics(segments: Segment[], key: string, cards: AssistantTopicsCard[]) {
   cards.forEach((card, i) => segments.push({ kind: "topics", key: `${key}-${i}`, card }));
+}
+
+function addVideos(segments: Segment[], key: string, cards: (AssistantVideosCard | AssistantCaptionCard)[]) {
+  cards.forEach((card, i) =>
+    segments.push(
+      card.kind === "videos" ? { kind: "videos", key: `${key}-${i}`, card } : { kind: "caption", key: `${key}-${i}`, card },
+    ),
+  );
+}
+
+/** The videos' ids in every videos or caption card shown in the chat, card by card. */
+export function cardVideoIds(turns: Turn[]): number[][] {
+  return turns
+    .flatMap((t) => (t.kind === "assistant" ? t.segments : []))
+    .flatMap((s) => {
+      if (s.kind === "videos") return [s.card.videos.map((v) => v.id)];
+      return s.kind === "caption" ? [[s.card.video.id]] : [];
+    });
 }
 
 export function buildTurns(
@@ -172,9 +194,10 @@ export function buildTurns(
         }
       }
       const cards = m.meta.cards ?? [];
-      const posts = cards.filter((c) => c.kind !== "topics");
+      const posts = cards.filter((c) => c.kind === "post");
       if (posts.length) segments.push({ kind: "posts", key: `p${m.id}`, cards: posts });
       addTopics(segments, `tc${m.id}`, cards.filter((c) => c.kind === "topics"));
+      addVideos(segments, `vc${m.id}`, cards.filter((c) => c.kind === "videos" || c.kind === "caption"));
     }
   }
 
@@ -206,6 +229,7 @@ export function buildTurns(
       );
       if (step.cards.length) segments.push({ kind: "posts", key: `lp${step.key}`, cards: step.cards });
       addTopics(segments, `lt${step.key}`, step.topicCards);
+      addVideos(segments, `lv${step.key}`, step.videoCards);
     }
     if (live.questions) {
       segments.push({

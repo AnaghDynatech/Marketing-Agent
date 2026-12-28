@@ -155,7 +155,7 @@ def test_list_videos_with_their_state(seeded):
 
 def test_read_video_transcript_in_parts(seeded):
     _, text = call("read_video", {"video_id": 20})
-    assert "LinkedIn caption (as last sent for review):\nWatch Copilot in BC." in text
+    assert "LinkedIn caption now:\nWatch Copilot in BC." in text
     assert "Transcript, characters 0-6000 of 9000: Continue with offset=6000." in text
     _, text = call("read_video", {"video_id": 20, "offset": 6000})
     assert "characters 6000-9000 of 9000: (end)" in text

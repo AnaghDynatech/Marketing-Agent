@@ -1,5 +1,6 @@
 import {
   IconBookmark,
+  IconBrandYoutube,
   IconBulb,
   IconChecklist,
   IconClipboardCheck,
@@ -71,6 +72,15 @@ export function commandList({ post, hasFiles }: CommandContext): Command[] {
       text: "Run the Research Agent to find new topics.",
     },
     {
+      name: "video",
+      group: "Agents",
+      icon: IconBrandYoutube,
+      title: "Video Agent",
+      hint: "Asks for the industry and how many videos, then finds new ones; takes about a minute",
+      // As above (backend/agent/tools/videos.py ASKED_RE).
+      text: "Run the Video Agent to find new videos.",
+    },
+    {
       name: "selected",
       group: "Agents",
       icon: IconStar,
@@ -131,6 +141,14 @@ export function commandList({ post, hasFiles }: CommandContext): Command[] {
       title: "Send a post for review",
       hint: "It asks you first",
       text: ref ? `Submit ${ref} for review.` : "Submit post ",
+    },
+    {
+      name: "caption",
+      group: "Posts",
+      icon: IconVideo,
+      title: "Write or change a video's caption",
+      hint: "From what is said in the video; say what you want it to focus on",
+      text: "Write the LinkedIn caption for the video ",
     },
     { name: "topics", group: "Look up", icon: IconBulb, title: "Find topics to post about", text: "Show me the best topics from the last two weeks." },
     { name: "posts", group: "Look up", icon: IconFileText, title: "Find posts", text: "Show me my posts that are still being written." },

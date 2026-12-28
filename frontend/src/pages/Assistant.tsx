@@ -25,7 +25,7 @@ import { PostTab, type PostTabChange, type PostTabDraft, type PostTabImage } fro
 import { quoteBlock, type ParagraphQuote } from "../components/assistant/quote";
 import { Thread, ThreadWelcome } from "../components/assistant/Thread";
 import { TopicTab } from "../components/assistant/TopicTab";
-import { buildTurns } from "../components/assistant/turns";
+import { buildTurns, cardVideoIds } from "../components/assistant/turns";
 import { WorkPanel, type PanelTab } from "../components/assistant/WorkPanel";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { EmptyPanel } from "../components/ui/EmptyPanel";
@@ -35,6 +35,7 @@ import { ACTION_TOOLS, type AgentEvent, type LiveRun } from "../lib/agentStream"
 import { notify } from "../lib/notify";
 import { useAssistantRun } from "../lib/useAssistantRun";
 import { useChatFiles } from "../lib/useChatFiles";
+import { useChatVideos } from "../lib/useChatVideos";
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -392,6 +393,7 @@ export default function Assistant() {
 
   const streaming = live?.status === "streaming";
   const turns = useMemo(() => buildTurns(chat?.messages ?? [], live, lastNotices), [chat, live, lastNotices]);
+  const { videos, dialogs: videoDialogs } = useChatVideos(token, cardVideoIds(turns));
   const leaf = chat?.messages[chat.messages.length - 1];
   const waiting = !streaming && leaf?.role === "tool" && leaf.status === "pending" ? leaf : null;
   const pendingQuestionId = waiting?.meta.questions?.length ? waiting.id : null;
@@ -401,9 +403,9 @@ export default function Assistant() {
     live?.steps.some((s) => s.tools.some((t) => t.status === "running" && ACTION_TOOLS.has(t.name))),
   );
 
-  const researchRunning = Boolean(
-    live?.steps.some((s) => s.tools.some((t) => t.status === "running" && t.name === "run_research")),
-  );
+  const running = (name: string) =>
+    Boolean(live?.steps.some((s) => s.tools.some((t) => t.status === "running" && t.name === name)));
+  const agentRunning = running("run_research") ? "research" : running("run_video_agent") ? "videos" : null;
 
   // ---- the work panel: what the chat is working on --------------------------
 
@@ -642,6 +644,8 @@ export default function Assistant() {
         onMakePost={(id) => void sendText(`Make a LinkedIn post from topic ${id}.`, true)}
         onSelectTopic={(id, selected) => void selectTopic(id, selected)}
         selectedTopics={selectedTopics}
+        videos={videos}
+        onWriteCaption={(id) => void sendText(`Write the LinkedIn caption for video ${id}.`, true)}
         busy={streaming || sending}
         onOpenFile={(file) => void chatFiles.download(file)}
       />
@@ -743,7 +747,7 @@ export default function Assistant() {
               waitingForAnswers={pendingQuestionId !== null}
               waitingForGoAhead={pendingConfirmId !== null}
               stoppingAfterAction={stopping && actionRunning}
-              stoppingResearch={stopping && researchRunning}
+              stoppingAgent={stopping ? agentRunning : null}
               files={chatFiles.chips}
               filesBusy={filesBusy}
               fileNote={chatFiles.note}
@@ -827,6 +831,8 @@ export default function Assistant() {
       >
         The Assistant is still answering in this chat. Wait for it to finish, or press Stop.
       </ConfirmDialog>
+
+      {videoDialogs}
     </>
   );
 }

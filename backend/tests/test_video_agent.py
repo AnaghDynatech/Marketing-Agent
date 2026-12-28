@@ -13,13 +13,14 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import httpx
 import openai
 import pytest
 import requests
 
+from research_agent import progress
 from research_agent.config import AzureOpenAIConfig, ResearchConfig
 from research_agent.fetchers._http import FetchError
 from research_agent.models import Source
@@ -579,3 +580,43 @@ def test_a_log_file_that_cannot_be_created_does_not_stop_the_run(_log_dir):
 @pytest.mark.parametrize("seconds, shown", [(0, "0:00"), (59, "0:59"), (180, "3:00"), (641, "10:41")])
 def test_durations_are_shown_as_minutes_and_seconds(seconds, shown):
     assert agent.format_duration(seconds) == shown
+
+
+# ============================================================================== steps for the Assistant's chat
+
+def test_a_run_says_its_steps_and_what_came_out_of_them():
+    heard = []
+    with progress.listen(lambda name, text: heard.append(text), lambda note: heard.append(f"  {note}")):
+        _run(count=2, feed=FEED_VIDEOS, durations={"LONG0000000": 600})
+    assert heard == [
+        "Reading 1 YouTube source", "  7 new videos from the last 20 days",
+        "Checking the titles and lengths of 6 videos", "  4 of 6 can be used",
+        "Checking 4 videos against Dynatech's scope", "  2 kept",
+    ]
+
+
+def test_a_stopped_run_keeps_what_it_had_already_saved():
+    feed = [video("IN000000001", "Fabric tips", hours=1)] + [
+        video(f"OUT{n:08d}", f"Xbox news OUT {n}", hours=1 + n) for n in range(1, 8)]
+    batches = []
+
+    def on_step(name, text):
+        batches.append(name)
+        if batches.count("length") == 2:
+            raise progress.RunStopped()
+
+    with progress.listen(on_step):
+        result, calls = _run(count=2, feed=feed)
+    assert result.status == "stopped" and result.message == "Stopped. 1 video was already saved."
+    assert calls.saved == [("IN000000001", 60)] and len(result.videos) == 1 and calls.model_calls == 1
+
+
+def test_the_lock_is_let_go_when_a_run_breaks_off():
+    conn = MagicMock()
+    conn.execute.return_value.scalar.return_value = True
+    with patch.object(agent, "engine") as engine, pytest.raises(RuntimeError):
+        engine.connect.return_value = conn
+        with agent._run_lock("IT"):
+            raise RuntimeError("boom")
+    assert "pg_advisory_unlock" in str(conn.execute.call_args_list[-1].args[0])
+    conn.close.assert_called_once()

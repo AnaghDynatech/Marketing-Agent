@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
@@ -47,6 +47,17 @@ router = APIRouter(prefix="/videos", tags=["videos"])
 _UNSAFE_IN_FILENAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 NOT_KEPT = "This video isn't in the kept videos any more."
 NO_SAVED_VIDEO = "This saved video doesn't exist any more."
+
+
+class WriteCaptionRequest(BaseModel):
+    # What the person wants, in their words ("focus on cost", "make the first line shorter").
+    request: str | None = Field(None, max_length=1000)
+    # The caption as they see it now, with edits not saved yet; without it, the newest one is changed.
+    current: str | None = Field(None, max_length=10_000)
+
+
+class SaveCaptionRequest(BaseModel):
+    text: str = Field(max_length=10_000)
 
 
 class MarkVideoPostedRequest(BaseModel):
@@ -248,11 +259,18 @@ def run_agent(
         session.flush()
         job_id = job.id
 
-    result = run_video_agent(load_config(), industry, count=count, user_id=current_user.id)
+    try:
+        result = run_video_agent(load_config(), industry, count=count, user_id=current_user.id)
+    except Exception:  # an unexpected error: the job doesn't stay "running"
+        with get_session() as session:
+            job = session.get(Job, job_id)
+            job.status = "failed"
+            job.updated_at = datetime.now(tz=timezone.utc)
+        raise
 
     with get_session() as session:
         job = session.get(Job, job_id)
-        job.status = "failed" if result.status == "failed" else "succeeded"
+        job.status = "failed" if result.status in ("failed", "stopped") else "succeeded"
         job.updated_at = datetime.now(tz=timezone.utc)
         session.add(
             AuditLog(
@@ -537,15 +555,9 @@ def get_saved_video_file(saved_id: int, key: str, download: bool = False) -> Fil
     )
 
 
-@router.post("/saved/{saved_id}/caption")
-def saved_video_caption(
-    saved_id: int, rewrite: bool = False, current_user: CurrentUser = Depends(get_current_user)
-) -> dict:
-    """The caption for posting the saved video on LinkedIn (Generate caption / Write again in its Preview): the one
-    written before or, when there is none yet (or rewrite), a new one written by AI from the video's stored transcript.
-    A new one takes as long as the model does (seconds). Refused (409) while the caption is in review, approved or
-    posted. Answers caption, hashtags, text (the caption and hashtags as one post text), from, note (where it came
-    from, in a sentence), written_at and written_by."""
+def _draft_caption(saved_id: int) -> tuple[int, int | None, str | None]:
+    """The kept video's id, the newest review's id and the caption now, of a saved video whose caption can change.
+    404 when it doesn't exist, 409 (with why) while its caption is in review, approved or posted."""
     with get_session() as session:
         saved = session.get(SavedVideo, saved_id)
         if saved is None:
@@ -554,10 +566,41 @@ def saved_video_caption(
         lock = reviews.caption_lock(reviews.stage_of(saved, latest))
         if lock:
             raise HTTPException(status_code=409, detail=lock)
-        video_row_id, after_review_id = saved.video_id, (latest.id if latest else None)
+        now = reviews.current_caption(session, saved, latest, {})
+        return saved.video_id, (latest.id if latest else None), (now["text"] if now else None)
+
+
+@router.put("/saved/{saved_id}/caption")
+def save_video_caption(
+    saved_id: int, payload: SaveCaptionRequest, current_user: CurrentUser = Depends(get_current_user)
+) -> dict:
+    """Keeps the caption as the person edited it, so it is there next time, for everyone and in the Assistant's chat.
+    It isn't sent for approval. Refused (409) while the caption is in review, approved or posted."""
+    video_row_id, after_review_id, now = _draft_caption(saved_id)
+    if not payload.text.strip():
+        raise HTTPException(status_code=400, detail="The caption is empty.")
+    return video_captions.save_text(video_row_id, saved_id, current_user.id, payload.text, before=now,
+                                    after_review_id=after_review_id)
+
+
+@router.post("/saved/{saved_id}/caption")
+def saved_video_caption(
+    saved_id: int, rewrite: bool = False, payload: WriteCaptionRequest | None = None,
+    current_user: CurrentUser = Depends(get_current_user),
+) -> dict:
+    """The caption for posting the saved video on LinkedIn (Generate caption / Write again in its Preview): the one
+    written before or, when there is none yet (or rewrite), a new one written by AI from the video's stored transcript.
+    With a request ("focus on cost", "make the first line shorter") AI changes the caption they have to fit it, or
+    writes a new one that does (none yet, or rewrite), from what the video says. What the person adds themselves goes
+    in and is listed in not_in_video ([{text, why}]); could_not says what it left out and why. A new one takes as long as the model does (seconds). Refused (409) while the caption is in review, approved or
+    posted. Answers caption, hashtags, text (the caption and hashtags as one post text), from, note (where it came
+    from, in a sentence), written_at and written_by."""
+    video_row_id, after_review_id, now = _draft_caption(saved_id)
+    asked = payload or WriteCaptionRequest()
     try:
         return video_captions.caption_for(
-            video_row_id, saved_id, current_user.id, rewrite=rewrite, after_review_id=after_review_id
+            video_row_id, saved_id, current_user.id, rewrite=rewrite, after_review_id=after_review_id,
+            request=asked.request, current=(asked.current or "").strip() or now,
         )
     except video_captions.CaptionError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None

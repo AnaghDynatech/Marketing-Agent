@@ -13,6 +13,7 @@ from agent import store
 from agent.outcome import ToolOutcome
 from agent.tools.registry import STR, ToolContext, obj, register
 from app.db.models import Asset, Post, PostPlatform, PostVersion, SavedVideo, Topic, Video, VideoReview, VideoTranscript
+from app.video_reviews import current_caption
 from app.workflow import AWAITING, DIRECTOR, DRAFTING, IST, MARKETING, POSTED, READY, SCHEDULED
 from content_agent import validation
 
@@ -425,8 +426,12 @@ def t_read_video(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
             f"Where it is: {_video_state(saved.get(v.id), reviews.get(v.id))}",
             f"YouTube description: {_short(v.description, 1500) or '(none)'}",
         ]
-        if reviews.get(v.id):
-            out.append(f"LinkedIn caption (as last sent for review):\n{reviews[v.id].caption}")
+        if v.id in saved:
+            caption = current_caption(s, saved[v.id], reviews.get(v.id), {})
+            out.append(f"LinkedIn caption now:\n{caption['text']}" if caption else "LinkedIn caption: not written yet.")
+            if caption and caption["not_in_video"]:
+                out.append("In this caption but not from the video: "
+                           + " ".join(f"“{m['text']}” ({m['why']})" for m in caption["not_in_video"]))
         if transcript is None or not transcript.has_transcript or not transcript.transcript_text:
             out.append("Transcript: not available.")
         else:

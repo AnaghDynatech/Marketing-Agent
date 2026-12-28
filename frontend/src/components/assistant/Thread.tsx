@@ -10,6 +10,9 @@ import { PostCards } from "./PostCard";
 import { QuestionCard } from "./QuestionCard";
 import { parseQuote } from "./quote";
 import { TopicsCard, type TopicsCardActions } from "./TopicsCard";
+import type { ChatVideos } from "../../lib/useChatVideos";
+import { VideoCaptionCard } from "./VideoCaptionCard";
+import { VideosCard } from "./VideosCard";
 import type { Segment, Turn } from "./turns";
 
 const SUGGESTIONS = [
@@ -27,6 +30,10 @@ interface ThreadActions extends TopicsCardActions {
   answering: boolean;
   onAnswer: (answers: Record<string, string>) => void;
   onDecide: (approved: boolean) => void;
+  /** Where the videos in the chat's cards are now, and saving or previewing them. */
+  videos: ChatVideos;
+  /** Asks the Assistant to write a video's caption. */
+  onWriteCaption: (videoId: number) => void;
   /** Downloads a file sent in the chat. */
   onOpenFile?: (file: AssistantFileRef) => void;
 }
@@ -71,6 +78,8 @@ function SegmentView({
   onMakePost,
   onSelectTopic,
   selectedTopics,
+  videos,
+  onWriteCaption,
   busy,
 }: ThreadActions & { segment: Segment }) {
   switch (segment.kind) {
@@ -135,6 +144,10 @@ function SegmentView({
           busy={busy}
         />
       );
+    case "videos":
+      return <VideosCard card={segment.card} videos={videos} onWriteCaption={onWriteCaption} busy={busy} />;
+    case "caption":
+      return <VideoCaptionCard card={segment.card} videos={videos} />;
     case "notice":
       return <Notice tone={segment.tone === "error" ? "error" : "info"}>{segment.text}</Notice>;
   }
@@ -180,7 +193,7 @@ export function ThreadWelcome({ onPick, disabled }: { onPick: (text: string) => 
       <h2 className="ui-thread-welcome-title">Ask about your marketing work</h2>
       <p className="ui-thread-welcome-text">
         The Assistant looks up topics, posts, videos and brand assets, reads the files you add, runs the
-        Research Agent, makes and edits posts, and remembers Marketing's rules in the notebook. It asks before it makes a post or sends one for review; it can't approve, schedule or
+        Research and Video Agents, makes and edits posts, and remembers Marketing's rules in the notebook. It asks before it makes a post or sends one for review; it can't approve, schedule or
         post anything.
       </p>
       <ul className="ui-suggestions" aria-label="Questions to start with">

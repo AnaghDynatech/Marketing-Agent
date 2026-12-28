@@ -20,12 +20,13 @@ type Range = "7" | "30" | "90";
 const EVERYONE = "all";
 const numbers = new Intl.NumberFormat("en-IN");
 const BANNER_METRICS = ["Model calls", "Tokens in", "From the cache", "Tokens out"];
-// What a model was used for: the chat itself, writing posts inside an action, research run from a chat, describing
+// What a model was used for: the chat itself, writing posts inside an action, the Research and Video Agents run from a chat, describing
 // images added to chats.
 const USE_LABELS: Record<api.AssistantUsageModel["use"][number], string> = {
   assistant: "The chat",
   posts: "Writing posts",
   research: "Research Agent",
+  videos: "Video Agent",
   files: "Reading images",
 };
 

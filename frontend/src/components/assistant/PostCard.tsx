@@ -121,7 +121,7 @@ function changeRows(change: AssistantPostChange): Row[] {
   return rows;
 }
 
-function ChangeView({ change }: { change: AssistantPostChange }) {
+export function ChangeView({ change }: { change: AssistantPostChange }) {
   const [open, setOpen] = useState(false);
   const [tall, setTall] = useState(false);
   const body = useRef<HTMLDivElement>(null);

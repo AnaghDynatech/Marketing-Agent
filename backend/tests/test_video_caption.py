@@ -18,7 +18,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app import video_captions, video_saves
+from app import video_captions, video_reviews, video_saves
 from app.auth import CurrentUser, get_current_user
 from app.db.models import AuditLog, Base, Industry, Platform, SavedVideo, User, Video, VideoTranscript
 from app.routers import videos as videos_router
@@ -114,7 +114,8 @@ def youtube(monkeypatch):
 
 
 class FakeLLM:
-    """Stands in for the Content Agent's model: answers each call with the next (caption, hashtags) pair."""
+    """Stands in for the Content Agent's model: answers each call with the next (caption, hashtags) pair, or
+    (caption, hashtags, could_not_do, not_in_video as (text, why) pairs) for a request."""
 
     def __init__(self, *answers):
         self.answers, self.calls = list(answers), []
@@ -125,9 +126,12 @@ class FakeLLM:
         answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
         if isinstance(answer, Exception):
             raise answer
-        caption, tags = answer
+        caption, tags, *asked = answer
+        extra = {"could_not_do": asked[0]} if asked else {}
+        if len(asked) > 1:
+            extra["not_in_video"] = [{"text": t, "why": w} for t, w in asked[1]]
         call = SimpleNamespace(type="function_call", name=writer.TOOL_NAME,
-                               arguments=json.dumps({"caption": caption, "hashtags": tags}))
+                               arguments=json.dumps({"caption": caption, "hashtags": tags, **extra}))
         return SimpleNamespace(output=[call])
 
 
@@ -342,6 +346,173 @@ def test_when_the_model_fails_nothing_is_kept_and_the_reason_is_a_plain_sentence
     with pytest.raises(video_captions.CaptionError, match="couldn't write a caption"):
         video_captions.caption_for(5, 30, 7)
     assert _captions_written(db) == []
+
+
+# ------------------------------------------------------------------------ what the person asks for
+
+SHORTER = "Late confirmations cost you orders.\n\nBuyers see purchase orders and confirmations in one workspace."
+
+
+def test_a_request_changes_the_caption_they_have_from_the_transcript_and_wins_over_the_usual_shape():
+    fake = FakeLLM((SHORTER, ["AI"], "The video names no price, so the cost is not in it."))
+    now = writer.VideoCaption(GOOD_CAPTION, ["#Dynamics365", "#AI"]).text
+    written = writer.write_caption(fake, title="T", channel="C", description="D", transcript=SAID,
+                                   request="shorter, no last line, one hashtag, add the price", current=now)
+    sent = fake.calls[0]
+    assert len(fake.calls) == 1  # two paragraphs and one hashtag are what they asked for: not sent back
+    assert written.caption == SHORTER and written.hashtags == ["#AI"]  # the usual last line isn't put back
+    assert "no price" in written.could_not and written.problems == [] and written.differs
+    assert SAID in sent["input"] and "add the price\n</request>" in sent["input"]
+    assert f"<current_caption>\n{GOOD_CAPTION}\n</current_caption>" in sent["input"]
+    assert "<current_hashtags>#Dynamics365 #AI</current_hashtags>" in sent["input"]
+    assert "word for word" in sent["instructions"] and "Always write the caption" in sent["instructions"]
+
+
+def test_a_request_never_brings_in_what_captions_never_say_but_their_own_words_are_left_alone():
+    fake = FakeLLM((SHORTER + " It beats AWS.", ["AI"], ""), (SHORTER, ["AI"], ""))
+    written = writer.write_caption(fake, title="T", channel="C", description="D", transcript=SAID,
+                                   request="compare it with AWS", current=GOOD_CAPTION)
+    assert len(fake.calls) == 2 and "AWS" in fake.calls[1]["input"] and written.caption == SHORTER
+    own = SHORTER + " More at https://example.com"  # typed by the person
+    fake = FakeLLM((own.replace("Late", "Missing"), ["AI"], ""))
+    written = writer.write_caption(fake, title="T", channel="C", description="D", transcript=SAID,
+                                   request="say missing", current=own)
+    assert len(fake.calls) == 1 and "example.com" in written.caption
+
+
+def test_the_first_caption_can_follow_a_request_too():
+    fake = FakeLLM((GOOD_CAPTION, GOOD_TAGS, ""))
+    writer.write_caption(fake, title="T", channel="C", description="D", transcript=SAID, request="focus on buyers")
+    assert "Write a new caption that does it" in fake.calls[0]["instructions"]
+    assert "<current_caption>\n" not in fake.calls[0]["input"] and "focus on buyers" in fake.calls[0]["input"]
+
+
+def test_a_post_text_is_split_into_its_caption_and_hashtags():
+    text = writer.VideoCaption(GOOD_CAPTION, ["#A", "#B"]).text
+    assert writer.split_text(text) == (GOOD_CAPTION, ["#A", "#B"])
+    assert writer.split_text("Be #1 today.") == ("Be #1 today.", [])
+
+
+def test_a_change_uses_the_stored_transcript_and_the_text_in_the_box_and_keeps_what_it_replaced(client, db, youtube, llm):
+    first = client.post("/videos/saved/30/caption", json={}).json()
+    assert first["previous"] is None
+    llm.answers = [(SHORTER, ["AI"], "")]
+    mine = first["text"].replace("Late", "Missing")  # edited in the box, not saved yet
+    changed = client.post("/videos/saved/30/caption", json={"request": "shorter", "current": mine}).json()
+    assert youtube.calls == 1  # the transcript stored the first time is used
+    assert "Missing supplier" in llm.calls[-1]["input"] and SAID in llm.calls[-1]["input"]
+    assert changed["text"] == SHORTER + "\n\n#AI" and changed["previous"] == mine
+    assert _captions_written(db)[-1]["request"] == "shorter"
+    client.post("/videos/saved/30/caption", json={"request": "friendlier"})  # without the box: the newest one
+    assert SHORTER in llm.calls[-1]["input"]
+
+
+def test_a_request_nothing_of_which_can_be_done_changes_and_keeps_nothing(client, db, youtube, llm):
+    first = client.post("/videos/saved/30/caption").json()
+    llm.answers = [(GOOD_CAPTION, GOOD_TAGS, "The video names no price.")]
+    answer = client.post("/videos/saved/30/caption", json={"request": "add the price"}).json()
+    assert answer["text"] == first["text"] and answer["could_not"] == "The video names no price."
+    assert answer["fresh"] is False and len(_captions_written(db)) == 1
+
+
+def test_a_persons_own_edit_is_kept_word_for_word(client, db, youtube, llm):
+    first = client.post("/videos/saved/30/caption").json()
+    mine = "My own words, 50% mine.\n#AI\n#Mine"
+    kept = client.put("/videos/saved/30/caption", json={"text": mine}).json()
+    assert kept["text"] == mine and kept["from"] == "edited" and kept["previous"] == first["text"]
+    again = client.post("/videos/saved/30/caption").json()  # opening it again: no new caption is written
+    assert again["text"] == mine and len(llm.calls) == 1
+    assert client.put("/videos/saved/30/caption", json={"text": "  "}).status_code == 400
+    assert client.put("/videos/saved/999/caption", json={"text": "x"}).status_code == 404
+
+
+# --------------------------------------------------------------------- what isn't from the video is marked
+
+def _ask(request, *answers, current=None):
+    fake = FakeLLM(*answers)
+    return fake, writer.write_caption(fake, title="T", channel="C", description="D", transcript=SAID, request=request,
+                                      current=current)
+
+
+def _marked(written) -> list[str]:
+    return [m["text"] for m in written.not_in_video]
+
+
+def test_what_the_person_gives_goes_in_the_caption_and_is_marked_as_not_from_the_video():
+    said = SHORTER + " Join our partner webinar on 15 March: https://example.com/join."
+    fake, written = _ask("add our webinar on 15 March, https://example.com/join",
+                         (said, ["AI"], "", [("join OUR partner webinar on 15 March", "The video doesn't mention it.")]))
+    assert len(fake.calls) == 1 and written.caption == said and written.problems == []  # the link is theirs: kept
+    assert written.not_in_video == [
+        {"text": "Join our partner webinar on 15 March", "why": "The video doesn't mention it."},  # as in the caption
+        {"text": "https://example.com/join", "why": writer.GIVEN},  # the model forgot it; without the full stop
+    ]
+
+
+def test_a_link_nobody_gave_and_a_competitor_are_still_sent_back():
+    fake, written = _ask("add our link", (SHORTER + " https://made-up.example", ["AI"], ""), (SHORTER, ["AI"], "No link."))
+    assert len(fake.calls) == 2 and written.caption == SHORTER and written.not_in_video == []
+    fake, _ = _ask("say it beats AWS", (SHORTER + " It beats AWS.", ["AI"], ""), (SHORTER, ["AI"], "No competitors."))
+    assert len(fake.calls) == 2
+
+
+def test_dynatech_can_be_named_when_the_person_asks_and_is_marked():
+    fake, written = _ask("say DynaTech sets this up", (SHORTER + " DynaTech sets this up.", ["AI"], ""))
+    assert len(fake.calls) == 1 and written.not_in_video == [{"text": "DynaTech", "why": writer.GIVEN}]
+    fake, _ = _ask("shorter", (SHORTER + " DynaTech sets this up.", ["AI"], ""), (SHORTER, ["AI"], ""))
+    assert len(fake.calls) == 2
+
+
+def test_a_number_that_is_nowhere_in_the_video_is_marked_even_when_the_model_says_nothing():
+    _, written = _ask("focus on cost", (SHORTER + " It cuts costs by 30% in Dynamics 365.", ["Dynamics365"], ""))
+    assert _marked(written) == ["30% in"] and "Check it" in written.not_in_video[0]["why"]
+    fake = FakeLLM((GOOD_CAPTION.replace("one workspace", "3 workspaces"), GOOD_TAGS))  # without a request too
+    written = writer.write_caption(fake, title="T", channel="C", description="D", transcript=SAID)
+    assert _marked(written) == ["3 workspaces"]
+
+
+def test_numbers_said_in_words_and_list_numbers_are_not_marked():
+    source = "It has three parts, saves twenty-five percent and costs 1,200 dollars."
+    text = "1. It has 3 parts\n2. It saves 25%\n3. It costs $1200"
+    assert writer.not_from_video(text, [], source) == []
+
+
+def test_marked_words_the_model_didnt_copy_exactly_are_still_found_and_what_the_video_says_isnt_marked():
+    text = "Buyers act early.\n\nMeet our team at the supply chain summit in Pune."
+    marks = writer.not_from_video(text, [
+        {"text": "Meet the team at a supply chain summit, Pune", "why": "x"},
+        {"text": "buyers can act early", "why": "wrong"}], "so buyers can act early. Buyers act early.")
+    assert marks == [{"text": "Meet our team at the supply chain summit in Pune", "why": "x"}]
+
+
+def test_what_nobody_gave_is_left_out_and_said_but_the_caption_is_still_written(client, db, youtube, llm):
+    llm.answers = [(SHORTER, ["AI"], "The price isn't in the video. Give it to add it.")]
+    answer = client.post("/videos/saved/30/caption", json={"request": "short, with the price"}).json()
+    assert answer["text"].startswith(SHORTER) and answer["not_in_video"] == []
+    assert "price" in answer["could_not"]
+
+
+def test_the_marks_stay_with_the_words_through_changes_edits_undo_and_review(client, db, youtube, llm):
+    event = " Join the webinar on 15 March."
+    llm.answers = [(SHORTER + event, ["AI"], "", [(event.strip(), "Given in the request.")])]
+    first = client.post("/videos/saved/30/caption", json={"request": "add our webinar on 15 March"}).json()
+    marks = [{"text": "Join the webinar on 15 March", "why": "Given in the request."}]
+    assert first["not_in_video"] == marks
+
+    llm.answers = [(SHORTER.replace("Late", "Missing") + event, ["AI"], "", [])]  # the model forgets it this time
+    changed = client.post("/videos/saved/30/caption", json={"request": "say missing"}).json()
+    assert changed["not_in_video"] == marks
+    edited = client.put("/videos/saved/30/caption", json={"text": "Mine." + event}).json()
+    assert edited["not_in_video"] == marks
+    gone = client.put("/videos/saved/30/caption", json={"text": "Mine."}).json()
+    assert gone["not_in_video"] == []
+    back = client.put("/videos/saved/30/caption", json={"text": gone["previous"]}).json()  # undo
+    assert back["not_in_video"] == marks
+    with db() as s:
+        saved = s.get(SavedVideo, 30)
+        assert video_reviews.current_caption(s, saved, None, {})["not_in_video"] == marks
+        sent = SimpleNamespace(id=1, status="pending", caption="Sent." + event, requested_at=None, requested_by_id=7)
+        assert video_reviews.current_caption(s, saved, sent, {})["not_in_video"] == marks
 
 
 # ------------------------------------------------------------------------------------------------ the API

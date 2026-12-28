@@ -152,17 +152,21 @@ def _iso(value: datetime | None) -> str | None:
 def current_caption(session, saved: SavedVideo, latest: VideoReview | None, names: dict[int, str]) -> dict | None:
     """The caption the Preview shows: the one sent for approval, unless AI wrote a new one after the video was sent
     back (Write again); for a video never sent, the newest one AI wrote. None when there is none yet. `source`: ai
-    (with `from` and `note`: where AI wrote it from) | sent."""
+    (with `from` and `note`: where AI wrote it from, or that
+    a person edited it) | sent. `previous`: the text it replaced, for Undo. `not_in_video`: its words that aren't from
+    the video."""
     written = video_captions.latest_in(session, saved.video_id)
     if written is not None and (latest is None or (
         latest.status == REJECTED and written.get("after_review_id") == latest.id
     )):
         return {"text": written["text"], "source": "ai", "from": written["from"], "note": written["note"],
-                "written_at": written["written_at"], "written_by": written["written_by"]}
+                "written_at": written["written_at"], "written_by": written["written_by"],
+                "previous": written["previous"], "not_in_video": written["not_in_video"]}
     if latest is None:
         return None
     return {"text": latest.caption, "source": "sent", "from": None, "note": None,
-            "written_at": _iso(latest.requested_at), "written_by": names.get(latest.requested_by_id)}
+            "written_at": _iso(latest.requested_at), "written_by": names.get(latest.requested_by_id), "previous": None,
+            "not_in_video": video_captions.marks_in(session, saved.video_id, latest.caption or "")}
 
 
 def history_item(review: VideoReview, names: dict[int, str]) -> dict:

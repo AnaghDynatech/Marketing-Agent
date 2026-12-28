@@ -51,7 +51,7 @@ from sqlalchemy import text
 from app.db.models import AuditLog, Industry
 from app.db.models import Video as VideoRow
 from app.db.session import BACKEND_DIR, engine, get_session
-from research_agent import trace
+from research_agent import progress, trace
 from research_agent.config import ResearchConfig
 from research_agent.fetchers._http import FetchError
 from research_agent.llm_client import LLMRankingError, ResearchLLM
@@ -89,7 +89,7 @@ LOG_DIR = BACKEND_DIR / "video_agent_logs"  # one process log per run
 @dataclass
 class VideoRunResult:
     industry: str
-    status: str  # ok | no_new | no_match | failed | in_progress
+    status: str  # ok | no_new | no_match | failed | in_progress | stopped (from the Assistant's chat)
     requested: int
     message: str = ""
     videos: list[dict] = field(default_factory=list)  # saved by this run, as the Video Agent page lists them
@@ -160,9 +160,12 @@ def _run_lock(industry: str):
     conn = engine.connect()
     try:
         acquired = conn.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": key}).scalar()
-        yield bool(acquired)
-        if acquired:
-            conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+        try:
+            yield bool(acquired)
+        finally:
+            # Also when the run fails: the connection goes back to the pool, and would keep the lock.
+            if acquired:
+                conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
     finally:
         conn.close()
 
@@ -313,6 +316,11 @@ def run_video_agent(
             client = YouTubeClient(key, config.request_timeout_seconds) if key else None
             try:
                 _run(config, industry, count, user_id, result, client)
+            except progress.RunStopped:  # only between steps, so every decision made so far is already written
+                saved = len(result.videos)
+                result.status = "stopped"
+                result.message = (f"Stopped. {_plural(saved, 'video was', 'videos were')} already saved." if saved
+                                  else "Stopped before any video was saved.")
             except Exception as exc:
                 trace.log("The run stopped with an unexpected error: %s: %s", type(exc).__name__, exc)
                 raise
@@ -367,6 +375,7 @@ def _run(config: ResearchConfig, industry: str, count: int, user_id: int | None,
               "(channels.list) and its newest %d regular videos with title, link, description and upload date "
               "(playlistItems.list on the channel's list of regular videos, so Shorts are never read).",
               _plural(len(sources), "YouTube source", "YouTube sources"), UPLOADS_PER_CHANNEL)
+    progress.step("channels", f"Reading {_plural(len(sources), 'YouTube source', 'YouTube sources')}")
     step = time.monotonic()
     try:
         feed, result.skipped_sources = _read_channels(client, sources)
@@ -396,6 +405,7 @@ def _run(config: ResearchConfig, industry: str, count: int, user_id: int | None,
     result.new_count = len(pending)
     trace.log("  %d of them were decided by an earlier run (kept or left out) and are skipped; %d are new.",
               len(recent) - len(pending), len(pending))
+    progress.note(f"{_plural(len(pending), 'new video', 'new videos')} from the last {MAX_AGE_DAYS} days")
     if not pending:
         result.status = "no_new"
         result.message = (f"No new videos. All {len(recent)} videos your YouTube sources uploaded in the last "
@@ -428,6 +438,7 @@ def _run(config: ResearchConfig, industry: str, count: int, user_id: int | None,
         need = count - len(result.videos)
         size = min(max(need * 3, 4), MAX_CHECKS_PER_RUN - result.checked_count)
         batch, pending = pending[:size], pending[size:]
+        progress.step("length", f"Checking the titles and lengths of {_plural(len(batch), 'video', 'videos')}")
         result.checked_count += len(batch)
 
         trace.log("")
@@ -498,6 +509,7 @@ def _run(config: ResearchConfig, industry: str, count: int, user_id: int | None,
         write(decided, "the title and length decisions")
         if refused:
             break
+        progress.note(f"{len(short)} of {len(batch)} can be used")
         if not short:
             trace.log("  No video in this batch is short enough; next batch.")
             continue
@@ -510,6 +522,7 @@ def _run(config: ResearchConfig, industry: str, count: int, user_id: int | None,
             if len((v.description or "").strip()) > DESCRIPTION_CHARS_FOR_JUDGE:
                 trace.log("  '%s': description cut to its first %s characters", v.title,
                           f"{DESCRIPTION_CHARS_FOR_JUDGE:,}")
+        progress.step("scope", f"Checking {_plural(len(short), 'video', 'videos')} against Dynatech's scope")
         items = [judge_item(v) for v, _seconds in short]
         step = time.monotonic()
         try:
@@ -537,7 +550,9 @@ def _run(config: ResearchConfig, industry: str, count: int, user_id: int | None,
             else:  # in scope beyond the number asked for: left for the next run
                 trace.log("  NOT NEEDED %s: in scope, but %s already kept. Not written down, so the next run can "
                           "keep it.", v.title, _plural(count, "video is", "videos are"))
-        result.videos.extend(write(judged, "this batch's kept videos and decisions"))
+        kept = write(judged, "this batch's kept videos and decisions")
+        result.videos.extend(kept)
+        progress.note(f"{len(kept)} kept")
 
     if len(result.videos) >= count:
         why = "the number asked for is kept"

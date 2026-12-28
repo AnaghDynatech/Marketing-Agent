@@ -6,6 +6,7 @@
 // chat again.
 import {
   assistantEventsUrl,
+  type AssistantCaptionCard,
   type AssistantCard,
   type AssistantConfirm,
   type AssistantMessage,
@@ -13,12 +14,14 @@ import {
   type AssistantQuestion,
   type AssistantStep,
   type AssistantTopicsCard,
+  type AssistantVideosCard,
 } from "../api";
 
 export type RunStatus = "done" | "waiting_user" | "stopped" | "error";
 
 /** Tools that make or change something (a post, a content setting, new topics); the others only look things up. A
- * running one can take minutes. A post being made can't be cut off halfway; research stops at its next step. */
+ * running one can take minutes. A post being made can't be cut off halfway; the Research and Video Agents stop at their next
+ * step. */
 export const ACTION_TOOLS: ReadonlySet<string> = new Set([
   "generate_post",
   "edit_post",
@@ -28,6 +31,9 @@ export const ACTION_TOOLS: ReadonlySet<string> = new Set([
   "submit_for_review",
   "change_content_setting",
   "run_research",
+  "run_video_agent",
+  "save_videos",
+  "write_video_caption",
 ]);
 
 type Base<T extends string> = { type: T };
@@ -54,7 +60,7 @@ export type AgentEvent =
   | (Base<"questions"> & { message_id: number; tool_use_id: string; questions: AssistantQuestion[] })
   | (Base<"confirm"> & { message_id: number; tool_use_id: string; confirm: AssistantConfirm })
   | (Base<"card"> & { key: string; tool_use_id: string; card: AssistantCard })
-  // A step of the Research or Content Agent starts, and then what came out of it (backend/agent/tools/registry.py).
+  // A step of the Research, Content or Video Agent starts, and then what came out of it (backend/agent/tools/registry.py).
   | (Base<"progress"> & { key: string | null; tool_use_id: string | null; step: string; text: string })
   | (Base<"progress_note"> & { key: string | null; tool_use_id: string | null; note: string })
   // An edit's words while the editor writes them (backend/agent/tools/posts.py t_edit_post): the whole text so far.
@@ -208,7 +214,7 @@ export interface LiveTool {
   topicId?: number;
   /** An edit's words as they are written (kept after it finishes, until the post is read again). */
   draft?: LiveDraft;
-  /** The steps the Research or Content Agent has started, in order; the last one is running while the tool runs. */
+  /** The steps the Research, Content or Video Agent has started, in order; the last one is running while the tool runs. */
   progress?: AssistantStep[];
 }
 
@@ -239,6 +245,8 @@ export interface LiveStep {
   cards: AssistantPostCard[];
   /** Topics a Research Agent run found (or today's saved ones). */
   topicCards: AssistantTopicsCard[];
+  /** Videos a Video Agent run kept, or ones being saved, and captions written for videos. */
+  videoCards: (AssistantVideosCard | AssistantCaptionCard)[];
   done: boolean;
   stopped: boolean;
 }
@@ -285,7 +293,17 @@ export function applyEvent(run: LiveRun, event: AgentEvent): LiveRun {
         ...run,
         steps: [
           ...run.steps,
-          { key: event.key, messageId: null, text: "", tools: [], cards: [], topicCards: [], done: false, stopped: false },
+          {
+            key: event.key,
+            messageId: null,
+            text: "",
+            tools: [],
+            cards: [],
+            topicCards: [],
+            videoCards: [],
+            done: false,
+            stopped: false,
+          },
         ],
       };
     case "text_delta":
@@ -317,9 +335,11 @@ export function applyEvent(run: LiveRun, event: AgentEvent): LiveRun {
       }));
     case "card": {
       const card = event.card;
-      return updateStep(run, event.key, (s) =>
-        card.kind === "topics" ? { ...s, topicCards: [...s.topicCards, card] } : { ...s, cards: [...s.cards, card] },
-      );
+      return updateStep(run, event.key, (s) => {
+        if (card.kind === "topics") return { ...s, topicCards: [...s.topicCards, card] };
+        if (card.kind === "videos" || card.kind === "caption") return { ...s, videoCards: [...s.videoCards, card] };
+        return { ...s, cards: [...s.cards, card] };
+      });
     }
     case "progress": {
       const { key, tool_use_id: id, text } = event;

@@ -85,6 +85,7 @@ _PLAIN = {
     "approve_video_director": "Approved a video as Director",
     "reject_video_review": "Sent a video back with comments",
     "video_caption_written": "Wrote a video caption",
+    "video_caption_edited": "Edited a video caption",
     "add_source": "Added a source",
     "update_source": "Changed a source",
     "delete_source": "Deleted a source",

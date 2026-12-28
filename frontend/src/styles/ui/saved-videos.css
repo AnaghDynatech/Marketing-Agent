@@ -320,9 +320,8 @@ button.ui-saved-poster .ui-saved-poster-empty {
 /* No caption yet: what Generate caption does, and the button. */
 .ui-video-generate {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  flex-direction: column;
+  gap: 12px;
   min-height: 96px;
   padding: 14px 16px;
   border-radius: 12px;
@@ -330,19 +329,29 @@ button.ui-saved-poster .ui-saved-poster-empty {
   box-shadow: inset 0 0 0 1px var(--border-default);
 }
 .ui-video-generate p {
-  max-width: 520px;
+  max-width: 640px;
   margin: 0;
   color: var(--text-secondary);
   font-size: 13px;
   line-height: 20px;
 }
-.ui-video-generate .mantine-Button-root {
+/* What the person wants AI to write or change, with its button at the end of the line (under it when narrow) */
+.ui-video-ask {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.ui-video-ask > .mantine-TextInput-root {
+  flex: 1;
+  min-width: 0;
+}
+.ui-video-ask > .mantine-Button-root {
   flex: none;
 }
 @media (max-width: 640px) {
-  .ui-video-generate {
+  .ui-video-ask {
     flex-direction: column;
-    align-items: flex-start;
+    align-items: stretch;
   }
 }
 /* The caption as sent or approved: read-only, kept as written (line breaks, hashtags). */
@@ -365,6 +374,28 @@ button.ui-saved-poster .ui-saved-poster-empty {
   line-height: 21px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+/* Words of a video's caption that aren't from the video, in the caption and in the notice that lists them. */
+.ui-not-in-video {
+  padding: 1px 3px;
+  border-radius: 4px;
+  background-color: var(--status-warning-bg);
+  box-shadow: inset 0 0 0 1px var(--status-warning-border);
+  color: var(--status-warning-text);
+  font-weight: 500;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.ui-not-in-video-list {
+  display: grid;
+  gap: 6px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+.ui-found-row-caption > .ui-notice {
+  margin-top: 8px;
 }
 .ui-video-caption-text .ui-copy-btn {
   position: absolute;
@@ -399,6 +430,9 @@ button.ui-saved-poster .ui-saved-poster-empty {
   font-size: 12px;
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
+}
+.ui-video-caption-undo {
+  margin-left: auto;
 }
 .ui-video-caption-meta [data-over] {
   color: var(--status-warning-text);

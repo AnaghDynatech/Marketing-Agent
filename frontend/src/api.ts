@@ -936,22 +936,44 @@ export function markVideoPosted(token: string, savedId: number, postUrl?: string
   );
 }
 
+/** Words of a video's caption that aren't from the video (the person gave them, or a number, link or DynaTech's name
+ * that the transcript, title and description don't have), exactly as they stand in the caption, and why. */
+export type NotInVideo = { text: string; why: string };
+
 // The LinkedIn caption for a saved video, written by AI from the video's transcript (stored when it was saved).
 export type VideoCaption = {
   caption: string;
   hashtags: string[]; // with the #
   text: string; // the caption, then the hashtags on their own line: what goes in the post
-  from: "transcript" | "no_transcript" | "transcript_unreadable";
+  from: "transcript" | "no_transcript" | "transcript_unreadable" | "edited"; // edited: a person's own edit
   note: string; // where the caption came from, as one sentence
+  previous: string | null; // the text it replaced, for Undo
+  could_not: string | null; // the part of the person's request AI left out, and why
+  not_in_video: NotInVideo[];
   written_at: string | null;
   written_by: string | null;
   fresh: boolean; // written just now (the Preview types it out), not one kept from before
 };
 
 /** The caption written before, or (none yet, or rewrite) a new one; a new one takes the model's time (seconds).
- * Refused (409) while the caption is in review, approved or posted. */
-export function getVideoCaption(token: string, savedId: number, rewrite = false): Promise<VideoCaption> {
-  return request<VideoCaption>(`/videos/saved/${savedId}/caption${rewrite ? "?rewrite=true" : ""}`, { method: "POST" }, token);
+ * `ask`: what the person wants, in their words, and the caption as they see it now: AI changes it to fit (or writes a
+ * new one that does), from what the video says; what they add themselves is in not_in_video. Refused (409) while the caption is in review, approved or posted. */
+export function getVideoCaption(
+  token: string,
+  savedId: number,
+  rewrite = false,
+  ask: { request?: string; current?: string } = {},
+): Promise<VideoCaption> {
+  return request<VideoCaption>(
+    `/videos/saved/${savedId}/caption${rewrite ? "?rewrite=true" : ""}`,
+    { method: "POST", body: JSON.stringify(ask) },
+    token,
+  );
+}
+
+/** Keeps the caption as the person edited it (it isn't sent for approval). */
+export function saveVideoCaption(token: string, savedId: number, text: string): Promise<VideoCaption> {
+  return request<VideoCaption>(`/videos/saved/${savedId}/caption`, { method: "PUT", body: JSON.stringify({ text }) }, token);
 }
 
 // ---- Saved videos' review: the LinkedIn caption goes to Marketing, then the Director, before the video is posted ----
@@ -986,6 +1008,9 @@ export interface VideoReview {
     note: string | null;
     written_at: string | null;
     written_by: string | null;
+    /** The text it replaced, for Undo; null when there is none. */
+    previous: string | null;
+    not_in_video: NotInVideo[];
   } | null;
   /** Why the caption can't be written again now (in review, approved or posted), or null. */
   caption_locked: string | null;
@@ -1890,7 +1915,44 @@ export interface AssistantTopicsCard {
   topics: AssistantFoundTopic[];
 }
 
-export type AssistantCard = AssistantPostCard | AssistantTopicsCard;
+/** One video in the chat's videos card (backend/agent/tools/videos.py videos_card). Whether it is saved or posted is not
+ * in here: the page reads that when it shows the card. */
+export interface AssistantFoundVideo {
+  id: number;
+  title: string;
+  channel: string;
+  url: string;
+  duration_seconds: number | null;
+  published_at: string | null;
+}
+
+/** The videos a Video Agent run kept (found), or the ones the Assistant started saving (saved). */
+export interface AssistantVideosCard {
+  kind: "videos";
+  made: "found" | "saved";
+  industry: string | null;
+  videos: AssistantFoundVideo[];
+  /** The videos the run looked at and did not keep. */
+  left_out: { title: string; url: string; reason: string }[];
+  notes: string[];
+}
+
+/** A video's LinkedIn caption the Assistant wrote, changed or only showed (backend/agent/tools/videos.py). */
+export interface AssistantCaptionCard {
+  kind: "caption";
+  made: "written" | "changed" | "same";
+  video: AssistantFoundVideo;
+  /** The whole post text, hashtags included. */
+  text: string;
+  /** Its before and after, when it was changed. */
+  change?: AssistantPostChange;
+  /** Its words that aren't from the video. */
+  not_in_video?: NotInVideo[];
+  /** The part of the person's request that was left out, and why. */
+  could_not?: string;
+}
+
+export type AssistantCard = AssistantPostCard | AssistantTopicsCard | AssistantVideosCard | AssistantCaptionCard;
 
 /** One piece of an edit's before and after: a run of unchanged paragraphs (counted only), or a paragraph taken out or
  * put in. */
@@ -2245,9 +2307,10 @@ export interface AssistantUsagePerson extends AssistantUsageCounts {
 
 export interface AssistantUsageModel {
   model: string;
-  /** "assistant" (the chat itself), "posts" (the content pipeline inside an action), "research" (the Research Agent run
-   * from a chat) and/or "files" (describing the images people add to their chats). */
-  use: ("assistant" | "posts" | "research" | "files")[];
+  /** "assistant" (the chat itself), "posts" (the content pipeline inside an action), "research" and
+   * "videos" (the Research Agent and the Video Agent run from a chat) and/or "files" (describing the images people add
+   * to their chats). */
+  use: ("assistant" | "posts" | "research" | "videos" | "files")[];
   calls: number;
   input_tokens: number;
   output_tokens: number;

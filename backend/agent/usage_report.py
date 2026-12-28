@@ -35,6 +35,9 @@ TOOL_NAMES = {
     "run_research": "Ran the Research Agent",
     "list_selected_topics": "Looked up the selected topics",
     "select_topics": "Changed the selected topics",
+    "run_video_agent": "Ran the Video Agent",
+    "save_videos": "Saved videos",
+    "write_video_caption": "Wrote a video's caption",
 }
 EDIT_TOOLS = ("edit_post", "regenerate_version", "set_hashtags")
 MODEL_CALL_TYPES = ("llm_call", "title", "compaction")  # the Assistant's own model calls
@@ -141,7 +144,10 @@ def usage(session, days: int) -> dict[str, Any]:
                 name or "unknown",
                 {"model": name or "unknown", "use": set(), "calls": 0, "input_tokens": 0, "output_tokens": 0, "cached_tokens": 0},
             )
-            pipeline_use = "research" if (data or {}).get("purpose") == "research" else "posts"
+            made_by = data or {}
+            # The Video Agent's scope check uses the Research Agent's model client, so the tool says whose call it was.
+            pipeline_use = ("videos" if made_by.get("tool") in ("run_video_agent", "write_video_caption")
+                            else "research" if made_by.get("purpose") == "research" else "posts")
             m["use"].add(pipeline_use if type_ == PIPELINE_CALL else "assistant")
             m["calls"] += 1
             m["input_tokens"] += input_tokens or 0

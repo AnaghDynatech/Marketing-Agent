@@ -635,6 +635,9 @@
   overflow-wrap: anywhere;
   cursor: pointer;
 }
+a.ui-found-name {
+  text-decoration: none;
+}
 .ui-found-name:hover {
   color: var(--text-link);
   text-decoration: underline;
@@ -692,6 +695,41 @@
   font-size: 13px;
   line-height: 20px;
   color: var(--text-secondary);
+}
+/* The videos a Video Agent run left out, folded under the ones it kept */
+.ui-found-left-out {
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-default);
+}
+/* A video's caption, opened under its row with the caption icon */
+.ui-found-caption-toggle[aria-expanded='true'] {
+  background-color: var(--surface-hover-strong);
+  color: var(--action-primary-strong);
+}
+.ui-found-row-caption {
+  grid-column: 2 / -1;
+  min-width: 0;
+  margin-top: 8px;
+}
+.ui-found-caption-none {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--ui-radius);
+  background-color: var(--surface-subtle);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-secondary);
+}
+/* A video's caption the Assistant wrote or changed */
+.ui-found-caption {
+  display: grid;
+  gap: 10px;
+  padding: 0 16px 14px;
 }
 .ui-topic-popup {
   display: grid;
