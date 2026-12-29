@@ -122,7 +122,7 @@ def _waiting_action(leaf: AgentMessage | None) -> dict[str, Any] | None:
 
 
 def begin_turn(
-    conversation_id: int,
+    chat: int | str,
     person: Person,
     *,
     text: str | None = None,
@@ -134,7 +134,9 @@ def begin_turn(
     """Save the person's message (or answers, or go-ahead) and a new run row. `answers` given: an answer to the pending
     questions; `approved` given: Go ahead (True) or Not now (False) on the waiting action. A message typed while
     questions are waiting is taken as the answer, as in Docupilot; typed while an action waits, it means "not that".
-    `file_ids`: files added to the chat that go with the message (a message can be files alone)."""
+    `file_ids`: files added to the chat that go with the message (a message can be files alone). `chat`: the chat's id,
+    or its public id, as in the address. The person waits for this, and each trip to the database takes a moment: the
+    chat and its last message are read together."""
     text = (text or "").strip()
     note = (note or "").strip() or None
     file_ids = list(dict.fromkeys(file_ids or []))
@@ -146,16 +148,21 @@ def begin_turn(
         raise TurnError(400, f"That message is too long (at most {MAX_MESSAGE_CHARS:,} characters).")
     if len(file_ids) > chat_files.MAX_FILES_PER_MESSAGE:
         raise TurnError(400, f"Send at most {chat_files.MAX_FILES_PER_MESSAGE} files with one message.")
-    if run_manager.active_run(conversation_id) is not None:
-        raise TurnError(409, BUSY)
     now = datetime.now(timezone.utc)
     with store.get_session() as s:
-        conv = s.get(AgentConversation, conversation_id)
-        if conv is None or conv.user_id != person.id:
+        found = (
+            s.query(AgentConversation, AgentMessage)
+            .outerjoin(AgentMessage, AgentMessage.id == AgentConversation.current_leaf_id)
+            .filter((AgentConversation.public_id if isinstance(chat, str) else AgentConversation.id) == chat)
+            .one_or_none()
+        )
+        if found is None or found[0].user_id != person.id:
             raise TurnError(404, "Chat not found.")
+        conv, leaf = found
+        if run_manager.active_run(conv.id) is not None:
+            raise TurnError(409, BUSY)
         attached = _files_to_send(s, conv.id, person.id, file_ids)
         files_block = chat_files.files_block(attached) if attached else ""
-        leaf = s.get(AgentMessage, conv.current_leaf_id) if conv.current_leaf_id else None
         pending = leaf if leaf is not None and leaf.role == "tool" and leaf.status == "pending" else None
         action = _waiting_action(pending)
         if action is not None and action.get("decision") == "approved":

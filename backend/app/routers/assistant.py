@@ -119,8 +119,7 @@ def create_chat(body: NewChat, user: CurrentUser = Depends(get_current_user)) ->
     with store.get_session() as s:
         conv = AgentConversation(user_id=user.id, title=(body.title or "").strip() or NEW_CHAT_TITLE)
         s.add(conv)
-        s.flush()
-        s.refresh(conv)
+        s.flush()  # brings the times the database set, too
         return _chat_dict(conv)
 
 
@@ -197,10 +196,8 @@ class SendDecision(BaseModel):
 
 def _start(chat_id: str, user: CurrentUser, **kwargs: Any) -> dict:
     person = _person(user)
-    with store.get_session() as s:
-        conversation_id = _own_chat(s, chat_id, user).id
     try:
-        turn = begin_turn(conversation_id, person, **kwargs)
+        turn = begin_turn(chat_id, person, **kwargs)  # 404 for a chat that isn't theirs
         start_run(turn, person)
     except TurnError as e:
         raise _turn_error(e) from e

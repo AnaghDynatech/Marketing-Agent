@@ -19,6 +19,7 @@ import { imageRequest, type CommandContext } from "../components/assistant/comma
 import { Composer } from "../components/assistant/Composer";
 import { dragHasFiles, fromDrop, TYPES_TEXT } from "../components/assistant/files";
 import { FilesTab } from "../components/assistant/FilesTab";
+import { outgoingMessage, withOutgoing, type Outgoing, type Reply } from "../components/assistant/outgoing";
 import { chatFocus, touchKey } from "../components/assistant/focus";
 import { NotebookPanel } from "../components/assistant/NotebookPanel";
 import { PostTab, type PostTabChange, type PostTabDraft, type PostTabImage } from "../components/assistant/PostTab";
@@ -84,6 +85,8 @@ export default function Assistant() {
   const [notebookError, setNotebookError] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [sending, setSending] = useState(false);
+  // What was just sent, shown in the chat until the server has saved it.
+  const [outgoing, setOutgoing] = useState<Outgoing | null>(null);
   const [stopping, setStopping] = useState(false);
   const [lastNotices, setLastNotices] = useState<LiveRun["notices"]>([]);
   const [renaming, setRenaming] = useState<{ chat: api.AssistantChat; title: string } | null>(null);
@@ -230,6 +233,7 @@ export default function Assistant() {
     stopFollowing();
     clear();
     setLastNotices([]);
+    setOutgoing(null);
     setChatError(null);
     setStopping(false);
     setChatsOpen(false);
@@ -300,26 +304,33 @@ export default function Assistant() {
   // ---- sending -------------------------------------------------------------
 
   const startTurn = async (
+    reply: Reply,
     send: (id: string) => Promise<api.AssistantTurnStart>,
-    onStarted?: (turn: api.AssistantTurnStart) => void,
+    { onStarted, fromBox = false }: { onStarted?: (turn: api.AssistantTurnStart) => void; fromBox?: boolean } = {},
   ): Promise<boolean> => {
     if (!token) return false;
+    const messages = chat?.messages ?? [];
     setSending(true);
+    setOutgoing({ message: outgoingMessage(messages[messages.length - 1], reply), fromBox });
+    stickToBottom.current = true;
     setLastNotices([]);
     try {
-      if (chat === null) {
+      if (chatId === null) {
         // A new chat is made with its first message.
         const created = await api.createAssistantChat(token);
         const turn = await send(created.id);
         onStarted?.(turn);
-        started.current = { chat: { ...created, messages: [turn.message] }, runId: turn.run_id };
         // The list may already hold it, when its first load came back after the chat was made.
         setChats((prev) => [created, ...(prev ?? []).filter((c) => c.id !== created.id)]);
+        if (chatIdRef.current !== null) return true; // the person opened another chat meanwhile: they stay there
+        started.current = { chat: { ...created, messages: [turn.message] }, runId: turn.run_id };
         navigate(`/assistant/${created.id}`);
         return true;
       }
-      const turn = await send(chat.id);
+      const turn = await send(chatId);
       onStarted?.(turn);
+      if (chatIdRef.current !== chatId) return true; // another chat is open now: this one shows the reply when opened
+      setOutgoing(null);
       setChat((prev) => {
         if (!prev) return prev;
         const known = prev.messages.some((m) => m.id === turn.message.id);
@@ -328,10 +339,16 @@ export default function Assistant() {
           : [...prev.messages, turn.message];
         return { ...prev, messages };
       });
-      stickToBottom.current = true;
+      if (chat === null) {
+        // Sent while the chat was still loading: what was being read may not hold this message yet.
+        const fresh = await api.getAssistantChat(token, chatId).catch(() => null); // the message was sent all the same
+        if (chatIdRef.current !== chatId) return true;
+        if (fresh) setChat(fresh);
+      }
       follow(turn.run_id);
       return true;
     } catch (e) {
+      setOutgoing(null);
       if (e instanceof api.ApiError && e.status === 409) setBusyDialog(true);
       else notify.error({ title: "Couldn't send", message: errorText(e) });
       return false;
@@ -348,9 +365,13 @@ export default function Assistant() {
     const about = alone ? null : activeQuote;
     const body = about ? quoteBlock(about) + text : text;
     return startTurn(
+      { text: body, files: (chatFiles.files ?? []).filter((f) => fileIds.includes(f.id)) },
       (id) => api.sendAssistantMessage(token!, id, body, fileIds),
-      (turn) => {
-        if (fileIds.length) chatFiles.markSent(turn.message.id, fileIds);
+      {
+        fromBox: !alone,
+        onStarted: (turn) => {
+          if (fileIds.length) chatFiles.markSent(turn.message.id, fileIds);
+        },
       },
     ).then((ok) => {
       if (ok && about) setQuote(null);
@@ -360,8 +381,9 @@ export default function Assistant() {
     });
   };
   const sendAnswers = (answers: Record<string, string>) =>
-    void startTurn((id) => api.answerAssistantQuestions(token!, id, answers));
-  const decide = (approved: boolean) => void startTurn((id) => api.confirmAssistantAction(token!, id, approved));
+    void startTurn({ answers }, (id) => api.answerAssistantQuestions(token!, id, answers));
+  const decide = (approved: boolean) =>
+    void startTurn({ approved }, (id) => api.confirmAssistantAction(token!, id, approved));
 
   const stop = async () => {
     if (!token || !chat) return;
@@ -408,7 +430,10 @@ export default function Assistant() {
   // ---- what to show --------------------------------------------------------
 
   const streaming = live?.status === "streaming";
-  const turns = useMemo(() => buildTurns(chat?.messages ?? [], live, lastNotices), [chat, live, lastNotices]);
+  const turns = useMemo(
+    () => buildTurns(withOutgoing(chat?.messages ?? [], outgoing), live, lastNotices, outgoing !== null),
+    [chat, live, lastNotices, outgoing],
+  );
   const history = usePromptHistory(token, chatId, turns);
   const { decision, dialogs: decisionDialogs } = useReviewDecision(token);
   // The app itself said whether something scheduled here went out: the cards and the Post tab read where it is now.
@@ -430,7 +455,7 @@ export default function Assistant() {
     mayRemove: canRemoveFromLinkedIn(user?.role),
   });
   const leaf = chat?.messages[chat.messages.length - 1];
-  const waiting = !streaming && leaf?.role === "tool" && leaf.status === "pending" ? leaf : null;
+  const waiting = !streaming && outgoing === null && leaf?.role === "tool" && leaf.status === "pending" ? leaf : null;
   const pendingQuestionId = waiting?.meta.questions?.length ? waiting.id : null;
   const pendingConfirmId = waiting?.meta.confirm && !waiting.meta.confirm.decision ? waiting.id : null;
   // A post being made or changed can't be cut off halfway: Stop takes effect after it.
@@ -660,7 +685,7 @@ export default function Assistant() {
         Couldn't load this chat. {chatError}
       </Notice>
     );
-  } else if (chatId !== null && chat === null) {
+  } else if (chatId !== null && chat === null && outgoing === null) {
     main = (
       <div className="ui-thread-loading" aria-busy="true">
         <span className="ui-thinking">Loading the chat…</span>
@@ -788,10 +813,11 @@ export default function Assistant() {
               waitingForGoAhead={pendingConfirmId !== null}
               stoppingAfterAction={stopping && actionRunning}
               stoppingAgent={stopping ? agentRunning : null}
-              files={chatFiles.chips}
+              // What is on its way left the box already.
+              files={outgoing?.fromBox ? chatFiles.chips.filter((c) => c.status !== "ready") : chatFiles.chips}
               filesBusy={filesBusy}
               fileNote={chatFiles.note}
-              quote={activeQuote}
+              quote={outgoing?.fromBox ? null : activeQuote}
               commandContext={commandContext}
               history={history}
               onDismissFileNote={chatFiles.dismissNote}

@@ -133,6 +133,8 @@ export function buildTurns(
   messages: AssistantMessage[],
   live: LiveRun | null,
   notices: { tone: "info" | "error"; text: string }[] = [],
+  /** A message is on its way to the server: "Thinking…" shows under it already. */
+  sending = false,
 ): Turn[] {
   const hidden = liveMessageIds(live);
   const shown = messages.filter((m) => !hidden.has(m.id));
@@ -233,8 +235,13 @@ export function buildTurns(
     }
   }
 
+  // Until the reply's first step comes.
+  const thinking: Segment = { kind: "text", key: "thinking", text: "", streaming: true };
+  if (sending && !live) assistantTurn("sending").push(thinking);
+
   if (live) {
     const segments = assistantTurn(`live${live.runId}`);
+    if (live.status === "streaming" && !live.steps.length && !live.questions && !live.confirm) segments.push(thinking);
     for (const step of live.steps) {
       if (step.text.trim() || (!step.done && !step.tools.length)) {
         segments.push({

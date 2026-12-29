@@ -171,10 +171,15 @@ export const Composer = forwardRef<
   const send = async () => {
     if (!canSend) return;
     const words = text.trim();
-    if (!(await onSend(words))) return;
-    if (words) sent.current.push(words);
     walk.current = null;
-    setText("");
+    setText(""); // at once: the chat shows the message already
+    if (await onSend(words)) {
+      if (words) sent.current.push(words);
+      return;
+    }
+    // It couldn't be sent: back in the box, unless something new was typed there.
+    setText((now) => now || words);
+    if (TYPED_COMMAND_RE.test(words)) setDismissed(words);
   };
 
   const hint = stoppingAgent

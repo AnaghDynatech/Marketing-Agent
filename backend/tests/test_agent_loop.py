@@ -529,3 +529,26 @@ def test_an_allowed_action_that_never_ran_is_not_run_later_without_asking(agent_
     assert rows[2].status == "complete" and rows[2].meta["confirm"]["interrupted"] is True
     history = model.calls[1]["messages"]
     assert any(NOT_RUN_INTERRUPTED in text_of(m) for m in history)
+
+
+def test_a_sent_message_is_saved_in_few_trips_to_the_database(agent_db):  # noqa: F811
+    """The person waits for it, and the database is remote: every statement counts."""
+    from sqlalchemy import event
+
+    chat = new_chat(agent_db, ADA)
+    use_model(text_response("Hi."))
+    turn(chat, ADA, text="Hello")
+    with agent_db() as s:
+        public_id, engine = s.get(AgentConversation, chat).public_id, s.get_bind()
+    ran: list[str] = []
+    event.listen(engine, "before_cursor_execute", lambda c, cur, sql, *a: ran.append(sql.split()[0]))
+    started = begin_turn(public_id, ADA, text="And again")  # by the id in the address, as the page sends it
+    assert ran == ["SELECT", "INSERT", "UPDATE", "INSERT"]
+    assert started.conversation_id == chat and started.message["content"][0]["text"] == "And again"
+    assert messages(agent_db, chat)[-1].parent_id == messages(agent_db, chat)[-2].id
+    with pytest.raises(TurnError) as e:
+        begin_turn(public_id, JOY, text="Let me in")
+    assert e.value.status_code == 404
+    with pytest.raises(TurnError) as e:
+        begin_turn("no-such-chat", ADA, text="Hello")
+    assert e.value.status_code == 404
