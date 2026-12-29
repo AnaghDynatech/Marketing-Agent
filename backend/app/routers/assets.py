@@ -255,4 +255,5 @@ def get_asset_file(filename: str) -> FileResponse:
     path = resolve_asset_path(filename)
     if not path.exists():
         raise HTTPException(status_code=404, detail="Asset file not found.")
-    return FileResponse(path)
+    # Every upload gets a name of its own, so a file never changes: the browser needs to read it only once.
+    return FileResponse(path, headers={"Cache-Control": "private, max-age=31536000, immutable"})

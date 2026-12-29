@@ -31,6 +31,9 @@ const FALLBACK_FOLD_CHARS = 200;
 // Up to this many versions the switcher is a row of buttons; more go in a list.
 const VERSION_BUTTONS = 6;
 
+// The `key` of a post shown from the browser's copy: the server has not answered yet.
+const FROM_COPY = "copy";
+
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** An edit the Assistant is writing, or has just written (`finished`) and the post is not read again yet. */
@@ -126,6 +129,12 @@ export function PostTab({
 }) {
   // The post as last read, and for which reloadKey: until a change is read again, the words written stay shown.
   const [detail, setDetail] = useState<{ post: api.ContentPostDetail; key: string } | null>(null);
+  const [openedFor, setOpenedFor] = useState<number | null>(null);
+  if (openedFor !== postId) {
+    setOpenedFor(postId);
+    const copy = postId === null || detail?.post.id === postId ? null : api.peekContentPost(postId);
+    if (copy) setDetail({ post: copy.data, key: FROM_COPY });
+  }
   const [error, setError] = useState<{ postId: number; text: string; gone: boolean } | null>(null);
   const [reloads, setReloads] = useState(0);
   const [picked, setPicked] = useState<{ key: string; version: number } | null>(null);
@@ -154,7 +163,11 @@ export function PostTab({
         onTopic?.(post.id, post.topic_id);
       })
       .catch((e) => {
-        if (current) setError({ postId, text: errorText(e), gone: e instanceof api.ApiError && e.status === 404 });
+        if (!current) return;
+        const gone = e instanceof api.ApiError && e.status === 404;
+        // A deleted post, or a copy the server didn't confirm, is not left on screen.
+        setDetail((d) => (gone || d?.key === FROM_COPY ? null : d));
+        setError({ postId, text: errorText(e), gone });
       });
     return () => {
       current = false;
@@ -237,6 +250,8 @@ export function PostTab({
 
   const scheduled = pf?.status === "Scheduled";
   const postable = scheduled || pf?.status === "Ready to post";
+  // Posting, scheduling and removing wait for the server's answer: a copy may say where the post was before.
+  const linkedinDisabled = requests.disabled || detail?.key === FROM_COPY;
   const pick = (n: number) => setPicked({ key: pickKey, version: n });
   const saving = Boolean(drafting && (drafting.done || drafting.finished) && typed === drafting.text);
   const live: LiveRewrite | null =
@@ -359,7 +374,7 @@ export function PostTab({
       <div className="ui-wp-actions">
         {postable && (
           <Button
-            disabled={requests.disabled}
+            disabled={linkedinDisabled}
             leftSection={<IconBrandLinkedin size={16} stroke={1.75} aria-hidden="true" />}
             onClick={() => requests.onPublish(loaded.id)}
           >
@@ -369,7 +384,7 @@ export function PostTab({
         {postable && (
           <Button
             variant="default"
-            disabled={requests.disabled}
+            disabled={linkedinDisabled}
             leftSection={<IconCalendarEvent size={16} stroke={1.75} aria-hidden="true" />}
             onClick={() => requests.onSchedule(loaded.id, loaded.topic_name ?? `Post ${loaded.id}`)}
           >
@@ -391,7 +406,7 @@ export function PostTab({
         {pf?.status === "Posted" && requests.onRemove && (
           <Button
             variant="danger"
-            disabled={requests.disabled}
+            disabled={linkedinDisabled}
             leftSection={<IconLinkOff size={16} stroke={1.75} aria-hidden="true" />}
             onClick={() => requests.onRemove?.(loaded.id)}
           >

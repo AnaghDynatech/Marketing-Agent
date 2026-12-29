@@ -39,7 +39,7 @@ export function ContentRules({
   onEditingChange?: (editing: boolean) => void;
 }) {
   const { token } = useAuth();
-  const [rules, setRules] = useState<api.ContentRules | null>(null);
+  const [rules, setRules] = useState(() => api.peekContentRules()?.data ?? null);
   const [error, setError] = useState<string | null>(null);
   const [reloads, setReloads] = useState(0);
   const [editing, setEditing] = useState<Editing | null>(null);

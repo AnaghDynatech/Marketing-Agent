@@ -20,6 +20,12 @@ interface Loaded {
   sources: api.TopicSources | null;
 }
 
+/** The browser's copy of a topic, shown while the server is asked; null without one. */
+function peekLoaded(topicId: number | null): Loaded | null {
+  const topic = topicId === null ? null : api.peekTopic(topicId);
+  return topic && { id: topic.data.id, topic: topic.data, sources: api.peekTopicSources(topic.data.id)?.data ?? null };
+}
+
 // The Topic tab of the work panel: the topic the chat is on (the one a post is made from, or the one the Assistant
 // looked at last), in full: its caption and brief with the sources each sentence is taken from, and its sources.
 export function TopicTab({
@@ -33,7 +39,12 @@ export function TopicTab({
   onSelectTopic: (topicId: number) => void;
 }) {
   const { token } = useAuth();
-  const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const [loaded, setLoaded] = useState(() => peekLoaded(topicId));
+  const [openedFor, setOpenedFor] = useState(topicId);
+  if (openedFor !== topicId) {
+    setOpenedFor(topicId);
+    setLoaded(peekLoaded(topicId));
+  }
   const [error, setError] = useState<{ id: number; text: string; gone: boolean } | null>(null);
   const [reloads, setReloads] = useState(0);
 
@@ -47,7 +58,9 @@ export function TopicTab({
         setError(null);
       })
       .catch((e) => {
-        if (current) setError({ id: topicId, text: errorText(e), gone: e instanceof api.ApiError && e.status === 404 });
+        if (!current) return;
+        setLoaded(null); // a copy is not left on screen as if the server had answered
+        setError({ id: topicId, text: errorText(e), gone: e instanceof api.ApiError && e.status === 404 });
       });
     return () => {
       current = false;

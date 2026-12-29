@@ -28,7 +28,8 @@ function roleSummary(users: api.User[]): string {
 
 export default function Admin() {
   const { token } = useAuth();
-  const [users, setUsers] = useState<api.User[] | null>(null); // null until the first load succeeds
+  // The browser's copy shows at once while the server is asked; null until there is one or the first load succeeds.
+  const [users, setUsers] = useState(() => api.peekUsers()?.data ?? null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<number | null>(null);
@@ -58,10 +59,12 @@ export default function Admin() {
   async function handleRoleChange(userId: number, role: string) {
     if (!token || users === null) return;
     const previous = users;
-    setUsers(users.map((u) => (u.id === userId ? { ...u, role } : u)));
+    const mark = () => setUsers((list) => list?.map((u) => (u.id === userId ? { ...u, role } : u)) ?? null);
+    mark();
     setSavingId(userId);
     try {
       await api.updateUserRole(token, userId, role);
+      mark(); // again: the list may have been read just before the change
       notify.success({ title: "Role updated", message: "Takes effect on their next refresh." });
     } catch (err) {
       setUsers(previous);

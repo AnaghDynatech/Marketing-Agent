@@ -28,7 +28,7 @@ from app.db.models import (
     Topic,
     User,
 )
-from app.routers import content
+from app.routers import assets, content
 
 
 @pytest.fixture
@@ -146,4 +146,16 @@ def test_the_browser_keeps_a_posts_image(monkeypatch, tmp_path):
     kept = client.get("/content/images/a.png")
     assert kept.content == b"png" and kept.headers["cache-control"] == "private, max-age=31536000, immutable"
     missing = client.get("/content/images/b.png")
+    assert missing.status_code == 404 and "cache-control" not in missing.headers
+
+
+def test_the_browser_keeps_a_brand_file(monkeypatch, tmp_path):
+    (tmp_path / "logo.png").write_bytes(b"png")
+    monkeypatch.setattr(assets, "resolve_asset_path", lambda name: tmp_path / name)
+    app = FastAPI()
+    app.include_router(assets.router)
+    client = TestClient(app)
+    kept = client.get("/assets/files/logo.png")
+    assert kept.content == b"png" and kept.headers["cache-control"] == "private, max-age=31536000, immutable"
+    missing = client.get("/assets/files/gone.png")
     assert missing.status_code == 404 and "cache-control" not in missing.headers

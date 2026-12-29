@@ -2,8 +2,8 @@
 // once while the server is asked for the newest answer. Copies live in this tab's memory only: a page reload, closing
 // the tab or signing out removes them.
 //
-// Only the paths listed here are kept. Everything else (chats, sign-in, notifications, admin pages, LinkedIn, links to
-// saved videos) is always read from the server and never kept.
+// Only the paths listed here are kept. Everything else (chats, sign-in, notifications, what waits for approval in a chat,
+// LinkedIn, links to saved videos) is always read from the server and never kept.
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -17,16 +17,20 @@ const KEPT: { path: RegExp; reuseMs: number }[] = [
   { path: /^\/topics\?/, reuseMs: 5 * SECOND },
   { path: /^\/sources\?/, reuseMs: 5 * SECOND },
   { path: /^\/assets$/, reuseMs: 5 * SECOND },
+  { path: /^\/content\/rules$/, reuseMs: 5 * SECOND },
   { path: /^\/content\/posts\/\d+$/, reuseMs: 0 },
   { path: /^\/content\/(selected|approval-requests)(\?|$)/, reuseMs: 0 },
   { path: /^\/topics\/own\?/, reuseMs: 0 },
+  { path: /^\/topics\/(\d+|selected)$/, reuseMs: 0 },
   { path: /^\/research\/topics\?/, reuseMs: 0 },
   { path: /^\/videos(\/(saved|approved|reviews))?\?/, reuseMs: 0 },
+  { path: /^\/assistant\/notes(\?|$)/, reuseMs: 0 }, // the notebook, shared by everyone; the chats are not kept
+  { path: /^\/admin\/(users$|activity\?|assistant\/(usage|runs)\?)/, reuseMs: 0 },
 ];
 
 // Changes that leave every kept answer as it was: chats (the Assistant page drops the copies itself when an agent
-// changed something), notifications, and sign-in (AuthContext drops them).
-const NOT_A_CHANGE = /^\/(assistant|notifications|auth)(\/|\?|$)/;
+// changed something), notifications, and sign-in (AuthContext drops them). A change to the notebook is a change.
+const NOT_A_CHANGE = /^\/(assistant(?!\/notes)|notifications|auth)(\/|\?|$)/;
 
 const MAX_COPIES = 60;
 const MAX_AGE_MS = 30 * MINUTE;
@@ -84,7 +88,8 @@ async function readAndKeep<T>(path: string, read: () => Promise<T>): Promise<T> 
   for (let again = false; ; again = true) {
     const before = { changes, session };
     const data = await read().catch((err: unknown) => {
-      if ((err as { status?: number } | null)?.status === 404) copies.delete(path); // gone: don't show its copy again
+      const status = (err as { status?: number } | null)?.status;
+      if (status === 404 || status === 403) copies.delete(path); // gone, or no longer theirs to see: not shown again
       throw err;
     });
     if (session !== before.session) return data;

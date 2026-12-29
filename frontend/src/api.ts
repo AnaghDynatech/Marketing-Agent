@@ -632,6 +632,10 @@ export function getTopicSources(topicId: number): Promise<TopicSources> {
   return request<TopicSources>(`/topics/${topicId}/sources`);
 }
 
+export function peekTopicSources(topicId: number): Copy<TopicSources> | null {
+  return peek(`/topics/${topicId}/sources`);
+}
+
 // ---- Video Agent: regular YouTube videos (never Shorts), 3 minutes or shorter, inside Dynatech's scope (never topics) ----
 
 export const DEFAULT_VIDEOS_PER_RUN = 3;
@@ -1133,9 +1137,17 @@ export function getTopic(token: string, topicId: number): Promise<TopicListItem>
   return request<TopicListItem>(`/topics/${topicId}`, {}, token);
 }
 
+export function peekTopic(topicId: number): Copy<TopicListItem> | null {
+  return peek(`/topics/${topicId}`);
+}
+
 /** The topics the signed-in person selected (the ones they like), the latest first. */
 export function getSelectedTopics(token: string): Promise<{ topic_ids: number[] }> {
   return request<{ topic_ids: number[] }>("/topics/selected", {}, token);
+}
+
+export function peekSelectedTopics(): Copy<{ topic_ids: number[] }> | null {
+  return peek("/topics/selected");
 }
 
 /** Selects a topic, or takes it off the person's selection; returns the selection as it is now. */
@@ -1358,6 +1370,10 @@ export function listUsers(token: string): Promise<User[]> {
   return request<User[]>("/admin/users", {}, token);
 }
 
+export function peekUsers(): Copy<User[]> | null {
+  return peek("/admin/users");
+}
+
 // ---- LinkedIn posting (backend app/linkedin.py; settings live in backend/.env) ----
 
 export type LinkedInState =
@@ -1462,15 +1478,24 @@ export interface ActivityPage {
 
 export type ActivityKind = "all" | "sign_ins" | "posting" | "notes" | "assistant";
 
-export function listActivity(
-  token: string,
-  filters: { kind: ActivityKind; userId: number | null; dateFrom: string | null; dateTo: string | null; page: number },
-): Promise<ActivityPage> {
-  const params = new URLSearchParams({ kind: filters.kind, page: String(filters.page) });
-  if (filters.userId !== null) params.set("user_id", String(filters.userId));
-  if (filters.dateFrom) params.set("date_from", filters.dateFrom);
-  if (filters.dateTo) params.set("date_to", filters.dateTo);
-  return request<ActivityPage>(`/admin/activity?${params}`, {}, token);
+export interface ActivityFilters {
+  kind: ActivityKind;
+  userId: number | null;
+  dateFrom: string | null;
+  dateTo: string | null;
+  page: number;
+}
+
+function activityPath({ kind, userId, dateFrom, dateTo, page }: ActivityFilters): string {
+  return `/admin/activity${query({ kind, page, user_id: userId, date_from: dateFrom, date_to: dateTo })}`;
+}
+
+export function listActivity(token: string, filters: ActivityFilters): Promise<ActivityPage> {
+  return request<ActivityPage>(activityPath(filters), {}, token);
+}
+
+export function peekActivity(filters: ActivityFilters): Copy<ActivityPage> | null {
+  return peek(activityPath(filters));
 }
 
 export function updateUserRole(token: string, userId: number, role: string): Promise<User> {
@@ -1504,6 +1529,10 @@ export function markAllNotificationsRead(token: string): Promise<{ ok: boolean }
 
 export function getContentConfig(): Promise<ContentConfig> {
   return request<ContentConfig>("/content/config");
+}
+
+export function peekContentConfig(): Copy<ContentConfig> | null {
+  return peek("/content/config");
 }
 
 export function regenerateVersion(
@@ -1736,6 +1765,10 @@ export interface AssetsConfig {
 
 export function getAssetsConfig(): Promise<AssetsConfig> {
   return request<AssetsConfig>("/assets/config");
+}
+
+export function peekAssetsConfig(): Copy<AssetsConfig> | null {
+  return peek("/assets/config");
 }
 
 export function listAssets(): Promise<AssetItem[]> {
@@ -2334,8 +2367,18 @@ export function assistantEventsUrl(runId: number, after = 0): string {
   return apiUrl(`/assistant/runs/${runId}/events?after=${after}`);
 }
 
-export function listAssistantNotes(token: string, includeArchived = false): Promise<AssistantNotebook> {
-  return request<AssistantNotebook>(`/assistant/notes${includeArchived ? "?include_archived=true" : ""}`, {}, token);
+export interface NotebookFilters {
+  includeArchived: boolean;
+}
+
+const notebookPath = (filters: NotebookFilters) => `/assistant/notes${filters.includeArchived ? "?include_archived=true" : ""}`;
+
+export function listAssistantNotes(token: string, filters: NotebookFilters): Promise<AssistantNotebook> {
+  return request<AssistantNotebook>(notebookPath(filters), {}, token);
+}
+
+export function peekAssistantNotes(filters: NotebookFilters): Copy<AssistantNotebook> | null {
+  return peek(notebookPath(filters));
 }
 
 export function createAssistantNote(
@@ -2403,6 +2446,10 @@ export interface ContentRules {
 
 export function getContentRules(token: string): Promise<ContentRules> {
   return request<ContentRules>("/content/rules", {}, token);
+}
+
+export function peekContentRules(): Copy<ContentRules> | null {
+  return peek("/content/rules");
 }
 
 export function changeContentSetting(
@@ -2488,15 +2535,32 @@ export interface AssistantRunsPage {
   items: AssistantRunRow[];
 }
 
-export function getAssistantUsage(token: string, days: number): Promise<AssistantUsage> {
-  return request<AssistantUsage>(`/admin/assistant/usage?days=${days}`, {}, token);
+export interface AssistantUsageFilters {
+  days: number;
 }
 
-export function getAssistantRuns(
-  token: string,
-  { days, userId, page }: { days: number; userId: number | null; page: number },
-): Promise<AssistantRunsPage> {
-  const params = new URLSearchParams({ days: String(days), page: String(page) });
-  if (userId !== null) params.set("user_id", String(userId));
-  return request<AssistantRunsPage>(`/admin/assistant/runs?${params}`, {}, token);
+export interface AssistantRunsFilters {
+  days: number;
+  userId: number | null;
+  page: number;
+}
+
+const assistantUsagePath = ({ days }: AssistantUsageFilters) => `/admin/assistant/usage${query({ days })}`;
+const assistantRunsPath = ({ days, userId, page }: AssistantRunsFilters) =>
+  `/admin/assistant/runs${query({ days, page, user_id: userId })}`;
+
+export function getAssistantUsage(token: string, filters: AssistantUsageFilters): Promise<AssistantUsage> {
+  return request<AssistantUsage>(assistantUsagePath(filters), {}, token);
+}
+
+export function peekAssistantUsage(filters: AssistantUsageFilters): Copy<AssistantUsage> | null {
+  return peek(assistantUsagePath(filters));
+}
+
+export function getAssistantRuns(token: string, filters: AssistantRunsFilters): Promise<AssistantRunsPage> {
+  return request<AssistantRunsPage>(assistantRunsPath(filters), {}, token);
+}
+
+export function peekAssistantRuns(filters: AssistantRunsFilters): Copy<AssistantRunsPage> | null {
+  return peek(assistantRunsPath(filters));
 }

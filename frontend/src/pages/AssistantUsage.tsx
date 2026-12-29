@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button, Select, Table } from "@mantine/core";
 import { IconChartBar, IconMessageChatbot, IconRefresh, IconSelector, IconUser } from "@tabler/icons-react";
 import { useAuth } from "../auth/AuthContext";
 import * as api from "../api";
 import { ApiError } from "../api";
 import { formatDate, formatDateTime, formatRelative } from "../lib/format";
+import type { Copy } from "../lib/cache";
 import { roleLabel } from "../lib/status";
+import { useKeptList } from "../lib/useKeptList";
 import { Avatar } from "../components/ui/Avatar";
 import { ChoiceBar } from "../components/ui/ChoiceBar";
 import { EmptyPanel } from "../components/ui/EmptyPanel";
@@ -48,16 +50,21 @@ function took(seconds: number | null): string {
   return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
 }
 
-/** Load something for the page; `key` changes when what to load changes. `loadedAt`: when the data arrived (for
- * "22m ago"). */
-function useLoad<T>(load: (() => Promise<T>) | null, key: string) {
-  const [data, setData] = useState<T | null>(null);
+/** Load something for the page: the browser's copy for `filters` at once, then the server's answer. `key` changes when
+ * what to load changes. `loadedAt`: when the data arrived (for "22m ago"). */
+function useLoad<F extends object, T>(
+  filters: F,
+  peek: (filters: F) => Copy<T> | null,
+  load: ((filters: F) => Promise<T>) | null,
+  key: string,
+) {
+  const [data, setData] = useKeptList(filters, peek);
   const [loadedAt, setLoadedAt] = useState(() => Date.now());
   const [answered, setAnswered] = useState<{ key: string; error: string | null } | null>(null);
   useEffect(() => {
     if (!load) return;
     let cancelled = false;
-    load().then(
+    load(filters).then(
       (result) => {
         if (cancelled) return;
         setData(result);
@@ -88,9 +95,18 @@ export default function AssistantUsage() {
   const days = Number(range);
   const userId = person === EVERYONE ? null : Number(person);
 
-  const usage = useLoad(token ? () => api.getAssistantUsage(token, days) : null, `${range}|${reloadKey}|${token}`);
+  const usageFilters = useMemo<api.AssistantUsageFilters>(() => ({ days }), [days]);
+  const usage = useLoad(
+    usageFilters,
+    api.peekAssistantUsage,
+    token ? (filters) => api.getAssistantUsage(token, filters) : null,
+    `${range}|${reloadKey}|${token}`,
+  );
+  const runsFilters = useMemo<api.AssistantRunsFilters>(() => ({ days, userId, page }), [days, userId, page]);
   const replies = useLoad(
-    token ? () => api.getAssistantRuns(token, { days, userId, page }) : null,
+    runsFilters,
+    api.peekAssistantRuns,
+    token ? (filters) => api.getAssistantRuns(token, filters) : null,
     `${range}|${person}|${page}|${reloadKey}|${token}`,
   );
 
@@ -391,6 +407,18 @@ export default function AssistantUsage() {
         }
       />
       <PageBody>
+        {((usage.error && usage.data) || (replies.error && replies.data)) && (
+          <Notice
+            tone="error"
+            action={
+              <Button variant="default" onClick={refresh} loading={usage.loading || replies.loading}>
+                Retry
+              </Button>
+            }
+          >
+            Couldn't load the newest usage, so this may be out of date. {usage.error ?? replies.error}
+          </Notice>
+        )}
         {banner}
         <TableCard
           title="People"

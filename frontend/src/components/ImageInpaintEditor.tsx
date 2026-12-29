@@ -146,6 +146,13 @@ const SHORTCUTS = [
   },
 ];
 
+/** The brand assets that can be pasted exactly: raster files only. None until both are read. */
+function rasterAssets(items?: api.AssetItem[], config?: api.AssetsConfig): api.AssetItem[] {
+  const plain = (extension: string) => extension.toLowerCase().replace(/^\./, "");
+  const raster = new Set(config?.raster_extensions.map(plain));
+  return items?.filter((a) => raster.has(plain(a.file_extension))) ?? [];
+}
+
 function toCanvasCoords(e: { clientX: number; clientY: number }, canvas: HTMLCanvasElement): Point {
   const rect = canvas.getBoundingClientRect();
   const scaleX = canvas.width / rect.width;
@@ -294,7 +301,7 @@ export default function ImageInpaintEditor({
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [showAllHistory, setShowAllHistory] = useState(false);
-  const [assets, setAssets] = useState<api.AssetItem[]>([]);
+  const [assets, setAssets] = useState(() => rasterAssets(api.peekAssets()?.data, api.peekAssetsConfig()?.data));
 
   const { stageRef, zoom, zoomIn, zoomOut, fitToStage } = useStageZoom(dims, RESERVE);
   const effectiveTool: Tool = spaceHeld ? "hand" : tool;
@@ -303,10 +310,7 @@ export default function ImageInpaintEditor({
   // Brand assets that can be pasted exactly (raster files only).
   useEffect(() => {
     Promise.all([api.listAssets(), api.getAssetsConfig()])
-      .then(([items, config]) => {
-        const raster = new Set(config.raster_extensions.map((e) => e.toLowerCase().replace(/^\./, "")));
-        setAssets(items.filter((a) => raster.has(a.file_extension.toLowerCase().replace(/^\./, ""))));
-      })
+      .then(([items, config]) => setAssets(rasterAssets(items, config)))
       .catch(() => setAssets([]));
   }, []);
 

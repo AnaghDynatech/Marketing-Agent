@@ -35,7 +35,28 @@ function desktopFoldChars(): Promise<number> {
   return foldCharsRequest;
 }
 
-type Loaded = { key: string; version: api.ContentVersion | null; foldChars: number; error: string | null };
+type Loaded = {
+  key: string;
+  version: api.ContentVersion | null;
+  foldChars: number;
+  error: string | null;
+  /** Shown from the browser's copy: the server has not answered yet. */
+  copy?: boolean;
+};
+
+function findVersion(post: api.ContentPostDetail, versionNumber: number | null, platformName: string | null) {
+  const platform =
+    post.platforms.find((p) => p.platform === platformName) ?? (platformName ? undefined : post.platforms[0]);
+  return platform?.versions.find((v) => v.version_number === versionNumber) ?? null;
+}
+
+/** The version from the browser's copy of the post; null when there is none, or it doesn't have the version. */
+function peekVersion(postId: number, versionNumber: number | null, platformName: string | null, key: string): Loaded | null {
+  const post = api.peekContentPost(postId)?.data;
+  const version = post ? findVersion(post, versionNumber, platformName) : null;
+  const foldChars = api.peekContentConfig()?.data.fold_desktop_chars ?? DEFAULT_FOLD_CHARS;
+  return version && { key, version, foldChars, error: null, copy: true };
+}
 
 async function loadVersion(
   postId: number,
@@ -45,10 +66,7 @@ async function loadVersion(
 ): Promise<Loaded> {
   try {
     const [post, foldChars] = await Promise.all([api.getContentPost(postId), desktopFoldChars()]);
-    const platform =
-      post.platforms.find((p) => p.platform === platformName) ?? (platformName ? undefined : post.platforms[0]);
-    const version = platform?.versions.find((v) => v.version_number === versionNumber) ?? null;
-    return { key, version, foldChars, error: null };
+    return { key, version: findVersion(post, versionNumber, platformName), foldChars, error: null };
   } catch (err) {
     return {
       key,
@@ -85,6 +103,14 @@ export function PostVersionDialog({
   const versionNumber = shown?.versionNumber ?? null;
   const platform = shown?.platform ?? null;
   const key = shown ? `${shown.key}:${attempt}` : "";
+
+  // The browser's copy shows at once; the effect below always asks the server, and its answer (or error) replaces it.
+  const [openedFor, setOpenedFor] = useState("");
+  if (opened && postId !== null && openedFor !== key) {
+    setOpenedFor(key);
+    const copy = peekVersion(postId, versionNumber, platform, key);
+    if (copy) setLoaded(copy);
+  }
 
   useEffect(() => {
     if (!opened || postId === null) return;
@@ -158,7 +184,7 @@ export function PostVersionDialog({
         {shown && (
           <>
             <p className="ui-dialog-lede">{lede}</p>
-            <div className="ui-review-preview" aria-busy={!result}>
+            <div className="ui-review-preview" aria-busy={!result || result.copy}>
               {body}
             </div>
             <div className="ui-dialog-footer" data-sticky>

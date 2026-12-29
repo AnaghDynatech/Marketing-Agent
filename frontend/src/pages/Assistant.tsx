@@ -49,6 +49,7 @@ import { useAssistantRun } from "../lib/useAssistantRun";
 import { useChatFiles } from "../lib/useChatFiles";
 import { useReviewDecision } from "../components/useReviewDecision";
 import { useChatVideos } from "../lib/useChatVideos";
+import { useKeptList } from "../lib/useKeptList";
 import { usePendingReviews } from "../lib/usePendingReviews";
 import { scheduleChecks, useScheduleChecks } from "../lib/useScheduleChecks";
 
@@ -81,9 +82,10 @@ export default function Assistant() {
   const [chatsError, setChatsError] = useState<string | null>(null);
   const [chat, setChat] = useState<api.AssistantChatDetail | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
-  const [notebook, setNotebook] = useState<api.AssistantNotebook | null>(null);
   const [notebookError, setNotebookError] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
+  const notebookFilters = useMemo<api.NotebookFilters>(() => ({ includeArchived: showArchived }), [showArchived]);
+  const [notebook, setNotebook] = useKeptList(notebookFilters, api.peekAssistantNotes);
   const [sending, setSending] = useState(false);
   // What was just sent, shown in the chat until the server has saved it.
   const [outgoing, setOutgoing] = useState<Outgoing | null>(null);
@@ -135,15 +137,18 @@ export default function Assistant() {
   const loadNotebook = useCallback(async () => {
     if (!token) return;
     try {
-      setNotebook(await api.listAssistantNotes(token, showArchived));
+      setNotebook(await api.listAssistantNotes(token, notebookFilters));
       setNotebookError(null);
     } catch (e) {
       setNotebookError(`Couldn't load the notebook. ${errorText(e)}`);
     }
-  }, [token, showArchived]);
+  }, [token, notebookFilters, setNotebook]);
 
   // The topics the person selected (the ones they like), the same in every chat.
-  const [selectedTopics, setSelectedTopics] = useState<ReadonlySet<number> | null>(null);
+  const [selectedTopics, setSelectedTopics] = useState<ReadonlySet<number> | null>(() => {
+    const copy = api.peekSelectedTopics();
+    return copy && new Set(copy.data.topic_ids);
+  });
   const loadSelected = useCallback(async () => {
     if (!token) return;
     try {
@@ -164,6 +169,7 @@ export default function Assistant() {
     mark(selected); // at once; put back if it can't be saved
     try {
       await api.selectTopic(token, topicId, selected);
+      mark(selected); // again: the selection may have been read just before the change
     } catch (e) {
       mark(!selected);
       notify.error({ title: "Couldn't save your selection", message: errorText(e) });
@@ -193,8 +199,10 @@ export default function Assistant() {
         if (noteId !== undefined) {
           setNewNotes((prev) => ({ chat, ids: new Set([...(prev.chat === chat ? prev.ids : []), noteId]) }));
         }
+        dropCopies();
         void loadNotebook(); // a content setting too: the notebook's Content rules read it again
       } else if (event.type === "selection_updated" || (event.type === "card" && event.card.kind === "topics")) {
+        if (event.type === "selection_updated") dropCopies();
         void loadSelected();
       }
     },

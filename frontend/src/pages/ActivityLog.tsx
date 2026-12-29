@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Button, Popover, SegmentedControl, Select, Table } from "@mantine/core";
 import { DatePicker } from "@mantine/dates";
@@ -8,6 +8,7 @@ import * as api from "../api";
 import { ApiError } from "../api";
 import { formatDate, formatDateTime, formatRelative } from "../lib/format";
 import { dayRange, todayIST, type DateRange, type DayRangeChoice } from "../lib/dateRange";
+import { useKeptList } from "../lib/useKeptList";
 import { Avatar } from "../components/ui/Avatar";
 import { ChoiceBar } from "../components/ui/ChoiceBar";
 import { EmptyPanel } from "../components/ui/EmptyPanel";
@@ -47,13 +48,18 @@ export default function ActivityLog() {
   const beforeCustom = useRef<DayRangeChoice>("7d");
   const [page, setPage] = useState(1);
   const [reloadKey, setReloadKey] = useState(0);
-  const [people, setPeople] = useState<api.User[]>([]);
+  const [people, setPeople] = useState(() => api.peekUsers()?.data ?? []);
 
-  const [data, setData] = useState<api.ActivityPage | null>(null);
+  const [dateFrom, dateTo] = dayRange(when, customRange);
+  const asked = useMemo<api.ActivityFilters>(
+    () => ({ kind, userId: person === EVERYONE ? null : Number(person), dateFrom, dateTo, page }),
+    [kind, person, dateFrom, dateTo, page],
+  );
+  // The browser's copy of these filters shows at once; the effect below always asks the server.
+  const [data, setData] = useKeptList(asked, api.peekActivity);
   const [loadedAt, setLoadedAt] = useState(() => Date.now()); // "22m ago" counts from when the rows arrived
   // Which query the current `data` / error answer; `loading` is derived from it.
   const [answered, setAnswered] = useState<{ key: string; error: string | null } | null>(null);
-  const [dateFrom, dateTo] = dayRange(when, customRange);
   const queryKey = [kind, person, dateFrom, dateTo, page, reloadKey].join("|");
   const loading = answered?.key !== queryKey;
   const loadError = answered?.error ?? null;
@@ -62,7 +68,7 @@ export default function ActivityLog() {
     if (!token) return;
     let cancelled = false;
     api
-      .listActivity(token, { kind, userId: person === EVERYONE ? null : Number(person), dateFrom, dateTo, page })
+      .listActivity(token, asked)
       .then(
         (result) => {
           if (cancelled) return;
@@ -78,11 +84,11 @@ export default function ActivityLog() {
     return () => {
       cancelled = true;
     };
-  }, [token, queryKey, kind, person, dateFrom, dateTo, page]);
+  }, [token, queryKey, asked, setData]);
 
   useEffect(() => {
     if (!token) return;
-    api.listUsers(token).then(setPeople, () => setPeople([]));
+    api.listUsers(token).then(setPeople, () => undefined); // the filter then has only the people it knows
   }, [token]);
 
   function changeWhen(v: DayRangeChoice) {
@@ -362,6 +368,20 @@ export default function ActivityLog() {
             ) : undefined
           }
         >
+          {loadError && data !== null && (
+            <div className="ui-table-card-pad">
+              <Notice
+                tone="error"
+                action={
+                  <Button variant="default" onClick={refresh} loading={loading}>
+                    Retry
+                  </Button>
+                }
+              >
+                Couldn't load the newest activity, so this may be out of date. {loadError}
+              </Notice>
+            </div>
+          )}
           {body}
         </TableCard>
       </PageBody>
