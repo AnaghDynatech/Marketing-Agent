@@ -1,10 +1,21 @@
 import { useId, useState } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@mantine/core";
-import { IconArrowRight, IconBrandYoutube, IconPlayerPlayFilled, IconRefresh, IconTextCaption } from "@tabler/icons-react";
-import type { AssistantFoundVideo, AssistantVideosCard } from "../../api";
-import { formatDate, formatDuration } from "../../lib/format";
-import { isPostableVideo, plural } from "../../lib/savedVideos";
+import {
+  IconArrowRight,
+  IconBrandLinkedin,
+  IconBrandYoutube,
+  IconCalendarEvent,
+  IconChevronDown,
+  IconLinkOff,
+  IconMovie,
+  IconPlayerPlay,
+  IconPlayerPlayFilled,
+  IconRefresh,
+} from "@tabler/icons-react";
+import type { AssistantFoundVideo, AssistantVideosCard, SavedVideo, VideoItem } from "../../api";
+import { formatDate, formatDateTime, formatDuration } from "../../lib/format";
+import { couldNotPost, isPostableVideo, plural, savedDetails } from "../../lib/savedVideos";
 import { videoStatusValue } from "../../lib/status";
 import type { ChatVideos } from "../../lib/useChatVideos";
 import { SaveVideoCell } from "../SaveVideoCell";
@@ -53,6 +64,132 @@ export function VideoAction({ video, videos }: { video: AssistantFoundVideo; vid
   );
 }
 
+// Where a saved video stands: its status first (what went wrong or is under way takes its place), then its time.
+function VideoState({ saved }: { saved: SavedVideo }) {
+  const attempt = saved.review_stage === "posted" ? null : saved.publish_attempt;
+  const refused = couldNotPost(saved);
+  let details = savedDetails(saved);
+  if (saved.review_stage === "posted") {
+    details = [formatDateTime(saved.posted_at), saved.posted_by && `by ${saved.posted_by}`].filter(Boolean).join(" ");
+  } else if (saved.review_stage === "scheduled" && saved.scheduled_for) {
+    details = formatDateTime(saved.scheduled_for);
+  }
+  return (
+    <>
+      <div className="ui-found-state">
+        {attempt?.state === "Sending" ? (
+          <StatusChip tone="info" label="Publishing…" />
+        ) : attempt?.state === "Unknown" ? (
+          <StatusChip tone="warning" label="Check LinkedIn" />
+        ) : refused ? (
+          <StatusChip tone="danger" label="Couldn't post" />
+        ) : (
+          <StatusChip kind="video" value={videoStatusValue(saved)} />
+        )}
+        {details && <span>{details}</span>}
+      </div>
+      {refused && attempt?.message && (
+        <p className="ui-found-problem" title={attempt.message}>
+          {attempt.message}
+        </p>
+      )}
+    </>
+  );
+}
+
+// What can be done with a saved video now, in words: Preview, Post and Schedule once the Director approved it, or the
+// post on LinkedIn once it is there.
+function SavedActions({ video, saved, videos }: { video: VideoItem; saved: SavedVideo; videos: ChatVideos }) {
+  const posted = saved.review_stage === "posted";
+  const attempt = saved.publish_attempt?.state;
+  const removeLabel = saved.removable_on_linkedin ? "Remove from LinkedIn" : "Move back to Ready to post";
+  return (
+    <>
+      <Button
+        variant="default"
+        size="sm"
+        leftSection={<IconPlayerPlay size={16} stroke={1.75} aria-hidden="true" />}
+        onClick={() => videos.onPreview(video)}
+        aria-label={`Preview “${video.title}”`}
+      >
+        Preview
+      </Button>
+      {isPostableVideo(saved) && (
+        <Button
+          variant="default"
+          size="sm"
+          leftSection={<IconBrandLinkedin size={16} stroke={1.75} aria-hidden="true" />}
+          onClick={() => videos.onPost(video)}
+          aria-label={`Post “${video.title}” on LinkedIn`}
+        >
+          Post
+        </Button>
+      )}
+      {isPostableVideo(saved) && attempt !== "Sending" && attempt !== "Unknown" && (
+        <Button
+          variant="default"
+          size="sm"
+          leftSection={<IconCalendarEvent size={16} stroke={1.75} aria-hidden="true" />}
+          onClick={() => videos.onSchedule(video)}
+          aria-label={`${saved.scheduled_for ? "Change the time of" : "Schedule"} “${video.title}”`}
+        >
+          {saved.scheduled_for ? "Change time" : "Schedule"}
+        </Button>
+      )}
+      {posted && saved.post_url && (
+        <Button
+          component="a"
+          href={saved.post_url}
+          target="_blank"
+          rel="noreferrer"
+          variant="default"
+          size="sm"
+          leftSection={<IconBrandLinkedin size={16} stroke={1.75} aria-hidden="true" />}
+        >
+          View post
+          <span className="sr-only"> of {video.title} (opens in a new tab)</span>
+        </Button>
+      )}
+      {posted && videos.onRemove && (
+        <IconButton danger label={removeLabel} aria-label={`${removeLabel}: “${video.title}”`} onClick={() => videos.onRemove?.(video)}>
+          <IconLinkOff size={18} stroke={1.75} aria-hidden="true" />
+        </IconButton>
+      )}
+    </>
+  );
+}
+
+// A still of the video with its length: a click opens the preview. A plain tile until the video is saved.
+function VideoStill({ video: v, videos }: { video: AssistantFoundVideo; videos: ChatVideos }) {
+  const now = videos.byId.get(v.id);
+  const length = v.duration_seconds !== null && (
+    <span className="ui-saved-badge ui-found-still-length">{formatDuration(v.duration_seconds)}</span>
+  );
+  if (now?.saved?.status === "ready") {
+    return (
+      <button
+        type="button"
+        className="ui-saved-poster ui-found-still"
+        onClick={() => videos.onPreview(now)}
+        aria-label={`Preview “${v.title}”`}
+      >
+        <VideoPoster url={now.saved.poster_url} />
+        <span className="ui-saved-play" aria-hidden="true">
+          <IconPlayerPlayFilled size={14} />
+        </span>
+        {length}
+      </button>
+    );
+  }
+  if (!now && !videos.loaded && !videos.failed) return <span className="ui-sk ui-found-still" aria-hidden="true" />;
+  return (
+    <span className="ui-found-still" data-empty="" aria-hidden="true">
+      <IconMovie size={24} stroke={1.5} />
+      {length}
+    </span>
+  );
+}
+
 function VideoRow({
   video: v,
   rank,
@@ -63,7 +200,7 @@ function VideoRow({
 }: {
   video: AssistantFoundVideo;
   rank: number;
-  /** Shows a still of the video in place of its number; a click on it opens the preview. */
+  /** Shows a still of the video in place of its number. */
   still: boolean;
   videos: ChatVideos;
   onWriteCaption: () => void;
@@ -74,65 +211,52 @@ function VideoRow({
   const now = videos.byId.get(v.id);
   const saved = now?.saved?.status === "ready" ? now.saved : null;
   return (
-    <li className="ui-found-row" data-still={still || undefined}>
-      {!still ? (
+    <li className="ui-found-row ui-found-video" data-still={still || undefined}>
+      {still ? (
+        <VideoStill video={v} videos={videos} />
+      ) : (
         <span className="ui-found-rank" aria-hidden="true">
           {rank}
         </span>
-      ) : now && saved ? (
-        <button
-          type="button"
-          className="ui-saved-poster ui-found-still"
-          onClick={() => videos.onPreview(now)}
-          aria-label={`Preview “${v.title}”`}
-        >
-          <VideoPoster url={saved.poster_url} />
-          <span className="ui-saved-play" aria-hidden="true">
-            <IconPlayerPlayFilled size={14} />
-          </span>
-        </button>
-      ) : (
-        <span className="ui-saved-poster ui-saved-poster-empty ui-found-still" aria-hidden="true">
-          <IconBrandYoutube size={22} stroke={1.5} />
-        </span>
       )}
       <div className="ui-found-text">
-        <a className="ui-found-name" href={v.url} target="_blank" rel="noreferrer">
+        <a className="ui-found-name ui-found-clamp" href={v.url} target="_blank" rel="noreferrer" title={v.title}>
           {v.title}
           <span className="sr-only"> (opens YouTube in a new tab)</span>
         </a>
         <div className="ui-found-meta">
           <span>{v.channel}</span>
-          {v.duration_seconds !== null && <span>{formatDuration(v.duration_seconds)}</span>}
+          {!still && v.duration_seconds !== null && <span>{formatDuration(v.duration_seconds)}</span>}
           {v.published_at && <span>Uploaded {formatDate(v.published_at)}</span>}
-          {/* The buttons show the other states; one that can be posted has Post there instead. */}
-          {still && saved && isPostableVideo(saved) && <StatusChip kind="video" value={videoStatusValue(saved)} />}
         </div>
+        {saved && <VideoState saved={saved} />}
       </div>
       <div className="ui-found-action">
+        {now && saved ? <SavedActions video={now} saved={saved} videos={videos} /> : <VideoAction video={v} videos={videos} />}
         {now && (
-          <IconButton
-            label={open ? "Hide caption" : "Show caption"}
-            aria-label={`${open ? "Hide" : "Show"} the caption of ${v.title}`}
+          <Button
+            variant="subtle"
+            size="sm"
+            className="ui-found-caption-toggle"
+            aria-label={`${open ? "Hide" : "Show"} the caption of “${v.title}”`}
             aria-expanded={open}
             aria-controls={open ? captionId : undefined}
-            className="ui-found-caption-toggle"
+            rightSection={<IconChevronDown size={16} stroke={1.75} aria-hidden="true" />}
             onClick={() => setOpen((o) => !o)}
           >
-            <IconTextCaption size={18} stroke={1.75} aria-hidden="true" />
-          </IconButton>
+            Caption
+          </Button>
         )}
-        <VideoAction video={v} videos={videos} />
       </div>
       {open && now && <VideoRowCaption id={captionId} video={now} videos={videos} onWrite={onWriteCaption} busy={busy} />}
     </li>
   );
 }
 
-// The videos a Video Agent run kept, the ones the Assistant is saving, or the ones the person asked to see (with a still
-// of each), in the chat: each opens on YouTube and can be
-// saved, previewed (with its LinkedIn caption to write and send for approval) and, once approved, posted or scheduled here; the
-// caption icon shows its caption under the row, with Send for approval. Under them, the videos the run left out and why.
+// The videos a Video Agent run kept, the ones the Assistant is saving, or the ones the person asked to see (the last two
+// with a still of each), in the chat. Every row reads the same way: the title (opens YouTube), where it is from, where it
+// stands now, then what can be done with it. Caption opens the video's caption under the row, with Send for approval.
+// Under them, the videos the run left out and why.
 export function VideosCard({
   card,
   videos,
@@ -197,7 +321,7 @@ export function VideosCard({
               key={v.id}
               video={v}
               rank={i + 1}
-              still={listed}
+              still={saving || listed}
               videos={videos}
               onWriteCaption={() => onWriteCaption(v.id)}
               busy={busy}
