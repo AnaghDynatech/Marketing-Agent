@@ -152,12 +152,25 @@ def test_read_post_shows_versions_reviews_and_image_text(seeded):
 
 
 def test_list_videos_with_their_state(seeded):
-    out, text = call("list_videos", {})
-    assert out.summary == "Found 1 video"
+    out, text = call("list_videos", {"show": False})
+    assert out.summary == "Found 1 video" and not out.cards
     assert "[video 20]" in text and "12:34" in text and "saved, caption waiting for marketing review" in text
     assert "[video 21]" not in text
-    _, text = call("list_videos", {"days": 365})
+    _, text = call("list_videos", {"show": False, "days": 365})
     assert "[video 21]" in text and "kept by the Video Agent, not saved" in text
+
+
+def test_videos_the_person_asked_to_see_come_in_a_card(seeded):
+    out, text = call("list_videos", {"show": True})
+    card = out.cards[0]
+    assert (card["kind"], card["made"], card["total"], card["all_saved"], card["notes"]) == ("videos", "listed", 1, True, [])
+    assert card["videos"][0]["id"] == 20 and card["videos"][0]["duration_seconds"] == 754
+    assert "[video 20]" in text and "don't list them again" in text
+    card = call("list_videos", {"show": True, "days": 365})[0].cards[0]
+    assert [v["id"] for v in card["videos"]] == [20, 21] and not card["all_saved"]
+    card = call("list_videos", {"show": True, "days": 365, "limit": 1})[0].cards[0]
+    assert (len(card["videos"]), card["total"], card["notes"]) == (1, 2, ["Showing the newest 1 of 2."])
+    assert not call("list_videos", {"show": True, "query": "nothing like this"})[0].cards
 
 
 def test_read_video_transcript_in_parts(seeded):

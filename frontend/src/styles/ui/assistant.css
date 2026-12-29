@@ -614,6 +614,23 @@
   padding: 12px 16px;
   border-top: 1px solid var(--border-default);
 }
+/* A listed video: a still of it (a click opens the preview) in place of its number */
+.ui-found-row[data-still] {
+  grid-template-columns: 112px minmax(0, 1fr) auto;
+  column-gap: 12px;
+}
+.ui-found-still.ui-saved-poster {
+  width: 112px;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 8px;
+  background-color: var(--surface-media);
+}
+.ui-found-still .ui-saved-play {
+  width: 28px;
+  height: 28px;
+}
 .ui-found-rank {
   font-size: 13px;
   font-weight: 600;
@@ -770,6 +787,18 @@ a.ui-found-name {
   display: grid;
   gap: 8px;
   min-height: 96px;
+}
+/* A video with its still leaves less room: its buttons go under the text sooner */
+@container (max-width: 640px) {
+  .ui-found-row[data-still] {
+    grid-template-columns: 112px minmax(0, 1fr);
+  }
+  .ui-found-row[data-still] .ui-found-action {
+    grid-column: 2;
+    align-items: center;
+    justify-self: start;
+    margin-top: 6px;
+  }
 }
 /* Narrow: the buttons go under the topic's text */
 @container (max-width: 480px) {

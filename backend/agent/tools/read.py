@@ -416,16 +416,24 @@ def _duration(seconds: int | None) -> str:
     "description contain all its words.",
     obj(
         {
+            "show": {
+                "type": "boolean",
+                "description": "true when the person wants to see the videos or choose one; false when you only look "
+                               "something up for yourself",
+            },
             "query": STR,
             "days": {"type": "integer", "minimum": 1, "maximum": 365, "description": "Uploaded in the last N days (default 60)"},
             "saved_only": {"type": "boolean", "description": "Only videos saved for posting"},
             "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Default 20"},
         },
-        [],
+        ["show"],
     ),
     label=lambda a: f"Looking up videos about “{a['query']}”" if a.get("query") else "Looking up videos",
 )
 def t_list_videos(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
+    from agent.tools.videos import videos_card
+    from video_agent.agent import video_item
+
     days, limit, words = a.get("days") or 60, a.get("limit") or 20, _words(a.get("query"))
     since = _since(days)
     with store.get_session() as s:
@@ -447,11 +455,28 @@ def t_list_videos(ctx: ToolContext, a: dict[str, Any]) -> ToolOutcome:
             f" · {_video_state(saved.get(v.id), reviews.get(v.id))}"
             for v in picked[:limit]
         ]
+        items = [video_item(v) for v in picked[:limit]] if a["show"] else []
     scope = f" matching “{a['query']}”" if words else ""
     if not lines:
         return ToolOutcome.text(f"No videos{scope} uploaded in the last {days} days.", summary="No videos found")
     more = f" (showing {limit})" if len(picked) > limit else ""
-    return ToolOutcome.text(f"{len(picked)} video(s){scope}{more}:\n" + "\n".join(lines), summary=_found(len(picked), "video"))
+    text = f"{len(picked)} video(s){scope}{more}:\n" + "\n".join(lines)
+    if not items:
+        return ToolOutcome.text(text, summary=_found(len(picked), "video"))
+    notes = [f"Showing the newest {limit} of {len(picked)}."] if len(picked) > limit else []
+    all_saved = all(v["id"] in saved for v in items)
+    return ToolOutcome.text(
+        text + "\n\n" + VIDEOS_IN_CARD,
+        summary=_found(len(picked), "video"),
+        cards=[{**videos_card("listed", items, notes=notes), "total": len(picked), "all_saved": all_saved}],
+    )
+
+
+VIDEOS_IN_CARD = (
+    "The person sees these videos in a card: each saved one has a Preview button, which opens it in a popup with its "
+    "caption, and buttons to post or schedule it once it is approved. So don't list them again, and never ask for a "
+    "video's id: one short sentence is enough."
+)
 
 
 @register(

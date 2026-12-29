@@ -1,15 +1,18 @@
 import { useId, useState } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@mantine/core";
-import { IconArrowRight, IconBrandYoutube, IconRefresh, IconTextCaption } from "@tabler/icons-react";
+import { IconArrowRight, IconBrandYoutube, IconPlayerPlayFilled, IconRefresh, IconTextCaption } from "@tabler/icons-react";
 import type { AssistantFoundVideo, AssistantVideosCard } from "../../api";
 import { formatDate, formatDuration } from "../../lib/format";
-import { plural } from "../../lib/savedVideos";
+import { isPostableVideo, plural } from "../../lib/savedVideos";
+import { videoStatusValue } from "../../lib/status";
 import type { ChatVideos } from "../../lib/useChatVideos";
 import { SaveVideoCell } from "../SaveVideoCell";
 import { Disclosure } from "../ui/Disclosure";
 import { IconButton } from "../ui/IconButton";
 import { LeftOutLine } from "../ui/ListNotice";
+import { StatusChip } from "../ui/StatusChip";
+import { VideoPoster } from "../VideoPoster";
 import { VideoRowCaption } from "./VideoRowCaption";
 
 // Where the video is now: Save, its progress, Preview, Post or Posted, as on the Video Agent page, and Schedule.
@@ -53,12 +56,15 @@ export function VideoAction({ video, videos }: { video: AssistantFoundVideo; vid
 function VideoRow({
   video: v,
   rank,
+  still,
   videos,
   onWriteCaption,
   busy,
 }: {
   video: AssistantFoundVideo;
   rank: number;
+  /** Shows a still of the video in place of its number; a click on it opens the preview. */
+  still: boolean;
   videos: ChatVideos;
   onWriteCaption: () => void;
   busy: boolean;
@@ -66,11 +72,30 @@ function VideoRow({
   const [open, setOpen] = useState(false);
   const captionId = useId();
   const now = videos.byId.get(v.id);
+  const saved = now?.saved?.status === "ready" ? now.saved : null;
   return (
-    <li className="ui-found-row">
-      <span className="ui-found-rank" aria-hidden="true">
-        {rank}
-      </span>
+    <li className="ui-found-row" data-still={still || undefined}>
+      {!still ? (
+        <span className="ui-found-rank" aria-hidden="true">
+          {rank}
+        </span>
+      ) : now && saved ? (
+        <button
+          type="button"
+          className="ui-saved-poster ui-found-still"
+          onClick={() => videos.onPreview(now)}
+          aria-label={`Preview “${v.title}”`}
+        >
+          <VideoPoster url={saved.poster_url} />
+          <span className="ui-saved-play" aria-hidden="true">
+            <IconPlayerPlayFilled size={14} />
+          </span>
+        </button>
+      ) : (
+        <span className="ui-saved-poster ui-saved-poster-empty ui-found-still" aria-hidden="true">
+          <IconBrandYoutube size={22} stroke={1.5} />
+        </span>
+      )}
       <div className="ui-found-text">
         <a className="ui-found-name" href={v.url} target="_blank" rel="noreferrer">
           {v.title}
@@ -80,6 +105,8 @@ function VideoRow({
           <span>{v.channel}</span>
           {v.duration_seconds !== null && <span>{formatDuration(v.duration_seconds)}</span>}
           {v.published_at && <span>Uploaded {formatDate(v.published_at)}</span>}
+          {/* The buttons show the other states; one that can be posted has Post there instead. */}
+          {still && saved && isPostableVideo(saved) && <StatusChip kind="video" value={videoStatusValue(saved)} />}
         </div>
       </div>
       <div className="ui-found-action">
@@ -102,7 +129,8 @@ function VideoRow({
   );
 }
 
-// The videos a Video Agent run kept, or the ones the Assistant is saving, in the chat: each opens on YouTube and can be
+// The videos a Video Agent run kept, the ones the Assistant is saving, or the ones the person asked to see (with a still
+// of each), in the chat: each opens on YouTube and can be
 // saved, previewed (with its LinkedIn caption to write and send for approval) and, once approved, posted or scheduled here; the
 // caption icon shows its caption under the row, with Send for approval. Under them, the videos the run left out and why.
 export function VideosCard({
@@ -119,12 +147,16 @@ export function VideosCard({
   busy: boolean;
 }) {
   const saving = card.made === "saved";
+  const listed = card.made === "listed";
   const count = card.videos.length;
+  const allSaved = saving || (listed && card.all_saved === true);
   const heading = saving
     ? `Saved for posting: ${plural(count, "video", "videos")}`
-    : count
-      ? `Found ${plural(count, "new video", "new videos")}`
-      : "No video kept";
+    : listed
+      ? plural(card.total ?? count, allSaved ? "saved video" : "video", allSaved ? "saved videos" : "videos")
+      : count
+        ? `Found ${plural(count, "new video", "new videos")}`
+        : "No video kept";
   return (
     <section className="ui-found" aria-label={heading}>
       <header className="ui-found-head">
@@ -133,18 +165,22 @@ export function VideosCard({
         </span>
         <div className="ui-found-head-text">
           <span className="ui-found-eyebrow">
-            {saving ? "Preview a saved video to write its caption" : `Video Agent · ${card.industry}`}
+            {saving
+              ? "Preview a saved video to write its caption"
+              : listed
+                ? "Press Preview to watch a saved video and see its caption"
+                : `Video Agent · ${card.industry}`}
           </span>
           <h3 className="ui-found-title">{heading}</h3>
         </div>
         <Button
           component={Link}
-          to={saving ? "/saved-videos" : "/videos"}
+          to={allSaved ? "/saved-videos" : "/videos"}
           variant="default"
           size="compact-sm"
           rightSection={<IconArrowRight size={14} stroke={1.75} aria-hidden="true" />}
         >
-          {saving ? "Saved videos" : "Video Agent page"}
+          {allSaved ? "Saved videos" : "Video Agent page"}
         </Button>
       </header>
       {card.notes.length > 0 && (
@@ -161,6 +197,7 @@ export function VideosCard({
               key={v.id}
               video={v}
               rank={i + 1}
+              still={listed}
               videos={videos}
               onWriteCaption={() => onWriteCaption(v.id)}
               busy={busy}

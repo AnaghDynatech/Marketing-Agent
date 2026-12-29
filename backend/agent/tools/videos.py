@@ -138,8 +138,9 @@ def _facts(v: dict[str, Any]) -> dict[str, Any]:
 
 def videos_card(made: str, videos: list[dict[str, Any]], *, industry: str | None = None,
                 left_out: list[dict[str, Any]] | None = None, notes: list[str] | None = None) -> dict[str, Any]:
-    """The chat's card with some kept videos. `made`: "found" (by this run) or "saved" (now downloading). Where each
-    video is now (saving, saved, posted) the page reads itself, so a card from last week is never out of date."""
+    """The chat's card with some kept videos. `made`: "found" (by this run), "saved" (now downloading) or "listed" (the
+    ones the person asked to see, agent/tools/read.py). Where each video is now (saving, saved, posted) the page reads
+    itself, so a card from last week is never out of date."""
     return {
         "kind": "videos",
         "made": made,

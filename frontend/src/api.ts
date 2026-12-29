@@ -2006,12 +2006,16 @@ export interface AssistantFoundVideo {
   published_at: string | null;
 }
 
-/** The videos a Video Agent run kept (found), or the ones the Assistant started saving (saved). */
+/** The videos a Video Agent run kept (found), the ones the Assistant started saving (saved), or the ones the person
+ * asked to see (listed). */
 export interface AssistantVideosCard {
   kind: "videos";
-  made: "found" | "saved";
+  made: "found" | "saved" | "listed";
   industry: string | null;
   videos: AssistantFoundVideo[];
+  /** Listed: how many there are (the card may show only the newest), and whether all the ones shown are saved. */
+  total?: number;
+  all_saved?: boolean;
   /** The videos the run looked at and did not keep. */
   left_out: { title: string; url: string; reason: string }[];
   notes: string[];
